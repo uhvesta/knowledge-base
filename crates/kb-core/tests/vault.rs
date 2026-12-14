@@ -512,3 +512,29 @@ fn writing_a_body_keeps_the_frontmatter() {
         "the same body makes no commit"
     );
 }
+
+#[test]
+fn two_handles_on_one_vault_keep_each_others_commits() {
+    let (dir, first) = vault();
+    let second = Vault::open(dir.path(), agent()).unwrap();
+    new(&first, "One");
+    new(&second, "Two");
+    // The first handle's copy of the index predates the second's commit.
+    new(&first, "Three");
+
+    let status = std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&status.stdout), "");
+    let titles: Vec<String> = first
+        .list(&Default::default())
+        .unwrap()
+        .into_iter()
+        .map(|n| n.title)
+        .collect();
+    for title in ["One", "Two", "Three"] {
+        assert!(titles.contains(&title.to_string()), "{titles:?}");
+    }
+}
