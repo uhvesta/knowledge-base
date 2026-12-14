@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Writes the Homebrew formula for kb and the cask for the desktop app, for
+# one release, into a checkout of uhvesta/homebrew-tap.
+#
+#   scripts/homebrew.sh VERSION SHA256SUMS TAP_DIR
+#
+# SHA256SUMS is the release's own checksum file. The release job runs this
+# after each release, so `brew install uhvesta/tap/kb` keeps up with CI.
+set -euo pipefail
+
+if [ $# -ne 3 ]; then
+  sed -n '2,8p' "$0" >&2
+  exit 1
+fi
+version=$1 sums=$2 tap=$3
+base="https://github.com/uhvesta/knowledge-base/releases/download/v$version"
+
+sum() {
+  local found
+  found=$(awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' "$sums")
+  if [ -z "$found" ]; then
+    echo "homebrew: $1 isn't in $sums" >&2
+    exit 1
+  fi
+  echo "$found"
+}
+
+mkdir -p "$tap/Formula" "$tap/Casks"
+
+cat > "$tap/Formula/kb.rb" <<RUBY
+class Kb < Formula
+  desc "Structured markdown knowledge base with statuses, links, history and a web UI"
+  homepage "https://github.com/uhvesta/knowledge-base"
+  version "$version"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "$base/kb-$version-aarch64-apple-darwin.tar.gz"
+      sha256 "$(sum "kb-$version-aarch64-apple-darwin.tar.gz")"
+    end
+
+    on_intel do
+      url "$base/kb-$version-x86_64-apple-darwin.tar.gz"
+      sha256 "$(sum "kb-$version-x86_64-apple-darwin.tar.gz")"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "$base/kb-$version-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "$(sum "kb-$version-aarch64-unknown-linux-gnu.tar.gz")"
+    end
+
+    on_intel do
+      url "$base/kb-$version-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "$(sum "kb-$version-x86_64-unknown-linux-gnu.tar.gz")"
+    end
+  end
+
+  def install
+    bin.install "kb"
+  end
+
+  test do
+    assert_match "kb #{version}", shell_output("#{bin}/kb --version")
+  end
+end
+RUBY
+
+cat > "$tap/Casks/knowledge-base.rb" <<RUBY
+cask "knowledge-base" do
+  version "$version"
+  sha256 "$(sum "Knowledge-Base-$version-macos.zip")"
+
+  url "https://github.com/uhvesta/knowledge-base/releases/download/v#{version}/Knowledge-Base-#{version}-macos.zip"
+  name "Knowledge Base"
+  desc "Desktop app for a structured markdown knowledge base"
+  homepage "https://github.com/uhvesta/knowledge-base"
+
+  app "Knowledge Base.app"
+
+  # The app is signed ad hoc, not with a developer ID, so macOS would refuse
+  # to open it from a download until the quarantine mark comes off.
+  postflight do
+    system_command "/usr/bin/xattr",
+                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Knowledge Base.app"]
+  end
+end
+RUBY
+
+echo "homebrew: kb and knowledge-base $version written to $tap"

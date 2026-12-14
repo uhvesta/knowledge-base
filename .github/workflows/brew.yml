@@ -1,0 +1,77 @@
+name: Homebrew
+
+# Installs kb (and on macOS the desktop app) from uhvesta/homebrew-tap the
+# way a person would, then uses it: a vault, a note and the web app. The
+# release job runs this after it updates the tap; it can also be run by hand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version the tap should install, such as 0.2.3 (empty for any)
+        required: false
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: brew install (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Put Homebrew on the path
+        if: runner.os == 'Linux'
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+      - name: brew install uhvesta/tap/kb
+        run: |
+          brew tap uhvesta/tap
+          brew install uhvesta/tap/kb
+          brew test uhvesta/tap/kb
+          kb --version
+          if [ -n "$VERSION" ]; then kb --version | grep -Fx "kb $VERSION"; fi
+      - name: Use it
+        run: |
+          set -euo pipefail
+          vault=$(mktemp -d)
+          cd "$vault"
+          git config --global user.name "Homebrew check"
+          git config --global user.email "brew@example.invalid"
+          kb init
+          kb new "Installed with brew" --status active
+          kb ls | grep -F "Installed with brew"
+          kb serve --port 7421 > serve.log 2>&1 &
+          server=$!
+          for _ in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:7421/ -o index.html; then break; fi
+            sleep 0.2
+          done
+          cat serve.log
+          grep -qi "<html" index.html
+          kill "$server"
+      - name: brew install --cask uhvesta/tap/knowledge-base
+        if: runner.os == 'macOS'
+        run: |
+          brew install --cask uhvesta/tap/knowledge-base
+          app="/Applications/Knowledge Base.app"
+          test -x "$app/Contents/MacOS/knowledge-base"
+          codesign --verify --deep --strict "$app"
+          if [ -n "$VERSION" ]; then
+            /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist" | grep -Fx "$VERSION"
+          fi
+          if xattr -p com.apple.quarantine "$app" 2>/dev/null; then
+            echo "the app still has the quarantine mark" >&2
+            exit 1
+          fi

@@ -148,6 +148,17 @@ The snapshot tests in `crates/kb-app/tests/snapshots.rs` drive the desktop app a
 
 On Linux, building needs `libxkbcommon-dev` and `libxkbcommon-x11-dev`.
 
+## Install with Homebrew
+
+On macOS or Linux:
+
+```sh
+brew install uhvesta/tap/kb                      # the CLI, with `kb serve` for the web app
+brew install --cask uhvesta/tap/knowledge-base   # the desktop app, on macOS
+```
+
+`brew upgrade` picks up new releases: the release workflow updates [uhvesta/homebrew-tap](https://github.com/uhvesta/homebrew-tap) after each one (it needs the tap's deploy key as the `HOMEBREW_TAP_DEPLOY_KEY` secret), then installs both from the tap on Linux and macOS and uses them. `scripts/homebrew.sh` writes the formula and the cask.
+
 ## Downloads
 
 Each release on GitHub has:
@@ -160,6 +171,7 @@ The macOS app is signed ad hoc, not by an Apple developer ID, so the first time 
 CI makes the releases by itself. `release.toml` names the series releases are in, like `series = "0.2"`. Each push to `main` that passes CI and changes what ships becomes the next patch in that series: with `v0.2.1` out, the next is `0.2.2`. The release workflow stamps that version on every crate, builds everything, tags the commit `v<version>` and publishes the GitHub Release with the downloads and `SHA256SUMS`.
 
 - To start a new series, set `series = "0.3"`: the next release is `0.3.0`. A series behind one already released stops the workflow with an error.
+- After the release, the Homebrew tap gets the new version.
 - A push that changes only docs (`*.md`, `docs/`), tests, CI or the release files themselves makes no release.
 - Releases run one at a time, and each works out its version once it starts, so two pushes close together get two versions, or one release with both changes. A commit that already has a release, or is older than the newest one, isn't released again.
 - If CI fails, nothing is released. Re-running CI until it passes releases that push.

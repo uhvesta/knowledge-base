@@ -199,3 +199,58 @@ jobs:
           gh release create "v$VERSION" dist/*
           --repo "$GITHUB_REPOSITORY" --target "$SHA"
           --title "Knowledge Base $VERSION" --generate-notes
+
+  homebrew:
+    name: Homebrew tap
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    outputs:
+      updated: ${{ steps.tap.outputs.updated }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SHA }}
+      # uhvesta/homebrew-tap takes pushes from a deploy key, the same way
+      # uhvesta/uh updates it. Without the key the release still goes out
+      # and only the tap waits.
+      - name: Update kb and knowledge-base in uhvesta/homebrew-tap
+        id: tap
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HOMEBREW_TAP_DEPLOY_KEY" ]; then
+            echo "::warning::HOMEBREW_TAP_DEPLOY_KEY isn't set, so the Homebrew tap wasn't updated"
+            exit 0
+          fi
+          curl -fsSL -o SHA256SUMS \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/SHA256SUMS"
+
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir" /tmp/homebrew-tap' EXIT
+          chmod 700 "$ssh_dir"
+          printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$ssh_dir/id_ed25519"
+          chmod 600 "$ssh_dir/id_ed25519"
+          ssh-keyscan -H github.com > "$ssh_dir/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/id_ed25519 -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+
+          git clone git@github.com:uhvesta/homebrew-tap.git /tmp/homebrew-tap
+          scripts/homebrew.sh "$VERSION" SHA256SUMS /tmp/homebrew-tap
+          cd /tmp/homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/kb.rb Casks/knowledge-base.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: bump kb and knowledge-base to v$VERSION"
+            git push origin main
+          fi
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+
+  brew:
+    name: Homebrew install
+    needs: [version, homebrew]
+    if: needs.homebrew.outputs.updated == 'true'
+    uses: ./.github/workflows/brew.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
