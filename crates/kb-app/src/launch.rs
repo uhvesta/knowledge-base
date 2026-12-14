@@ -68,7 +68,13 @@ pub fn open_or_make(folder: &Path, actor: Actor) -> Result<PathBuf, String> {
         return Ok(root);
     }
     match Vault::init(folder, actor) {
-        Ok(vault) => Ok(vault.root().to_path_buf()),
+        // Same form as `Vault::discover` gives, so a later open of the
+        // same folder names the same root (macOS temp folders sit behind
+        // the /var -> /private/var link).
+        Ok(vault) => Ok(vault
+            .root()
+            .canonicalize()
+            .unwrap_or_else(|_| vault.root().to_path_buf())),
         Err(Error::AlreadyAVault { path }) => Ok(path),
         Err(error) => Err(error.to_string()),
     }

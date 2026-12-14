@@ -72,12 +72,25 @@ case "${1:-}" in
     sed "s/VERSION/$version/g" crates/kb-app/bundle/Info.plist > "$app/Contents/Info.plist"
     cp crates/kb-app/bundle/icon.icns "$app/Contents/Resources/icon.icns"
     # Ad-hoc: signed, so it runs on Apple silicon, but by no developer ID.
+    echo "package: signing $app"
     codesign --force --deep --sign - "$app"
-    codesign --verify --deep --strict "$app"
+    codesign --verify --deep --strict --verbose=2 "$app"
+    echo "package: zipping"
     ditto -c -k --keepParent "$app" "$dist/Knowledge-Base-$version-macos.zip"
     ln -s /Applications "$stage/Applications"
-    hdiutil create -quiet -volname "Knowledge Base" -srcfolder "$stage" -ov -format UDZO \
-      "$dist/Knowledge-Base-$version-macos.dmg"
+    # hdiutil can fail with "Resource busy" while the system scans the new
+    # files, so it gets a few tries. Its own messages say why it failed.
+    echo "package: making the disk image"
+    for try in 1 2 3; do
+      if hdiutil create -volname "Knowledge Base" -srcfolder "$stage" -ov -format UDZO \
+        "$dist/Knowledge-Base-$version-macos.dmg"; then
+        break
+      fi
+      if [ "$try" = 3 ]; then
+        exit 1
+      fi
+      sleep 5
+    done
     ;;
 
   *)
