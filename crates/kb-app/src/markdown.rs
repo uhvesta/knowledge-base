@@ -1,6 +1,8 @@
 //! A note's body as blocks the views draw: headings, paragraphs, tasks,
 //! lists, code, quotes, and Mermaid flowcharts drawn natively.
 
+use std::ops::Range;
+
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -284,6 +286,11 @@ fn add(chart: &mut Flowchart, node: FlowNode) -> usize {
 #[derive(Default)]
 struct Builder {
     blocks: Vec<Block>,
+    /// Where each block's text is in the body, by the same index.
+    ranges: Vec<Range<usize>>,
+    /// The first and last bytes of the block being read.
+    first: Option<usize>,
+    last: usize,
     spans: Vec<Span>,
     style: Style,
     link: Option<Link>,
@@ -301,6 +308,19 @@ struct Builder {
 }
 
 impl Builder {
+    /// Notes that the block being read covers `range` of the body.
+    fn cover(&mut self, range: &Range<usize>) {
+        self.first = Some(self.first.map_or(range.start, |f| f.min(range.start)));
+        self.last = self.last.max(range.end);
+    }
+
+    /// Adds a block made of what was covered since the last one.
+    fn add(&mut self, block: Block) {
+        let start = self.first.take().unwrap_or(self.last);
+        self.ranges.push(start..self.last.max(start));
+        self.blocks.push(block);
+    }
+
     fn push(&mut self, text: &str, code: bool) {
         let style = Style {
             code: code || self.style.code,
@@ -319,6 +339,7 @@ impl Builder {
     fn flush(&mut self) {
         let spans = std::mem::take(&mut self.spans);
         if spans.iter().all(|span| span.text.trim().is_empty()) {
+            self.first = None;
             return;
         }
         let depth = self.lists.len().saturating_sub(1);
@@ -349,12 +370,18 @@ impl Builder {
         } else {
             Block::Paragraph(spans)
         };
-        self.blocks.push(block);
+        self.add(block);
     }
 }
 
 /// The body as blocks.
 pub fn parse(body: &str) -> Vec<Block> {
+    parse_with_ranges(body).0
+}
+
+/// The body as blocks, with the lines of the body each was read from: the
+/// markdown to edit when the block is edited in place.
+pub fn parse_with_ranges(body: &str) -> (Vec<Block>, Vec<Range<usize>>) {
     let line_starts: Vec<usize> = std::iter::once(0)
         .chain(body.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
@@ -363,6 +390,20 @@ pub fn parse(body: &str) -> Vec<Block> {
         Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_WIKILINKS | Options::ENABLE_TABLES;
     let mut b = Builder::default();
     for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
+        // A block's source runs from the first to the last of these events
+        // that it is made of, widened to whole lines below.
+        let covers = matches!(
+            &event,
+            Event::Text(_)
+                | Event::Code(_)
+                | Event::TaskListMarker(_)
+                | Event::SoftBreak
+                | Event::HardBreak
+                | Event::Start(Tag::Link { .. })
+        );
+        if covers {
+            b.cover(&range);
+        }
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 b.flush();
@@ -413,12 +454,13 @@ pub fn parse(body: &str) -> Vec<Block> {
                     CodeBlockKind::Indented => String::new(),
                 };
                 b.code = Some((lang, String::new()));
+                b.cover(&range);
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((lang, text)) = b.code.take() {
                     let text = text.trim_end_matches('\n').to_string();
                     let chart = (lang == "mermaid").then(|| parse_flowchart(&text)).flatten();
-                    b.blocks.push(match chart {
+                    b.add(match chart {
                         Some(chart) => Block::Flowchart { chart, source: text },
                         None => Block::Code { lang, text },
                     });
@@ -461,12 +503,13 @@ pub fn parse(body: &str) -> Vec<Block> {
             }) => {
                 b.flush();
                 b.embed = Some((dest_url.to_string(), String::new()));
+                b.cover(&range);
             }
             Event::End(TagEnd::Image) => {
                 if let Some((name, caption)) = b.embed.take() {
                     let caption = caption.trim();
                     let caption = (!caption.is_empty() && caption != name).then(|| caption.to_string());
-                    b.blocks.push(Block::Attachment { name, caption });
+                    b.add(Block::Attachment { name, caption });
                 }
             }
             Event::Text(text) => match (&mut b.code, &mut b.embed) {
@@ -479,7 +522,8 @@ pub fn parse(body: &str) -> Vec<Block> {
             Event::HardBreak => b.push("\n", false),
             Event::Rule => {
                 b.flush();
-                b.blocks.push(Block::Rule);
+                b.cover(&range);
+                b.add(Block::Rule);
             }
             Event::End(TagEnd::TableCell) => b.push("   ", false),
             Event::End(TagEnd::TableHead | TagEnd::TableRow) => b.flush(),
@@ -487,7 +531,21 @@ pub fn parse(body: &str) -> Vec<Block> {
         }
     }
     b.flush();
-    b.blocks
+    let ranges = b.ranges.into_iter().map(|range| whole_lines(body, range)).collect();
+    (b.blocks, ranges)
+}
+
+/// `range` widened to the whole lines it touches, without the last line's
+/// newline, so a list item keeps its bullet and a heading its `#`.
+fn whole_lines(body: &str, range: Range<usize>) -> Range<usize> {
+    let start = body[..range.start].rfind('\n').map_or(0, |i| i + 1);
+    let mut end = range.end.max(range.start);
+    while end > range.start && body.as_bytes()[end - 1] == b'\n' {
+        end -= 1;
+    }
+    let end = body[end..].find('\n').map_or(body.len(), |i| end + i);
+    let end = if body[..end].ends_with('\r') { end - 1 } else { end };
+    start..end.max(start)
 }
 
 /// The plain text of some spans.
@@ -498,6 +556,39 @@ pub fn plain(spans: &[Span]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The source of each block, as edited in place.
+    fn sources(body: &str) -> Vec<&str> {
+        let (blocks, ranges) = parse_with_ranges(body);
+        assert_eq!(blocks.len(), ranges.len());
+        ranges.into_iter().map(|range| &body[range]).collect()
+    }
+
+    #[test]
+    fn each_block_knows_its_source_lines() {
+        let body = "# Title\n\nOne **bold**\nline [[Link]].\n\n- first\n  - nested\n- [ ] task\n\n> quoted\n\n```rust\nfn main() {}\n```\n\n---\n\n![[pic.png]]\n\n1. one\n2. two\n";
+        assert_eq!(
+            sources(body),
+            [
+                "# Title",
+                "One **bold**\nline [[Link]].",
+                "- first",
+                "  - nested",
+                "- [ ] task",
+                "> quoted",
+                "```rust\nfn main() {}\n```",
+                "---",
+                "![[pic.png]]",
+                "1. one",
+                "2. two",
+            ]
+        );
+    }
+
+    #[test]
+    fn block_sources_cope_with_windows_line_ends_and_no_final_newline() {
+        assert_eq!(sources("Para one\r\n\r\nPara two"), ["Para one", "Para two"]);
+    }
 
     #[test]
     fn headings_paragraphs_and_links() {

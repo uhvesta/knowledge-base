@@ -568,6 +568,15 @@ pub enum Action {
     SetStatus(String, Status),
     /// Ticks or unticks the task on a body line (0-based).
     ToggleTask(String, usize),
+    /// A block of the open note edited in place: the markdown at `range`
+    /// of its body, which read `original`, becomes `text`. An empty range at
+    /// the body's end adds `text` as a new paragraph.
+    EditBlock {
+        note: String,
+        range: std::ops::Range<usize>,
+        original: String,
+        text: String,
+    },
     Apply(Op),
     Applied(Result<(), String>),
     /// Shows or hides the comments panel.
@@ -1326,6 +1335,44 @@ fn reveal(state: &mut State, id: &str) {
     }
 }
 
+/// `body` with the block at `range`, which read `original`, made `text`.
+/// When the body changed and the block moved, it's found by its text if
+/// that's there once; otherwise `None`. An emptied block goes, with the
+/// blank line after it, and an empty range at the end adds a paragraph.
+pub fn splice_block(body: &str, range: std::ops::Range<usize>, original: &str, text: &str) -> Option<String> {
+    let text = text.trim_start_matches(['\n', '\r']).trim_end();
+    if original.is_empty() {
+        if text.is_empty() {
+            return Some(body.to_string());
+        }
+        let base = body.trim_end();
+        let gap = if base.is_empty() { "" } else { "\n\n" };
+        return Some(format!("{base}{gap}{text}\n"));
+    }
+    let range = if body.get(range.clone()) == Some(original) {
+        range
+    } else if body.matches(original).count() == 1 {
+        let start = body.find(original)?;
+        start..start + original.len()
+    } else {
+        return None;
+    };
+    let mut end = range.end;
+    if text.is_empty() {
+        // The line's own newline, and one blank line after it.
+        for _ in 0..2 {
+            if body[end..].starts_with("\r\n") {
+                end += 2;
+            } else if body[end..].starts_with('\n') {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    Some(format!("{}{}{}", &body[..range.start], text, &body[end..]))
+}
+
 /// Ticks or unticks the markdown task on `line` of `body`; None if that
 /// line isn't a task.
 pub fn toggle_task(body: &str, line: usize) -> Option<String> {
@@ -1709,6 +1756,25 @@ impl Reducer for App {
                 };
                 detail.view.body = body.clone();
                 self.reduce(state, Action::Apply(Op::WriteBody { note: id, body }))
+            }
+            Action::EditBlock {
+                note,
+                range,
+                original,
+                text,
+            } => {
+                let Some(detail) = state.detail.as_mut().filter(|d| d.view.note.id == note) else {
+                    return Effect::none();
+                };
+                let Some(body) = splice_block(&detail.view.body, range, &original, &text) else {
+                    state.error = Some("The note changed while you were editing it, so that edit wasn't saved.".into());
+                    return Effect::none();
+                };
+                if body == detail.view.body {
+                    return Effect::none();
+                }
+                detail.view.body = body.clone();
+                self.reduce(state, Action::Apply(Op::WriteBody { note, body }))
             }
             Action::Apply(op) => {
                 let backend = self.backend.clone();

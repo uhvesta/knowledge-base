@@ -1164,6 +1164,102 @@ fn editing_the_source_saves_the_note(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn double_clicking_a_block_edits_it_in_place(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let before = app.file("Sync engine design");
+    let body = app
+        .vault()
+        .resolve("Sync engine design")
+        .unwrap()
+        .note
+        .body()
+        .to_string();
+    use kb_app::markdown::{Block, plain};
+    let blocks = kb_app::markdown::parse(&body);
+    let at = |text: &str| {
+        let index = blocks
+            .iter()
+            .position(|b| match b {
+                Block::Paragraph(spans) | Block::Heading { spans, .. } => plain(spans).starts_with(text),
+                _ => false,
+            })
+            .unwrap();
+        SharedString::from(format!("block-{index}"))
+    };
+    let (paragraph, heading) = (at("Each vault"), at("Open questions"));
+    // The first paragraph opens as its markdown, link and all.
+    app.act(cx, |window, cx| window.double_click(paragraph, cx));
+    app.until(cx, "the block's field", |window, _| {
+        window.try_find("block-editor").is_some()
+    });
+    let text = app.workspace.read_with(cx, |w, cx| w.editing_text(cx)).unwrap();
+    assert!(
+        text.starts_with("Each vault is a git repository.") && text.contains("[[Git primer]]"),
+        "{text}"
+    );
+    app.act(cx, |window, cx| {
+        window.press(select_all_key(), cx);
+        window.input("Each vault is a **git** repository, see [[Git primer]].", cx);
+    });
+    // Opening another block saves the first.
+    app.act(cx, |window, cx| window.double_click(heading, cx));
+    app.until_file(
+        cx,
+        "Sync engine design",
+        "Each vault is a **git** repository, see [[Git primer]].",
+    );
+    let file = app.file("Sync engine design");
+    assert!(!file.contains("The app commits after"), "{file}");
+    assert!(
+        file.contains("status: active") && file.contains("## Commit flow"),
+        "{file}"
+    );
+    assert_eq!(app.vault().log(None, 1).unwrap()[0].summary, "edit: Sync engine design");
+    let text = app.workspace.read_with(cx, |w, cx| w.editing_text(cx));
+    assert_eq!(text.as_deref(), Some("## Open questions"));
+
+    // Escape puts it back as it was.
+    app.act(cx, |window, cx| {
+        window.press(select_all_key(), cx);
+        window.input("## Something else", cx);
+        window.press("escape", cx);
+    });
+    app.until(cx, "the field to close", |window, _| {
+        window.try_find("block-editor").is_none()
+    });
+    assert!(app.file("Sync engine design").contains("## Open questions"));
+    assert!(before.contains("## Open questions"));
+}
+
+#[gpui_kit::test]
+fn clicking_under_the_note_adds_a_paragraph(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| {
+        window.scroll(
+            "note-scroll",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+            cx,
+        )
+    });
+    app.act(cx, |window, cx| window.click("note-end", cx));
+    app.until(cx, "the new paragraph's field", |window, _| {
+        window.try_find("block-editor").is_some()
+    });
+    app.act(cx, |window, cx| {
+        window.input("A closing line.", cx);
+        window.press(&primary("enter"), cx);
+    });
+    app.until_file(
+        cx,
+        "Sync engine design",
+        "- [ ] Decide the push interval on iOS\n\nA closing line.\n",
+    );
+    app.until(cx, "the field to close", |window, _| {
+        window.try_find("block-editor").is_none()
+    });
+}
+
+#[gpui_kit::test]
 fn going_back_to_rendered_saves_what_was_typed(cx: &mut TestAppContext) {
     let app = open(cx);
     let before = app.file("Sync engine design");

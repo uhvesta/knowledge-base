@@ -24,6 +24,7 @@ pub fn view(
     blocks: Option<Rc<Vec<Block>>>,
     marks: &HashMap<usize, Vec<Mark>>,
     source: Option<&Entity<TextareaState>>,
+    editing: Option<&super::edit::BlockEditor>,
     pictures: &HashMap<String, std::sync::Arc<Image>>,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
@@ -76,8 +77,13 @@ pub fn view(
                 None => versions,
             };
             let colors = status(note.status);
-            let mut body: Vec<AnyElement> = Vec::with_capacity(blocks.len());
+            let mut body: Vec<AnyElement> = Vec::with_capacity(blocks.len() + 1);
+            let editing = editing.filter(|e| e.note == note.id);
             for (index, block) in blocks.iter().enumerate() {
+                if let Some(editor) = editing.filter(|e| e.index == index) {
+                    body.push(super::edit::field(editor));
+                    continue;
+                }
                 // The title shows above; a first heading that repeats it doesn't.
                 if index == 0
                     && let Block::Heading { level: 1, spans } = block
@@ -85,19 +91,17 @@ pub fn view(
                 {
                     continue;
                 }
-                if let Block::Attachment { name, caption } = block {
-                    body.push(super::attachments::figure(
-                        state,
-                        detail,
-                        name,
-                        caption.as_deref(),
-                        pictures,
-                        cx,
-                    ));
-                    continue;
-                }
-                let marks = marks.get(&index).map_or(&[][..], Vec::as_slice);
-                body.push(self::block(Some(&id), index, block, marks, cx));
+                let drawn = if let Block::Attachment { name, caption } = block {
+                    super::attachments::figure(state, detail, name, caption.as_deref(), pictures, cx)
+                } else {
+                    let marks = marks.get(&index).map_or(&[][..], Vec::as_slice);
+                    self::block(Some(&id), index, block, marks, cx)
+                };
+                body.push(super::edit::editable(index, drawn, cx));
+            }
+            match editing.filter(|e| e.index >= blocks.len()) {
+                Some(editor) => body.push(super::edit::field(editor)),
+                None => body.push(super::edit::end(blocks.len(), blocks.is_empty(), cx)),
             }
             div()
                 .max_w(px(640.))
@@ -167,6 +171,7 @@ pub fn view(
         .child(
             div()
                 .id("note-scroll")
+                .test_support()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -215,7 +220,7 @@ fn bar(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> impl Into
                 .child(if state.source {
                     "Markdown source · saved as you type"
                 } else {
-                    "Rendered view"
+                    "Rendered view · double-click to edit"
                 }),
         )
         .child(div().flex_1())

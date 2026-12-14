@@ -269,6 +269,73 @@ fn ticking_a_task_rewrites_only_that_line() {
 }
 
 #[test]
+fn editing_a_block_in_place_rewrites_only_that_block() {
+    let (dir, mut store) = store();
+    let note = id(&store, "Sync engine design");
+    let body = store.state().open_detail().unwrap().view.body.clone();
+    let original = "- [ ] Merge frontmatter lists";
+    let start = body.find(original).unwrap();
+    let range = start..start + original.len();
+    let text = "- [ ] Merge front matter lists **first**".to_string();
+    store.send(
+        Action::EditBlock {
+            note: note.clone(),
+            range,
+            original: original.into(),
+            text: text.clone(),
+        },
+        |state| {
+            let body = &mut state.detail.as_mut().unwrap().view.body;
+            *body = body.replace(original, &text);
+        },
+    );
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    let saved = vault(&dir).resolve(&note).unwrap();
+    assert_eq!(saved.note.body(), body.replace(original, &text));
+}
+
+#[test]
+fn a_block_edit_finds_its_text_after_the_note_moved_on_and_refuses_when_it_cant() {
+    use kb_app::model::splice_block;
+    let body = "# T\n\nAlpha.\n\nBeta.\n";
+    // The range is stale, as if a line was added above: found by its text.
+    assert_eq!(
+        splice_block(body, 0..6, "Alpha.", "Alpha, edited."),
+        Some("# T\n\nAlpha, edited.\n\nBeta.\n".into())
+    );
+    // Emptied, the block and its blank line go.
+    assert_eq!(
+        splice_block(body, 5..11, "Alpha.", "  \n"),
+        Some("# T\n\nBeta.\n".into())
+    );
+    // An empty range adds a paragraph at the end; nothing typed adds nothing.
+    assert_eq!(
+        splice_block(body, body.len()..body.len(), "", "Gamma.\n"),
+        Some("# T\n\nAlpha.\n\nBeta.\n\nGamma.\n".into())
+    );
+    assert_eq!(splice_block("", 0..0, "", "First."), Some("First.\n".into()));
+    assert_eq!(splice_block(body, body.len()..body.len(), "", " "), Some(body.into()));
+    // Gone, or there twice: nothing to go by.
+    assert_eq!(splice_block(body, 5..11, "Delta.", "x"), None);
+    assert_eq!(splice_block("A.\n\nA.\n", 9..9, "A.", "x"), None);
+}
+
+#[test]
+fn a_block_edit_on_a_note_that_changed_shows_an_error_and_writes_nothing() {
+    let (_dir, mut store) = store();
+    let note = id(&store, "Sync engine design");
+    store.send(
+        Action::EditBlock {
+            note,
+            range: 0..5,
+            original: "Nothing like this is in the note".into(),
+            text: "x".into(),
+        },
+        |state| state.error = Some("The note changed while you were editing it, so that edit wasn't saved.".into()),
+    );
+}
+
+#[test]
 fn history_lists_the_versions_and_shows_the_newest_change() {
     let (_dir, mut store) = store();
     store.send(Action::ShowHistory(None), |state| state.route = Route::History);

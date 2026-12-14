@@ -10,6 +10,7 @@ mod attachments;
 mod board;
 mod comments;
 mod copy;
+mod edit;
 mod graph;
 mod history;
 mod inspector;
@@ -215,6 +216,8 @@ struct Parsed {
     id: String,
     body: String,
     blocks: Rc<Vec<Block>>,
+    /// Where each block's markdown is in the body.
+    ranges: Vec<std::ops::Range<usize>>,
 }
 
 pub struct Workspace {
@@ -255,6 +258,8 @@ pub struct Workspace {
     reply_input: Option<(String, Entity<InputState>, Subscription)>,
     /// The open note's source, while it shows as source.
     source: Option<SourceEditor>,
+    /// The block of the rendered note being edited in place.
+    editing: Option<edit::BlockEditor>,
     /// The inspector's status menu is open.
     status_menu: bool,
     /// The title bar's Copy menu is open.
@@ -356,6 +361,7 @@ impl Workspace {
             comment_input: None,
             reply_input: None,
             source: None,
+            editing: None,
             status_menu: false,
             copy_menu: false,
             copy_closed_at: None,
@@ -559,11 +565,13 @@ impl Workspace {
         let Some((id, body)) = changed else {
             return self.parsed.as_ref().map(|p| p.blocks.clone());
         };
-        let blocks = Rc::new(markdown::parse(&body));
+        let (blocks, ranges) = markdown::parse_with_ranges(&body);
+        let blocks = Rc::new(blocks);
         self.parsed = Some(Parsed {
             id,
             body,
             blocks: blocks.clone(),
+            ranges,
         });
         Some(blocks)
     }
@@ -918,6 +926,7 @@ impl Workspace {
         if source {
             self.save_source(cx);
         }
+        self.commit_block(cx);
         self.selection = None;
         self.send(Action::ShowSource(!source), cx);
     }
@@ -948,6 +957,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.sync_source(window, cx);
+        self.sync_editing(cx);
         let blocks = self.blocks();
         self.shown();
         self.laid();
@@ -986,7 +996,7 @@ impl Workspace {
                 };
                 let source = self.source.as_ref().map(|e| &e.input);
                 attachments::pictures(state, &mut self.pictures);
-                note::view(state, blocks, &marks, source, &self.pictures, cx).into_any_element()
+                note::view(state, blocks, &marks, source, self.editing.as_ref(), &self.pictures, cx).into_any_element()
             }
         };
         div()
@@ -1009,14 +1019,19 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.toggle_graph(cx)))
             .on_action(cx.listener(|this, _: &ShowComments, window, cx| this.toggle_comments(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSource, _, cx| this.toggle_source(cx)))
-            .on_action(cx.listener(|this, _: &Save, _, cx| this.save_source(cx)))
+            .on_action(cx.listener(|this, _: &Save, _, cx| {
+                this.commit_block(cx);
+                this.save_source(cx);
+            }))
             .on_action(cx.listener(|this, _: &CopyMarkdown, _, cx| this.copy(copy::Copy::Markdown, cx)))
             .on_action(cx.listener(|this, _: &CopyLink, _, cx| this.copy(copy::Copy::Link, cx)))
             .on_action(cx.listener(|this, _: &CopyForAgent, _, cx| this.copy(copy::Copy::Agent, cx)))
-            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                // Escape closes whichever small menu is open, and otherwise
-                // lets the key go on to whatever else wants it.
-                if this.status_menu || this.copy_menu || this.graph_menu.is_some() {
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                // Escape closes whichever small menu is open, or the block
+                // being edited, and otherwise lets the key go on to
+                // whatever else wants it.
+                if this.cancel_block(window, cx) {
+                } else if this.status_menu || this.copy_menu || this.graph_menu.is_some() {
                     this.status_menu = false;
                     this.copy_menu = false;
                     this.graph_menu = None;
