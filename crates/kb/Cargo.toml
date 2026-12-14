@@ -3,6 +3,8 @@ name = "knowledge-base"
 description = "Command line tool for Knowledge Base"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "kb"

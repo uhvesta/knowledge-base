@@ -35,4 +35,4 @@ Knowledge Base is open source, and contributions are welcome once the first code
 
 ## License
 
-To be decided.
+Licensed under the [Apache License, Version 2.0](LICENSE).
