@@ -26,6 +26,12 @@ pub trait Transport: Send + Sync + 'static {
     fn get(&self, path: String) -> Reply<Response>;
     /// Posts `body`, JSON or a file's bytes, as `content_type`.
     fn post(&self, path: String, body: Vec<u8>, content_type: &'static str) -> Reply<Response>;
+    /// The window's layout, as kept in the browser, as JSON.
+    fn layout(&self) -> Option<String> {
+        None
+    }
+    /// Keeps the window's layout in the browser.
+    fn keep_layout(&self, _json: String) {}
 }
 
 #[derive(Clone)]
@@ -124,6 +130,17 @@ impl Backend for RemoteBackend {
                 read::<()>(response).map(|_| Vec::new())
             }
         })
+    }
+
+    fn layout(&self) -> Option<crate::model::Layout> {
+        serde_json::from_str(&self.transport.layout()?).ok()
+    }
+
+    fn keep_layout(&self, layout: crate::model::Layout) -> Reply<()> {
+        if let Ok(json) = serde_json::to_string(&layout) {
+            self.transport.keep_layout(json);
+        }
+        Box::pin(async { Ok(()) })
     }
 
     fn revisions(&self, note: String) -> Reply<Vec<Revision>> {

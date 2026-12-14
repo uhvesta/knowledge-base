@@ -56,6 +56,19 @@ actions!(
     ]
 );
 actions!(
+    kb_sidebar,
+    [
+        TreeUp,
+        TreeDown,
+        TreeFirst,
+        TreeLast,
+        TreeOpen,
+        TreeClose,
+        TreeEnter,
+        ClearFilter
+    ]
+);
+actions!(
     kb_palette,
     [
         SelectUp,
@@ -71,14 +84,26 @@ actions!(
 
 const WORKSPACE: &str = "Workspace";
 const PALETTE: &str = "Palette";
+/// The sidebar, its filter field included.
+const SIDEBAR: &str = "Sidebar";
+/// The sidebar's note tree, where the arrows open and close rows.
+const SIDEBAR_TREE: &str = "SidebarTree";
+/// The sidebar's filter field.
+const SIDEBAR_FIELD: &str = "Sidebar > Input";
 /// The palette's search field, inside the palette.
 const PALETTE_FIELD: &str = "Palette > Input";
 
 /// The window's sizes, from the mockups.
 pub const TITLEBAR: f32 = 52.;
-pub const SIDEBAR_WIDTH: f32 = 232.;
+pub use crate::model::SIDEBAR_WIDTH;
+/// How long the sidebar takes to slide in or out.
+pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(180);
 pub const INSPECTOR_WIDTH: f32 = 272.;
 pub const FOOTER: f32 = 28.;
+/// What comes before the sidebar's button in the title bar (its padding,
+/// the window's buttons and a gap), so the button lands at the sidebar's
+/// edge.
+const TITLEBAR_LEAD: f32 = 100.;
 
 /// A key with `cmd-` on a Mac, `ctrl-` elsewhere.
 macro_rules! primary {
@@ -103,9 +128,10 @@ pub fn shortcut(key: &str) -> String {
 pub fn bind_keys(cx: &mut gpui_kit::App) {
     cx.bind_keys([
         KeyBinding::new(primary!("k"), OpenPalette, Some(WORKSPACE)),
+        KeyBinding::new(primary!("b"), ToggleSidebar, Some(WORKSPACE)),
         KeyBinding::new(primary!("\\"), ToggleSidebar, Some(WORKSPACE)),
         KeyBinding::new(primary!("i"), ToggleInspector, Some(WORKSPACE)),
-        KeyBinding::new(primary!("b"), ShowBoard, Some(WORKSPACE)),
+        KeyBinding::new(primary!("shift-b"), ShowBoard, Some(WORKSPACE)),
         KeyBinding::new(primary!("y"), ShowHistory, Some(WORKSPACE)),
         KeyBinding::new(primary!("g"), ShowGraph, Some(WORKSPACE)),
         KeyBinding::new(primary!("shift-m"), ShowComments, Some(WORKSPACE)),
@@ -129,6 +155,17 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new(primary!("shift-c"), CopyMarkdown, Some(WORKSPACE)),
         KeyBinding::new(primary!("alt-l"), CopyLink, Some(WORKSPACE)),
         KeyBinding::new(primary!("alt-c"), CopyForAgent, Some(WORKSPACE)),
+        // Up and down move through the notes from the filter field as well
+        // as the tree, so a filtered note is a few keys away; the rest are
+        // the tree's alone, and leave the field's caret its own keys.
+        KeyBinding::new("up", TreeUp, Some(SIDEBAR)),
+        KeyBinding::new("down", TreeDown, Some(SIDEBAR)),
+        KeyBinding::new("home", TreeFirst, Some(SIDEBAR_TREE)),
+        KeyBinding::new("end", TreeLast, Some(SIDEBAR_TREE)),
+        KeyBinding::new("right", TreeOpen, Some(SIDEBAR_TREE)),
+        KeyBinding::new("left", TreeClose, Some(SIDEBAR_TREE)),
+        KeyBinding::new("enter", TreeEnter, Some(SIDEBAR_TREE)),
+        KeyBinding::new("escape", ClearFilter, Some(SIDEBAR_FIELD)),
     ]);
 }
 
@@ -187,6 +224,13 @@ pub struct Workspace {
     /// The sidebar, drawn as a view of its own and kept as it was drawn
     /// until the state changes.
     sidebar: Entity<sidebar::SidebarView>,
+    /// Whether the sidebar showed when last drawn, and how many times it
+    /// has slid in or out since the window opened: each slide is an
+    /// animation of its own.
+    sidebar_shown: bool,
+    sidebar_slides: usize,
+    /// The sidebar is sliding out, and stays drawn until it's gone.
+    sidebar_leaving: Option<Task<()>>,
     /// The palette took a `>`: it lists commands, and shows the `>` beside
     /// the field.
     commands: bool,
@@ -235,6 +279,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(backend: Arc<dyn Backend>, spawn: crate::Spawner, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let layout = backend.layout();
         let wake = Arc::new(Notify::new());
         let palette_wake = Arc::new(Notify::new());
         let model = Watched {
@@ -245,11 +290,16 @@ impl Workspace {
             wake: wake.clone(),
             palette_wake: palette_wake.clone(),
         };
-        let store = LocalStore::with_spawner(move |future| spawn(future), State::default(), model);
+        let start = match layout {
+            Some(layout) => State::default().with_layout(layout),
+            None => State::default(),
+        };
+        let sidebar_shown = start.sidebar;
+        let store = LocalStore::with_spawner(move |future| spawn(future), start, model);
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes"));
         let me = cx.weak_entity();
         let palette = cx.new(|cx| palette::PaletteView::new(me.clone(), store.clone(), query.clone(), window, cx));
-        let sidebar = cx.new(|_| sidebar::SidebarView::new(me, store.clone()));
+        let sidebar = cx.new(|cx| sidebar::SidebarView::new(me, store.clone(), window, cx));
         let reduce = store.run();
         let tasks = vec![
             cx.spawn(async move |_, _| reduce.await),
@@ -287,6 +337,9 @@ impl Workspace {
             query,
             palette,
             sidebar,
+            sidebar_shown,
+            sidebar_slides: 0,
+            sidebar_leaving: None,
             commands: false,
             parsed: None,
             shown: None,
@@ -936,6 +989,11 @@ impl Workspace {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.send(Action::ToggleSidebar, cx)))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<SidebarEdge>, _, cx| {
+                // The sidebar starts at the window's left edge, so its width
+                // is where the pointer is.
+                this.send(Action::ResizeSidebar(f32::from(event.event.position.x)), cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.send(Action::ToggleInspector, cx)))
             .on_action(
                 cx.listener(|this, _: &ShowBoard, _, cx| this.send(Action::ShowScope(crate::model::Scope::All), cx)),
@@ -981,19 +1039,20 @@ impl Workspace {
             .text_size(px(13.))
             .line_height(relative(1.25))
             .text_color(color(TEXT))
-            .child(titlebar(state, self.copy_menu, self.copied.is_some(), window, cx))
+            .child(titlebar(
+                state,
+                self.copy_menu,
+                self.copied.is_some(),
+                self.slide(state),
+                window,
+                cx,
+            ))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(state.sidebar, |d| {
-                        d.child(
-                            self.sidebar
-                                .clone()
-                                .cached(StyleRefinement::default().w(px(SIDEBAR_WIDTH)).flex_none()),
-                        )
-                    })
+                    .children(self.sidebar_slot(state, cx))
                     .child(main)
                     .when(state.comments.open && state.route == Route::Note, |d| {
                         d.when_some(state.open_detail(), |d, detail| {
@@ -1033,6 +1092,112 @@ impl Workspace {
             .when_some(state.error.clone(), |d, error| d.child(error_banner(error, cx)))
             .into_any_element()
     }
+}
+
+impl Workspace {
+    /// Which way the sidebar last slid, and the slide's number, once it has
+    /// slid at all: the window opens with the sidebar as it was left,
+    /// without a slide.
+    fn slide(&self, state: &State) -> Option<(bool, usize)> {
+        (self.sidebar_slides > 0).then_some((state.sidebar, self.sidebar_slides))
+    }
+
+    /// The sidebar, at its width, sliding in or out when it has just been
+    /// shown or hidden, with the edge that drags its width.
+    fn sidebar_slot(&mut self, state: &State, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if state.sidebar != self.sidebar_shown {
+            self.sidebar_shown = state.sidebar;
+            self.sidebar_slides += 1;
+            self.sidebar_leaving = (!state.sidebar).then(|| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SLIDE).await;
+                    this.update(cx, |this, cx| {
+                        this.sidebar_leaving = None;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+            });
+        }
+        if !state.sidebar && self.sidebar_leaving.is_none() {
+            return None;
+        }
+        let width = state.sidebar_width;
+        // The sidebar keeps its width while the slot around it grows or
+        // shrinks, so it's drawn once for the slide, not once a frame.
+        let slot = div()
+            .id("sidebar-slot")
+            .relative()
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .child(
+                self.sidebar
+                    .clone()
+                    .cached(StyleRefinement::default().w(px(width)).h_full().flex_none()),
+            )
+            .when(state.sidebar, |d| d.child(sidebar_edge(cx)));
+        Some(match self.slide(state) {
+            Some((true, n)) => slot
+                .with_animation(("sidebar-in", n), slide_animation(), move |d, t| d.w(px(width * t)))
+                .into_any_element(),
+            Some((false, n)) => slot
+                .with_animation(("sidebar-out", n), slide_animation(), move |d, t| {
+                    d.w(px(width * (1. - t)))
+                })
+                .into_any_element(),
+            None => slot.w(px(width)).into_any_element(),
+        })
+    }
+}
+
+fn slide_animation() -> Animation {
+    Animation::new(SLIDE).with_easing(ease_out_quint())
+}
+
+/// What a drag of the sidebar's edge carries.
+#[derive(Clone)]
+pub struct SidebarEdge;
+
+impl Render for SidebarEdge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The sidebar's right edge, which drags its width, and puts it back on a
+/// double click.
+fn sidebar_edge(cx: &mut Context<Workspace>) -> impl IntoElement {
+    div()
+        .id("sidebar-edge")
+        .test_support()
+        .role(Role::Splitter)
+        .aria_label("Resize sidebar")
+        .group("sidebar-edge")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .w(px(6.))
+        .cursor(CursorStyle::ResizeLeftRight)
+        .on_drag(SidebarEdge, |edge, _, _, cx| {
+            cx.stop_propagation();
+            cx.new(|_| edge.clone())
+        })
+        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+            if event.click_count() == 2 {
+                this.send(Action::ResizeSidebar(SIDEBAR_WIDTH), cx);
+            }
+        }))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(px(2.))
+                .group_hover("sidebar-edge", |s| s.bg(color(ACCENT))),
+        )
 }
 
 /// A listener on an element of a view of its own, such as the palette or
@@ -1154,6 +1319,7 @@ fn titlebar(
     state: &State,
     copy_menu: bool,
     copied: bool,
+    slide: Option<(bool, usize)>,
     _window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
@@ -1262,7 +1428,24 @@ fn titlebar(
         })
         // Room for the window's own buttons.
         .child(div().w(px(52.)).h(px(12.)).flex_none())
-        .child(div().ml(px(132.)).child(toolbar_button(
+        // The sidebar's button keeps to the sidebar's edge, and slides
+        // with it.
+        .child({
+            let room = (state.sidebar_width - TITLEBAR_LEAD).max(0.);
+            let spacer = div().h(px(1.)).flex_none();
+            match slide {
+                Some((true, n)) => spacer
+                    .with_animation(("titlebar-in", n), slide_animation(), move |d, t| d.w(px(room * t)))
+                    .into_any_element(),
+                Some((false, n)) => spacer
+                    .with_animation(("titlebar-out", n), slide_animation(), move |d, t| {
+                        d.w(px(room * (1. - t)))
+                    })
+                    .into_any_element(),
+                None => spacer.w(px(if state.sidebar { room } else { 0. })).into_any_element(),
+            }
+        })
+        .child(div().ml(px(-16.)).child(toolbar_button(
             "toggle-sidebar",
             "sidebar",
             "Toggle sidebar",

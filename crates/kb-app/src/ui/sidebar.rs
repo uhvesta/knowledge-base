@@ -1,33 +1,278 @@
-//! The sidebar: the library, the statuses, and the notes as a tree.
+//! The sidebar: a filter and a new note button, the library, the statuses,
+//! and the notes as a tree. Each section folds away, the arrow keys move
+//! through the tree, and the filter narrows it to the notes whose titles
+//! have its words.
 
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kb_core::{Status, TreeNode};
 
 use tca::LocalStore;
 
-use super::{SIDEBAR_WIDTH, Watched, Workspace, listener};
+use super::{
+    ClearFilter, SIDEBAR as SIDEBAR_CONTEXT, SIDEBAR_TREE, TreeClose, TreeDown, TreeEnter, TreeFirst, TreeLast,
+    TreeOpen, TreeUp, Watched, Workspace,
+};
 use crate::assets::icon;
 use crate::format::count;
-use crate::model::{Action, Route, Scope, State};
+use crate::model::{Action, Route, Scope, Section, State, TreeRow, tree_rows};
 use crate::theme::*;
 
-fn header(text: &'static str, first: bool) -> impl IntoElement {
+/// How far each level of the tree is indented: a child's arrow sits under
+/// its parent's status dot.
+const INDENT: f32 = 16.;
+/// The fill of the row the keyboard is on, when it isn't the open note.
+const CURSOR: u32 = 0xDCE8F8;
+
+/// The sidebar as a view of its own, drawn again only when the state
+/// changes: a key typed in the note's source or a field draws the workspace
+/// again, and the sidebar lists every note.
+pub struct SidebarView {
+    workspace: WeakEntity<Workspace>,
+    store: LocalStore<Watched>,
+    filter: Entity<InputState>,
+    /// The tree's focus, where the arrow keys open and close rows.
+    tree: FocusHandle,
+    scroll: ScrollHandle,
+    /// The keyboard moved: the next draw scrolls its row into view.
+    follow: bool,
+    _subscription: Subscription,
+}
+
+impl SidebarView {
+    pub(super) fn new(
+        workspace: WeakEntity<Workspace>,
+        store: LocalStore<Watched>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SidebarView {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter notes"));
+        let _subscription = cx.subscribe_in(&filter, window, |this, input, event: &InputEvent, _, cx| match event {
+            InputEvent::Change => {
+                let value = input.read(cx).value().to_string();
+                this.send(Action::FilterNotes(value), cx);
+            }
+            InputEvent::PressEnter { .. } => this.send(Action::OpenCursor, cx),
+            _ => {}
+        });
+        SidebarView {
+            workspace,
+            store,
+            filter,
+            tree: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            follow: false,
+            _subscription,
+        }
+    }
+
+    /// Sends an action to the store through the workspace, which draws
+    /// what it changes, and keeps the keyboard's row in view.
+    fn send(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.follow = true;
+        self.workspace.update(cx, |w, cx| w.send(action, cx)).ok();
+        cx.notify();
+    }
+
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = self.filter.read(cx).value().is_empty();
+        if empty {
+            self.tree.focus(window, cx);
+        } else {
+            self.filter.update(cx, |input, cx| input.set_value("", window, cx));
+            self.send(Action::FilterNotes(String::new()), cx);
+        }
+    }
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        super::SIDEBAR_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let follow = std::mem::take(&mut self.follow);
+        let store = self.store.clone();
+        store.with_state(|state| {
+            let (rows, cursor_at) = rows(state, &self.tree, cx);
+            if follow && let Some(at) = cursor_at {
+                self.scroll.scroll_to_item(at);
+            }
+            let filtering = !state.filter.trim().is_empty();
+            div()
+                .id("sidebar")
+                .test_support()
+                .role(Role::Navigation)
+                .aria_label("Library")
+                .key_context(SIDEBAR_CONTEXT)
+                .on_action(cx.listener(|this, _: &TreeUp, _, cx| this.send(Action::MoveCursor(-1), cx)))
+                .on_action(cx.listener(|this, _: &TreeDown, _, cx| this.send(Action::MoveCursor(1), cx)))
+                .on_action(cx.listener(|this, _: &ClearFilter, window, cx| this.clear_filter(window, cx)))
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(color(SIDEBAR))
+                .border_r_1()
+                .border_color(color(HAIRLINE))
+                .child(top(&self.filter, filtering, cx))
+                .child(
+                    div()
+                        .id("sidebar-rows")
+                        .test_support()
+                        .role(Role::Tree)
+                        .aria_label("Notes")
+                        .key_context(SIDEBAR_TREE)
+                        .track_focus(&self.tree)
+                        .on_action(
+                            cx.listener(|this, _: &TreeFirst, _, cx| this.send(Action::MoveCursor(isize::MIN), cx)),
+                        )
+                        .on_action(
+                            cx.listener(|this, _: &TreeLast, _, cx| this.send(Action::MoveCursor(isize::MAX), cx)),
+                        )
+                        .on_action(cx.listener(|this, _: &TreeOpen, _, cx| this.send(Action::FoldCursor(true), cx)))
+                        .on_action(cx.listener(|this, _: &TreeClose, _, cx| this.send(Action::FoldCursor(false), cx)))
+                        .on_action(cx.listener(|this, _: &TreeEnter, _, cx| this.send(Action::OpenCursor, cx)))
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .px(px(10.))
+                        .pb(px(12.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .children(rows),
+                )
+                .into_any_element()
+        })
+    }
+}
+
+/// The filter field and the new note button, above the scrolling rows.
+fn top(filter: &Entity<InputState>, filtering: bool, cx: &mut Context<SidebarView>) -> impl IntoElement {
     div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .pt(px(10.))
+        .pb(px(6.))
+        .child(
+            div()
+                .id("sidebar-filter")
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .h(px(28.))
+                .pl(px(8.))
+                .pr(px(4.))
+                .rounded(px(7.))
+                .bg(color(SEARCH_FIELD))
+                .child(
+                    svg()
+                        .path(icon("search"))
+                        .size(px(13.))
+                        .flex_none()
+                        .text_color(color(MUTED)),
+                )
+                .child(
+                    div().flex_1().min_w_0().text_size(px(13.)).child(
+                        Input::new(filter)
+                            .id("filter-input")
+                            .aria_label("Filter notes")
+                            .appearance(false),
+                    ),
+                )
+                .when(filtering, |d| {
+                    d.child(
+                        div()
+                            .id("clear-filter")
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Clear filter")
+                            .size(px(20.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color(HOVER)))
+                            .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx)))
+                            .child(svg().path(icon("close")).size(px(10.)).text_color(color(MUTED))),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .id("new-note")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("New note")
+                .size(px(28.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(HOVER)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.workspace
+                        .update(cx, |w, cx| w.new_note(Status::Inbox, window, cx))
+                        .ok();
+                }))
+                .child(svg().path(icon("plus")).size(px(14.)).text_color(color(SOFT))),
+        )
+}
+
+/// A section's title, which folds the section away or opens it.
+fn header(section: Section, folded: bool, first: bool, cx: &mut Context<SidebarView>) -> AnyElement {
+    let id = match section {
+        Section::Library => "section-library",
+        Section::Status => "section-status",
+        Section::Notes => "section-notes",
+    };
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(section.title())
+        .aria_expanded(!folded)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .px(px(4.))
+        .mt(px(if first { 4. } else { 12. }))
+        .mb(px(2.))
+        .py(px(3.))
+        .rounded(px(5.))
+        .cursor_pointer()
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(MUTED))
-        .px(px(8.))
-        .pt(px(if first { 6. } else { 14. }))
-        .pb(px(6.))
-        .child(text)
+        .hover(|s| s.text_color(color(SOFT)))
+        .on_click(cx.listener(move |this, _, _, cx| this.send(Action::FoldSection(section), cx)))
+        .child(
+            svg()
+                .path(icon(if folded { "chevron-right" } else { "chevron-down" }))
+                .size(px(9.))
+                .flex_none()
+                .text_color(color(NODE_BORDER)),
+        )
+        .child(section.title())
+        .into_any_element()
 }
 
-/// A row's frame: its padding, its corners, and its fill when it's chosen.
+/// A row's frame: its height, its corners, and its fill when it's chosen
+/// or has the keyboard.
 fn row(
     id: impl Into<ElementId>,
     label: String,
     selected: bool,
+    cursor: bool,
 ) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + gpui_kit::prelude::FluentBuilder {
     div()
         .id(id)
@@ -38,7 +283,7 @@ fn row(
         .flex()
         .flex_none()
         .items_center()
-        .py(px(5.))
+        .h(px(28.))
         .pr(px(8.))
         .rounded(px(6.))
         .cursor_pointer()
@@ -47,13 +292,16 @@ fn row(
                 .text_color(color(WHITE))
                 .font_weight(FontWeight::MEDIUM)
         })
-        .when(!selected, |d| d.hover(|s| s.bg(color(HOVER))))
+        .when(cursor && !selected, |d| d.bg(color(CURSOR)))
+        .when(!selected && !cursor, |d| d.hover(|s| s.bg(color(HOVER))))
 }
 
 fn count_label(n: usize, selected: bool) -> impl IntoElement {
     div()
         .ml_auto()
         .pl(px(8.))
+        .flex_none()
+        .text_size(px(12.))
         .text_color(color(if selected { ON_SELECTION } else { MUTED }))
         .child(count(n))
 }
@@ -67,161 +315,168 @@ fn label(text: String) -> impl IntoElement {
         .child(text)
 }
 
-/// The sidebar as a view of its own, drawn again only when the state
-/// changes: a key typed in the note's source or a field draws the workspace
-/// again, and the sidebar lists every note.
-pub struct SidebarView {
-    workspace: WeakEntity<Workspace>,
-    store: LocalStore<Watched>,
+fn dot(status: Status, size: f32) -> Div {
+    div()
+        .size(px(size))
+        .flex_none()
+        .rounded(px(size / 2.))
+        .bg(color(crate::theme::status(status).dot))
 }
 
-impl SidebarView {
-    pub(super) fn new(workspace: WeakEntity<Workspace>, store: LocalStore<Watched>) -> SidebarView {
-        SidebarView { workspace, store }
-    }
-}
-
-impl Render for SidebarView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        super::SIDEBAR_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.store
-            .with_state(|state| view(state, &self.workspace).into_any_element())
-    }
-}
-
-pub fn view(state: &State, cx: &WeakEntity<Workspace>) -> impl IntoElement {
+/// Every row the sidebar shows, top to bottom, and where the keyboard's
+/// row is among them.
+fn rows(state: &State, tree_focus: &FocusHandle, cx: &mut Context<SidebarView>) -> (Vec<AnyElement>, Option<usize>) {
     let board = state.route == Route::Board;
-    let scope_row = |scope: Scope, id: &'static str, cx: &WeakEntity<Workspace>| {
+    let filtering = !state.filter.trim().is_empty();
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let scope_row = |scope: Scope, id: &'static str, cx: &mut Context<SidebarView>| {
         let selected = board && state.scope == scope;
         let n = state.count(&scope);
-        let dot = match &scope {
-            Scope::Status(which) => Some(crate::theme::status(*which).dot),
+        let empty = n == 0 && !selected;
+        let status = match &scope {
+            Scope::Status(which) => Some(*which),
             _ => None,
         };
         let title = scope.title();
-        row(id, title.clone(), selected)
+        row(id, title.clone(), selected, false)
             .pl(px(8.))
             .gap(px(8.))
-            .on_click(listener(cx, move |this, _, _, cx| {
-                this.send(Action::ShowScope(scope.clone()), cx)
-            }))
-            .when_some(dot, |d, dot| {
-                d.child(div().size(px(8.)).flex_none().rounded(px(4.)).bg(color(dot)))
+            .on_click(cx.listener(move |this, _, _, cx| this.send(Action::ShowScope(scope.clone()), cx)))
+            .when(empty, |d| d.text_color(color(MUTED)))
+            .when_some(status, |d, status| {
+                d.child(dot(status, 8.).when(empty, |d| d.opacity(0.45)))
             })
             .child(label(title))
-            .child(count_label(n, selected))
+            .when(!empty, |d| d.child(count_label(n, selected)))
+            .into_any_element()
     };
-    let mut rows: Vec<AnyElement> = vec![
-        header("Library", true).into_any_element(),
-        scope_row(Scope::All, "scope-all", cx).into_any_element(),
-        scope_row(Scope::Pinned, "scope-pinned", cx).into_any_element(),
-        header("Status", false).into_any_element(),
-    ];
-    for status in Status::ALL {
-        let id = match status {
-            Status::Inbox => "scope-inbox",
-            Status::Active => "scope-active",
-            Status::Shelved => "scope-shelved",
-            Status::Blocked => "scope-blocked",
-            Status::Done => "scope-done",
-        };
-        rows.push(scope_row(Scope::Status(status), id, cx).into_any_element());
-    }
-    rows.push(header("Notes", false).into_any_element());
-    if let Some(library) = &state.library {
-        let selected = (!board).then_some(state.selected.as_deref()).flatten();
-        for node in &library.tree {
-            tree(node, 1, selected, state, cx, &mut rows);
+    if !filtering {
+        let folded = state.folded.contains(&Section::Library);
+        rows.push(header(Section::Library, folded, true, cx));
+        if !folded {
+            rows.push(scope_row(Scope::All, "scope-all", cx));
+            rows.push(scope_row(Scope::Pinned, "scope-pinned", cx));
         }
+        let folded = state.folded.contains(&Section::Status);
+        rows.push(header(Section::Status, folded, false, cx));
+        if !folded {
+            for status in Status::ALL {
+                let id = match status {
+                    Status::Inbox => "scope-inbox",
+                    Status::Active => "scope-active",
+                    Status::Shelved => "scope-shelved",
+                    Status::Blocked => "scope-blocked",
+                    Status::Done => "scope-done",
+                };
+                rows.push(scope_row(Scope::Status(status), id, cx));
+            }
+        }
+        let folded = state.folded.contains(&Section::Notes);
+        rows.push(header(Section::Notes, folded, false, cx));
     }
-    div()
-        .id("sidebar")
-        .test_support()
-        .role(Role::Navigation)
-        .aria_label("Library")
-        .w(px(SIDEBAR_WIDTH))
-        .h_full()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .px(px(10.))
-        .py(px(12.))
-        .bg(color(SIDEBAR))
-        .border_r_1()
-        .border_color(color(HAIRLINE))
-        .overflow_y_scroll()
-        .children(rows)
+    let selected = (!board).then_some(state.selected.as_deref()).flatten();
+    let cursor = state.cursor.as_deref();
+    let mut cursor_at = None;
+    let tree = tree_rows(state);
+    if filtering && tree.is_empty() {
+        rows.push(
+            div()
+                .id("no-matches")
+                .test_support()
+                .aria_label("No notes match")
+                .px(px(8.))
+                .py(px(10.))
+                .text_color(color(MUTED))
+                .child("No notes match")
+                .into_any_element(),
+        );
+    }
+    for item in &tree {
+        if cursor == Some(item.id()) {
+            cursor_at = Some(rows.len());
+        }
+        rows.push(note_row(item, selected, cursor, tree_focus, cx));
+    }
+    (rows, cursor_at)
 }
 
 fn descendants(node: &TreeNode) -> usize {
     node.children.iter().map(|c| 1 + descendants(c)).sum()
 }
 
-fn tree(
-    node: &TreeNode,
-    level: usize,
+fn note_row(
+    item: &TreeRow,
     selected: Option<&str>,
-    state: &State,
-    cx: &WeakEntity<Workspace>,
-    rows: &mut Vec<AnyElement>,
-) {
-    let id = node.note.id.clone();
-    let open = state.expanded.contains(&id);
+    cursor: Option<&str>,
+    tree_focus: &FocusHandle,
+    cx: &mut Context<SidebarView>,
+) -> AnyElement {
+    let id = item.id().to_string();
     let chosen = selected == Some(id.as_str());
-    let has_children = !node.children.is_empty();
-    let indent = 4. + 14. * (level - 1) as f32;
-    let toggle = {
-        let id = id.clone();
-        listener(cx, move |this, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.send(Action::ToggleExpanded(id.clone()), cx)
-        })
-    };
-    let select = {
-        let id = id.clone();
-        listener(cx, move |this, _: &ClickEvent, _, cx| {
-            this.send(Action::Select(id.clone()), cx)
-        })
-    };
+    let has_children = item.has_children();
+    let indent = 4. + INDENT * (item.level - 1) as f32;
+    let note = &item.node.note;
     let chevron: AnyElement = if has_children {
+        let id = id.clone();
         div()
             .id(SharedString::from(format!("toggle-{id}")))
             .test_support()
             .role(Role::Button)
-            .aria_label(if open { "Collapse" } else { "Expand" })
-            .size(px(10.))
+            .aria_label(if item.open { "Collapse" } else { "Expand" })
+            .size(px(16.))
+            .flex()
             .flex_none()
-            .on_click(toggle)
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .when(!chosen, |d| d.hover(|s| s.bg(color(PRESSED))))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.send(Action::ToggleExpanded(id.clone()), cx)
+            }))
             .child(
                 svg()
-                    .path(icon(if open { "chevron-down" } else { "chevron-right" }))
+                    .path(icon(if item.open { "chevron-down" } else { "chevron-right" }))
                     .size(px(10.))
                     .text_color(color(if chosen { WHITE } else { NODE_BORDER })),
             )
             .into_any_element()
     } else {
-        div().w(px(10.)).flex_none().into_any_element()
+        div().w(px(16.)).flex_none().into_any_element()
     };
-    rows.push(
-        row(
-            SharedString::from(format!("note-{id}")),
-            node.note.title.clone(),
-            chosen,
-        )
-        .pl(px(indent))
-        .gap(px(6.))
-        .on_click(select)
-        .child(chevron)
-        .child(label(node.note.title.clone()))
-        .when(level == 1 && has_children, |d| {
-            d.child(count_label(descendants(node), chosen))
+    let select = {
+        let id = id.clone();
+        let focus = tree_focus.clone();
+        cx.listener(move |this, _: &ClickEvent, window, cx| {
+            focus.focus(window, cx);
+            this.send(Action::Select(id.clone()), cx)
         })
-        .into_any_element(),
-    );
-    if open {
-        for child in &node.children {
-            tree(child, level + 1, selected, state, cx, rows);
-        }
-    }
+    };
+    row(
+        SharedString::from(format!("note-{id}")),
+        note.title.clone(),
+        chosen,
+        cursor == Some(id.as_str()),
+    )
+    .pl(px(indent))
+    .gap(px(5.))
+    .on_click(select)
+    .when(!item.matched && !chosen, |d| d.text_color(color(MUTED)))
+    .child(chevron)
+    .child(
+        div()
+            .id(SharedString::from(format!("status-dot-{id}")))
+            .test_support()
+            .aria_label(crate::model::status_label(note.status))
+            .flex_none()
+            .p(px(1.))
+            .rounded(px(4.))
+            .when(chosen, |d| d.bg(color(WHITE)))
+            .child(dot(note.status, 6.)),
+    )
+    .child(div().ml(px(2.)).min_w_0().child(label(note.title.clone())))
+    .when(item.level == 1 && has_children, |d| {
+        d.child(count_label(descendants(item.node), chosen))
+    })
+    .into_any_element()
 }

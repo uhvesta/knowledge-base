@@ -275,3 +275,16 @@ fn a_still_window_draws_nothing_again(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui_kit::test]
+fn typing_in_the_sidebars_filter_keeps_up(cx: &mut TestAppContext) {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("filter-input", cx));
+    app.settle(cx);
+    let keys = app.type_keys(cx, "engine design");
+    assert!(median("filter", &keys) < BUDGET);
+    app.until(cx, "the matching notes", |window| {
+        window.try_find("no-matches").is_none()
+    });
+}

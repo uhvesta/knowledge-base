@@ -26,4 +26,13 @@ pub trait Backend: Send + Sync + 'static {
     fn attach(&self, note: String, name: String, bytes: Vec<u8>, place: kb_core::Place) -> Reply<()>;
     /// The bytes of a file attached to a note.
     fn attachment(&self, note: String, name: String) -> Reply<Vec<u8>>;
+    /// The window's layout as it was last left, if it was kept. Read once,
+    /// as the window opens, so it opens as it was.
+    fn layout(&self) -> Option<crate::model::Layout> {
+        None
+    }
+    /// Keeps the window's layout for the next time it opens.
+    fn keep_layout(&self, _layout: crate::model::Layout) -> Reply<()> {
+        Box::pin(async { Ok(()) })
+    }
 }

@@ -7,6 +7,7 @@ use kb_core::ops::{Op, apply};
 use kb_core::{Actor, SearchHit, Vault, screens};
 
 use crate::backend::{Backend, Detail, Library, Reply, Revision, Version};
+use crate::model::Layout;
 
 #[derive(Clone)]
 pub struct LocalBackend {
@@ -73,5 +74,36 @@ impl Backend for LocalBackend {
 
     fn attachment(&self, note: String, name: String) -> Reply<Vec<u8>> {
         self.run(move |vault| vault.read_attachment(&note, &name))
+    }
+
+    fn layout(&self) -> Option<Layout> {
+        let text = std::fs::read(self.layout_file()).ok()?;
+        serde_json::from_slice(&text).ok()
+    }
+
+    fn keep_layout(&self, layout: Layout) -> Reply<()> {
+        let path = self.layout_file();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let text = serde_json::to_vec_pretty(&layout).map_err(|e| e.to_string())?;
+                if let Some(folder) = path.parent() {
+                    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+                }
+                // Written beside and moved over, so a reader never sees half.
+                let partial = path.with_extension("json.partial");
+                std::fs::write(&partial, text).map_err(|e| e.to_string())?;
+                std::fs::rename(&partial, &path).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+    }
+}
+
+impl LocalBackend {
+    /// Where the window's layout is kept: in the vault's cache, which git
+    /// and the file watch both pass over.
+    fn layout_file(&self) -> PathBuf {
+        self.root.join(".kb").join("cache").join("layout.json")
     }
 }

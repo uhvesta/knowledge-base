@@ -266,6 +266,14 @@ pub struct State {
     pub expanded: BTreeSet<String>,
     pub sidebar: bool,
     pub inspector: bool,
+    /// The sidebar's width, as dragged.
+    pub sidebar_width: f32,
+    /// The sidebar's sections that are folded away.
+    pub folded: BTreeSet<Section>,
+    /// The words the sidebar's filter narrows the notes to.
+    pub filter: String,
+    /// The tree row the keyboard is on, when it's moved off the open note.
+    pub cursor: Option<String>,
     pub palette: Option<Palette>,
     /// A failure to show until it's dismissed or the next success.
     pub error: Option<String>,
@@ -292,6 +300,140 @@ pub struct State {
     pub attaching: Vec<String>,
 }
 
+/// The sidebar's width as it starts, and the range it can be dragged across.
+pub const SIDEBAR_WIDTH: f32 = 232.;
+pub const SIDEBAR_MIN: f32 = 180.;
+pub const SIDEBAR_MAX: f32 = 440.;
+
+/// How long the layout waits after a change before it's kept, so a drag
+/// of the sidebar's edge is kept once, where it stops.
+pub const LAYOUT_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The sidebar's sections, each of which folds away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Section {
+    Library,
+    Status,
+    Notes,
+}
+
+impl Section {
+    pub const ALL: [Section; 3] = [Section::Library, Section::Status, Section::Notes];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Section::Library => "Library",
+            Section::Status => "Status",
+            Section::Notes => "Notes",
+        }
+    }
+}
+
+/// How the window was laid out, kept between runs: by the desktop app in
+/// the vault's `.kb/cache/`, by the browser in its local storage.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub sidebar: bool,
+    pub inspector: bool,
+    pub sidebar_width: f32,
+    pub folded: BTreeSet<Section>,
+}
+
+impl Default for Layout {
+    fn default() -> Layout {
+        Layout {
+            sidebar: true,
+            inspector: true,
+            sidebar_width: SIDEBAR_WIDTH,
+            folded: BTreeSet::new(),
+        }
+    }
+}
+
+/// A row of the sidebar's note tree, as it shows now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeRow<'a> {
+    pub node: &'a TreeNode,
+    /// 1 for a note at the top of the tree.
+    pub level: usize,
+    /// It shows its children.
+    pub open: bool,
+    pub parent: Option<&'a str>,
+    /// Its title has every word of the filter; false for a row that shows
+    /// only because a note under it matched.
+    pub matched: bool,
+}
+
+impl TreeRow<'_> {
+    pub fn id(&self) -> &str {
+        &self.node.note.id
+    }
+
+    pub fn has_children(&self) -> bool {
+        !self.node.children.is_empty()
+    }
+}
+
+/// The filter's words, lowercased.
+pub fn filter_words(filter: &str) -> Vec<String> {
+    filter.split_whitespace().map(str::to_lowercase).collect()
+}
+
+/// The title has every one of the words.
+pub fn matches_words(title: &str, words: &[String]) -> bool {
+    let title = title.to_lowercase();
+    words.iter().all(|w| title.contains(w.as_str()))
+}
+
+/// The rows the sidebar's tree shows, top to bottom. With a filter, the
+/// notes whose titles match and the notes above them, opened to show them.
+pub fn tree_rows(state: &State) -> Vec<TreeRow<'_>> {
+    let Some(library) = &state.library else {
+        return Vec::new();
+    };
+    let words = filter_words(&state.filter);
+    if words.is_empty() && state.folded.contains(&Section::Notes) {
+        return Vec::new();
+    }
+    fn shows(node: &TreeNode, words: &[String]) -> bool {
+        matches_words(&node.note.title, words) || node.children.iter().any(|c| shows(c, words))
+    }
+    fn walk<'a>(
+        nodes: &'a [TreeNode],
+        level: usize,
+        parent: Option<&'a str>,
+        state: &State,
+        words: &[String],
+        rows: &mut Vec<TreeRow<'a>>,
+    ) {
+        for node in nodes {
+            if !words.is_empty() && !shows(node, words) {
+                continue;
+            }
+            let open = if words.is_empty() {
+                !node.children.is_empty() && state.expanded.contains(&node.note.id)
+            } else {
+                node.children.iter().any(|c| shows(c, words))
+            };
+            rows.push(TreeRow {
+                node,
+                level,
+                open,
+                parent,
+                matched: words.is_empty() || matches_words(&node.note.title, words),
+            });
+            if open {
+                walk(&node.children, level + 1, Some(&node.note.id), state, words, rows);
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    walk(&library.tree, 1, None, state, &words, &mut rows);
+    rows
+}
+
 /// Where an attached image's bytes are kept: the note, the name and the
 /// size, so a replaced file is read again.
 pub fn image_key(note: &str, file: &kb_core::Attachment) -> String {
@@ -309,6 +451,10 @@ impl Default for State {
             expanded: BTreeSet::new(),
             sidebar: true,
             inspector: true,
+            sidebar_width: SIDEBAR_WIDTH,
+            folded: BTreeSet::new(),
+            filter: String::new(),
+            cursor: None,
             palette: None,
             error: None,
             load_failed: false,
@@ -327,6 +473,35 @@ impl Default for State {
 }
 
 impl State {
+    /// The parts of the layout kept between runs.
+    pub fn layout(&self) -> Layout {
+        Layout {
+            sidebar: self.sidebar,
+            inspector: self.inspector,
+            sidebar_width: self.sidebar_width,
+            folded: self.folded.clone(),
+        }
+    }
+
+    /// The state with a kept layout put back.
+    pub fn with_layout(mut self, layout: Layout) -> State {
+        self.sidebar = layout.sidebar;
+        self.inspector = layout.inspector;
+        self.sidebar_width = if layout.sidebar_width.is_finite() {
+            layout.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
+        } else {
+            SIDEBAR_WIDTH
+        };
+        self.folded = layout.folded;
+        self
+    }
+
+    /// The tree row the keyboard works on: the one it moved to, or the open
+    /// note's.
+    pub fn cursor_or_selected(&self) -> Option<&str> {
+        self.cursor.as_deref().or(self.selected.as_deref())
+    }
+
     pub fn selected_row(&self) -> Option<&NoteRow> {
         let id = self.selected.as_deref()?;
         self.library.as_ref()?.note(id)
@@ -366,6 +541,21 @@ pub enum Action {
     ToggleExpanded(String),
     ToggleSidebar,
     ToggleInspector,
+    /// Folds a section of the sidebar away, or opens it.
+    FoldSection(Section),
+    /// Narrows the sidebar's notes to those whose titles have these words.
+    FilterNotes(String),
+    /// Moves the keyboard down the sidebar's tree by rows (up when
+    /// negative), stopping at either end.
+    MoveCursor(isize),
+    /// Opens the tree row under the keyboard (true) or closes it, or moves
+    /// to its first child or its parent when there's nothing to open or
+    /// close.
+    FoldCursor(bool),
+    /// Opens the note under the keyboard.
+    OpenCursor,
+    /// Sets the sidebar's width, kept within its range.
+    ResizeSidebar(f32),
     ShowScope(Scope),
     ShowNote,
     SetStatus(String, Status),
@@ -623,7 +813,7 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
             kind: ItemKind::Command(Command::ShowBoard),
             label: "Show board".into(),
             detail: String::new(),
-            shortcut: "⌘B",
+            shortcut: "⌘⇧B",
         },
         "kanban status",
     ));
@@ -697,7 +887,7 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
             kind: ItemKind::Command(Command::ToggleSidebar),
             label: "Toggle sidebar".into(),
             detail: String::new(),
-            shortcut: "⌘\\",
+            shortcut: "⌘B",
         },
         "hide show library",
     ));
@@ -919,6 +1109,22 @@ impl App {
         Effect::future(async move { Action::Loaded(backend.library().await) }).cancellable("load", true)
     }
 
+    /// Keeps the layout for next time, once it has stopped changing.
+    fn keep(&self, state: &State) -> Effect<Action> {
+        let backend = self.backend.clone();
+        let layout = state.layout();
+        let pause = self.pause.clone();
+        Effect::run(move |_| async move {
+            if let Some(pause) = pause {
+                pause(LAYOUT_PAUSE).await;
+            }
+            // Losing the layout costs nothing that matters, so a failed
+            // write isn't worth an error over the note.
+            let _ = backend.keep_layout(layout).await;
+        })
+        .cancellable("layout", true)
+    }
+
     fn fetch(&self, id: String) -> Effect<Action> {
         let backend = self.backend.clone();
         Effect::future(async move {
@@ -976,6 +1182,7 @@ impl App {
     fn select(&self, state: &mut State, id: String) -> Effect<Action> {
         state.route = Route::Note;
         reveal(state, &id);
+        state.cursor = None;
         let changed = state.selected.as_ref() != Some(&id);
         if changed {
             state.comments.picked = None;
@@ -1256,7 +1463,94 @@ impl Reducer for App {
             }
             Action::ToggleSidebar => {
                 state.sidebar = !state.sidebar;
+                self.keep(state)
+            }
+            Action::FoldSection(section) => {
+                if !state.folded.remove(&section) {
+                    state.folded.insert(section);
+                }
+                self.keep(state)
+            }
+            Action::FilterNotes(filter) => {
+                if state.filter == filter {
+                    return Effect::none();
+                }
+                state.filter = filter;
+                let words = filter_words(&state.filter);
+                state.cursor = if words.is_empty() {
+                    None
+                } else {
+                    tree_rows(state)
+                        .into_iter()
+                        .find(|row| row.matched)
+                        .map(|row| row.id().to_string())
+                };
                 Effect::none()
+            }
+            Action::MoveCursor(by) => {
+                let rows = tree_rows(state);
+                if rows.is_empty() {
+                    return Effect::none();
+                }
+                let last = rows.len() as isize - 1;
+                let at = state
+                    .cursor_or_selected()
+                    .and_then(|id| rows.iter().position(|r| r.id() == id));
+                let to = match at {
+                    Some(at) => (at as isize).saturating_add(by).clamp(0, last),
+                    None if by > 0 => 0,
+                    None => last,
+                };
+                state.cursor = Some(rows[to as usize].id().to_string());
+                Effect::none()
+            }
+            Action::FoldCursor(open) => {
+                let rows = tree_rows(state);
+                let Some(at) = state
+                    .cursor_or_selected()
+                    .and_then(|id| rows.iter().position(|r| r.id() == id))
+                else {
+                    return Effect::none();
+                };
+                let row = &rows[at];
+                let filtering = !state.filter.trim().is_empty();
+                let id = row.id().to_string();
+                let next = match (open, row.has_children(), row.open) {
+                    (true, true, false) => {
+                        state.expanded.insert(id.clone());
+                        id
+                    }
+                    (true, true, true) => rows.get(at + 1).map_or(id, |r| r.id().to_string()),
+                    (false, true, true) if !filtering => {
+                        state.expanded.remove(&id);
+                        id
+                    }
+                    (false, _, _) => row.parent.map_or(id, str::to_string),
+                    _ => id,
+                };
+                state.cursor = Some(next);
+                Effect::none()
+            }
+            Action::OpenCursor => match state.cursor.clone().or_else(|| {
+                (!state.filter.trim().is_empty())
+                    .then(|| tree_rows(state).into_iter().find(|r| r.matched))
+                    .flatten()
+                    .map(|r| r.id().to_string())
+            }) {
+                Some(id) => self.select(state, id),
+                None => Effect::none(),
+            },
+            Action::ResizeSidebar(width) => {
+                let width = if width.is_finite() {
+                    width.clamp(SIDEBAR_MIN, SIDEBAR_MAX).round()
+                } else {
+                    SIDEBAR_WIDTH
+                };
+                if width == state.sidebar_width {
+                    return Effect::none();
+                }
+                state.sidebar_width = width;
+                self.keep(state)
             }
             Action::ToggleComments => {
                 state.comments.open = !state.comments.open;
@@ -1346,7 +1640,7 @@ impl Reducer for App {
             }
             Action::ToggleInspector => {
                 state.inspector = !state.inspector;
-                Effect::none()
+                self.keep(state)
             }
             Action::ShowScope(scope) => {
                 state.scope = scope;

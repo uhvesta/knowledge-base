@@ -459,7 +459,7 @@ pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
 }
 
 impl Workspace {
-    fn new_note(&mut self, status: Status, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_note(&mut self, status: Status, window: &mut Window, cx: &mut Context<Self>) {
         self.send(Action::NewNote(status), cx);
         self.commands = false;
         self.query.update(cx, |input, cx| {

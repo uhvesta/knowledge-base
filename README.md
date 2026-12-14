@@ -134,12 +134,13 @@ cargo run --release -p knowledge-base-app -- ~/notes "Sync"     # and a note in 
 The window has the library and the note tree on the left, the note in the middle (headings, lists, ticking tasks, code, links you can follow, and mermaid flowcharts drawn natively), and its status, tags, links, backlinks and latest history on the right. Edits are saved and committed as you, `human:<login>`, and changes made outside the app (another editor, `kb`, a `git pull`) show up on their own.
 
 - **⌘K** (Ctrl K elsewhere): the palette. Type to jump to a note, `#` for tags, `>` for commands, or a new title to make a note.
-- **⌘B**: the board, a column per status. Drag a card to change its status, or press **+** on a column to make a note in it. The same notes show as a table.
+- **⌘⇧B**: the board, a column per status. Drag a card to change its status, or press **+** on a column to make a note in it. The same notes show as a table.
 - **⌘Y**: the note's history. Each version shows who made it and what it changed, unified, side by side or as the note read then. Filter to your changes, agents' or events such as status changes, then undo one change (keeping the ones after it) or restore a whole version. Both are new commits, so nothing is lost.
 - **⌘G**: the graph, every note as a dot sized by its links. Pick one to see its card and light up its links, double click to open it, or show only the notes a few links from it. Filter by status, type or tag, show each note's line to its parent, and drag or scroll to move and zoom.
 - **⌘⇧M**: the note's comments. Select text in the note and press **Comment** to start a thread on it; each open thread's passage is highlighted in its own colour, and clicking a highlight picks its thread. Reply, resolve or reopen a thread. Comments are kept with the note in git, so agents read and answer them with `kb comments`.
 - **⌘E**: the note's markdown source, frontmatter and all, or **Edit source** under a flowchart. It saves when you pause typing, on **⌘S**, and when you switch back to the rendered note.
-- **⌘I** and `⌘\`: hide the inspector or the sidebar.
+- **⌘B** (or `⌘\`): hide or show the sidebar, and **⌘I** the inspector. Drag the sidebar's edge to widen it, or double click the edge to put it back; the app keeps its width, which sections are folded and what's hidden for next time.
+- **The sidebar**: type in its filter to narrow the tree to the notes whose titles have those words, and press Enter for the first match. The arrow keys move through the tree, Left and Right fold a note's children or go to its parent or first child, and Enter opens the note. Click Library, Status or Notes to fold the section away, and **+** to make a note.
 
 `scripts/demo-vault.sh <folder>` makes a small vault to try it with.
 

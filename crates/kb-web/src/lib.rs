@@ -86,6 +86,24 @@ impl Transport for Fetch {
     fn post(&self, path: String, body: Vec<u8>, content_type: &'static str) -> Reply<Response> {
         request("POST", path, Some((body, content_type)))
     }
+
+    fn layout(&self) -> Option<String> {
+        storage()?.get_item(LAYOUT_KEY).ok().flatten()
+    }
+
+    fn keep_layout(&self, json: String) {
+        if let Some(storage) = storage() {
+            // A full or blocked storage loses the layout, nothing more.
+            let _ = storage.set_item(LAYOUT_KEY, &json);
+        }
+    }
+}
+
+/// Where the browser keeps the window's layout, for this server's pages.
+const LAYOUT_KEY: &str = "knowledge-base.layout";
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
 }
 
 fn request(method: &'static str, path: String, body: Option<(Vec<u8>, &'static str)>) -> Reply<Response> {

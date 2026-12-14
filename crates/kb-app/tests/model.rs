@@ -3,10 +3,11 @@
 
 use std::sync::Arc;
 
+use kb_app::backend::Backend as _;
 use kb_app::local::LocalBackend;
 use kb_app::model::{
-    Action, App, CommentsView, GraphScope, GraphView, HistoryFilter, ItemKind, PALETTE_LIMIT, PALETTE_ROWS, Route,
-    Scope, State, palette_items,
+    Action, App, CommentsView, GraphScope, GraphView, HistoryFilter, ItemKind, Layout, PALETTE_LIMIT, PALETTE_ROWS,
+    Route, SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, Scope, Section, State, palette_items,
 };
 use kb_core::{Actor, Status, ThreadState, Vault};
 use tca::TestStore;
@@ -522,4 +523,137 @@ fn replying_and_resolving_a_thread() {
         state.selected = Some(other.clone());
         state.comments.picked = None;
     });
+}
+
+fn titles(state: &State) -> Vec<String> {
+    kb_app::model::tree_rows(state)
+        .iter()
+        .map(|r| r.node.note.title.clone())
+        .collect()
+}
+
+fn cursor_title(store: &TestStore<App>) -> Option<String> {
+    let state = store.state();
+    let id = state.cursor.as_ref()?;
+    Some(state.library.as_ref()?.note(id)?.summary.title.clone())
+}
+
+/// Waits for the layout the store keeps in the vault's cache.
+fn kept_layout(dir: &tempfile::TempDir, until: impl Fn(&Layout) -> bool) -> Layout {
+    let backend = LocalBackend::new(dir.path().to_path_buf(), Actor::Human("jeff".into()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(layout) = backend.layout().filter(&until) {
+            return layout;
+        }
+        assert!(std::time::Instant::now() < deadline, "the layout wasn't kept");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_filter_narrows_the_tree_to_matching_titles_and_the_notes_above_them() {
+    let (_dir, mut store) = store();
+    store.send(Action::FilterNotes("SPIKE".into()), |_| {});
+    let state = store.state();
+    assert_eq!(
+        titles(state),
+        ["Projects", "Knowledge base app", "Conflict resolution spike"]
+    );
+    let matched: Vec<bool> = kb_app::model::tree_rows(state).iter().map(|r| r.matched).collect();
+    assert_eq!(matched, [false, false, true]);
+    // The keyboard is on the first match, and Enter opens it.
+    assert_eq!(cursor_title(&store).as_deref(), Some("Conflict resolution spike"));
+    store.send(Action::OpenCursor, |_| {});
+    assert_eq!(
+        store.state().selected_row().unwrap().summary.title,
+        "Conflict resolution spike"
+    );
+    assert_eq!(store.state().cursor, None);
+    // Every word has to be in the title, in any order.
+    store.send(Action::FilterNotes("design sync".into()), |_| {});
+    assert_eq!(
+        titles(store.state()),
+        ["Projects", "Knowledge base app", "Sync engine design"]
+    );
+    store.send(Action::FilterNotes("nothing like it".into()), |_| {});
+    assert!(titles(store.state()).is_empty());
+    assert_eq!(store.state().cursor, None);
+    store.send(Action::FilterNotes(String::new()), |_| {});
+    assert!(titles(store.state()).len() > 10);
+}
+
+#[test]
+fn the_arrow_keys_move_through_the_tree_and_fold_it() {
+    let (_dir, mut store) = store();
+    // From the open note, down a row and back up past it.
+    store.send(Action::MoveCursor(1), |_| {});
+    assert_eq!(cursor_title(&store).as_deref(), Some("Read the Logseq DB post"));
+    store.send(Action::MoveCursor(-2), |_| {});
+    assert_eq!(cursor_title(&store).as_deref(), Some("Mermaid renderer"));
+    // Left on a note with nothing open goes to its parent, and Left again
+    // folds the parent; Right opens it and then goes into it.
+    store.send(Action::FoldCursor(false), |_| {});
+    assert_eq!(cursor_title(&store).as_deref(), Some("Knowledge base app"));
+    let app = id(&store, "Knowledge base app");
+    store.send(Action::FoldCursor(false), |_| {});
+    assert!(!store.state().expanded.contains(&app));
+    assert!(!titles(store.state()).contains(&"Graph view".to_string()));
+    store.send(Action::FoldCursor(true), |_| {});
+    assert!(store.state().expanded.contains(&app));
+    store.send(Action::FoldCursor(true), |_| {});
+    assert_eq!(cursor_title(&store).as_deref(), Some("Conflict resolution spike"));
+    // Home and End, and no further.
+    store.send(Action::MoveCursor(isize::MIN), |_| {});
+    let first = titles(store.state())[0].clone();
+    assert_eq!(cursor_title(&store), Some(first));
+    store.send(Action::MoveCursor(-1), |_| {});
+    let first = titles(store.state())[0].clone();
+    assert_eq!(cursor_title(&store), Some(first));
+    store.send(Action::MoveCursor(isize::MAX), |_| {});
+    let last = titles(store.state()).last().unwrap().clone();
+    assert_eq!(cursor_title(&store), Some(last.clone()));
+    store.send(Action::OpenCursor, |_| {});
+    assert_eq!(store.state().selected_row().unwrap().summary.title, last);
+}
+
+#[test]
+fn folded_sections_and_the_sidebars_width_are_kept_for_next_time() {
+    let (dir, mut store) = store();
+    store.send(Action::FoldSection(Section::Notes), |state| {
+        state.folded.insert(Section::Notes);
+    });
+    // A folded tree has no rows for the keyboard.
+    assert!(titles(store.state()).is_empty());
+    store.send(Action::MoveCursor(1), |_| {});
+    assert_eq!(store.state().cursor, None);
+    store.send(Action::FoldSection(Section::Status), |_| {});
+    store.send(Action::ResizeSidebar(300.4), |state| state.sidebar_width = 300.);
+    store.send(Action::ToggleInspector, |state| state.inspector = false);
+    let layout = kept_layout(&dir, |l| l.sidebar_width == 300. && !l.inspector);
+    assert_eq!(
+        layout.folded.into_iter().collect::<Vec<_>>(),
+        [Section::Status, Section::Notes]
+    );
+    // The next window opens as this one was left.
+    let backend = LocalBackend::new(dir.path().to_path_buf(), Actor::Human("jeff".into()));
+    let state = State::default().with_layout(backend.layout().unwrap());
+    assert_eq!(state.sidebar_width, 300.);
+    assert!(!state.inspector && state.sidebar);
+    assert!(state.folded.contains(&Section::Notes));
+}
+
+#[test]
+fn the_sidebars_width_stays_in_its_range() {
+    let (_dir, mut store) = store();
+    store.send(Action::ResizeSidebar(20.), |state| state.sidebar_width = SIDEBAR_MIN);
+    store.send(Action::ResizeSidebar(5000.), |state| state.sidebar_width = SIDEBAR_MAX);
+    store.send(Action::ResizeSidebar(f32::NAN), |state| {
+        state.sidebar_width = SIDEBAR_WIDTH
+    });
+    let odd = Layout {
+        sidebar_width: f32::INFINITY,
+        ..Layout::default()
+    };
+    assert_eq!(State::default().with_layout(odd).sidebar_width, SIDEBAR_WIDTH);
 }

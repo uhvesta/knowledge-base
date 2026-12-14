@@ -1665,3 +1665,147 @@ fn the_mouse_wheel_scrolls_the_palette(cx: &mut TestAppContext) {
         window.try_find("palette").is_none()
     });
 }
+
+fn sidebar_width(app: &Harness, cx: &mut TestAppContext) -> f32 {
+    app.act(cx, |window, _| f32::from(window.find("sidebar").bounds().size.width))
+}
+
+#[gpui_kit::test]
+fn cmd_b_hides_the_sidebar_and_cmd_shift_b_opens_the_board(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.press(&primary("b"), cx));
+    // It slides away, then it's gone.
+    app.until(cx, "the sidebar to hide", |window, _| {
+        window.try_find("sidebar").is_none()
+    });
+    app.act(cx, |window, cx| window.press(&primary("b"), cx));
+    app.until(cx, "the sidebar to show", |window, _| {
+        window.try_find("sidebar").is_some()
+    });
+    // The old shortcut still works.
+    app.act(cx, |window, cx| window.press(&primary("\\"), cx));
+    app.until(cx, "the sidebar to hide again", |window, _| {
+        window.try_find("sidebar").is_none()
+    });
+    app.act(cx, |window, cx| window.press(&primary("shift-b"), cx));
+    app.until(cx, "the board", |window, _| window.try_find("board").is_some());
+    // The app opens with the sidebar as it was left.
+    let backend = LocalBackend::new(app.root().to_path_buf(), Actor::Human("jeff".into()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while kb_app::backend::Backend::layout(&backend).is_none_or(|l| l.sidebar) {
+        assert!(Instant::now() < deadline, "the hidden sidebar wasn't kept");
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[gpui_kit::test]
+fn the_sidebar_filters_and_folds(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let spike = SharedString::from(format!("note-{}", app.id("Conflict resolution spike")));
+    let primer = SharedString::from(format!("note-{}", app.id("Git primer")));
+    app.act(cx, |window, cx| window.click("filter-input", cx));
+    app.act(cx, |window, cx| window.input("spike", cx));
+    app.until(cx, "the tree to narrow", |window, _| {
+        window.try_find(primer.clone()).is_none() && window.try_find(spike.clone()).is_some()
+    });
+    assert!(
+        app.act(cx, |window, _| window.try_find("scope-all").is_none()),
+        "the library's rows hide while filtering"
+    );
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until_open(cx, "Conflict resolution spike");
+    app.act(cx, |window, cx| window.click("clear-filter", cx));
+    app.until(cx, "the whole tree", |window, _| {
+        window.try_find(primer.clone()).is_some() && window.try_find("scope-all").is_some()
+    });
+    // A filter nothing matches says so.
+    app.act(cx, |window, cx| window.click("filter-input", cx));
+    app.act(cx, |window, cx| window.input("zzz", cx));
+    app.until(cx, "no matches", |window, _| window.try_find("no-matches").is_some());
+    app.act(cx, |window, cx| window.press("escape", cx));
+    app.until(cx, "the filter to clear", |window, _| {
+        window.try_find(primer.clone()).is_some()
+    });
+
+    // Each section folds away and comes back.
+    app.act(cx, |window, cx| window.click("section-status", cx));
+    app.until(cx, "the statuses to fold", |window, _| {
+        window.try_find("scope-inbox").is_none() && window.try_find("scope-all").is_some()
+    });
+    app.act(cx, |window, cx| window.click("section-notes", cx));
+    app.until(cx, "the notes to fold", |window, _| {
+        window.try_find(primer.clone()).is_none()
+    });
+    app.act(cx, |window, cx| window.click("section-notes", cx));
+    app.act(cx, |window, cx| window.click("section-status", cx));
+    app.until(cx, "both to open", |window, _| {
+        window.try_find(primer.clone()).is_some() && window.try_find("scope-inbox").is_some()
+    });
+    // Every note shows its status.
+    let dot = SharedString::from(format!("status-dot-{}", app.id("Conflict resolution spike")));
+    assert_eq!(
+        app.act(cx, |window, _| window.find(dot).label().map(str::to_string))
+            .as_deref(),
+        Some("Blocked")
+    );
+}
+
+#[gpui_kit::test]
+fn the_arrow_keys_move_through_the_sidebar_and_enter_opens(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let row = |title: &str| SharedString::from(format!("note-{}", app.id(title)));
+    app.act(cx, |window, cx| window.click(row("Git primer"), cx));
+    app.until_open(cx, "Git primer");
+    app.act(cx, |window, cx| window.press("down", cx));
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until_open(cx, "GPUI notes");
+    // Down to Projects, Left folds it, Right opens it and goes in.
+    let projects = app.id("Projects");
+    app.act(cx, |window, cx| window.press("down", cx));
+    app.act(cx, |window, cx| window.press("left", cx));
+    app.until(cx, "Projects to fold", |window, _| {
+        window.try_find(row("Knowledge base app")).is_none()
+    });
+    app.act(cx, |window, cx| window.press("right", cx));
+    app.act(cx, |window, cx| window.press("right", cx));
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until_open(cx, "Knowledge base app");
+    assert!(
+        app.workspace
+            .read_with(cx, |w, _| w.read(|s| s.expanded.contains(&projects)))
+    );
+}
+
+#[gpui_kit::test]
+fn dragging_the_sidebars_edge_sets_its_width(cx: &mut TestAppContext) {
+    let app = open(cx);
+    assert_eq!(sidebar_width(&app, cx), 232.);
+    let at = app.act(cx, |window, _| window.find("sidebar-edge").bounds().center());
+    app.act(cx, |window, cx| window.drag(at, at + point(px(80.), px(0.)), cx));
+    app.until(cx, "the sidebar to widen", |window, _| {
+        (f32::from(window.find("sidebar").bounds().size.width) - 312.).abs() < 4.
+    });
+    // A double click puts it back.
+    app.act(cx, |window, cx| window.double_click("sidebar-edge", cx));
+    app.until(cx, "the sidebar's own width", |window, _| {
+        window.find("sidebar").bounds().size.width == px(232.)
+    });
+}
+
+#[gpui_kit::test]
+fn the_sidebars_plus_makes_a_note(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("new-note", cx));
+    app.until(cx, "the palette", |window, _| window.try_find("palette").is_some());
+    app.act(cx, |window, cx| window.input("Sidebar idea", cx));
+    app.until(cx, "the new note row", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l.starts_with("New note")))
+            .unwrap_or(false)
+    });
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until_open(cx, "Sidebar idea");
+}
