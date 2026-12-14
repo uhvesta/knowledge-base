@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kb_core::ops::Op;
-use kb_core::{SearchHit, Status, TreeNode};
+use kb_core::{SearchHit, Status, ThreadState, TreeNode};
 use tca::{Effect, Reducer};
 
 use crate::backend::{Backend, Detail, Library, NoteRow, Revision, Version};
@@ -46,6 +46,63 @@ pub enum Route {
     Note,
     Board,
     History,
+    Graph,
+}
+
+/// Whether the graph shows the whole vault or the notes around one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GraphScope {
+    Local,
+    #[default]
+    Global,
+}
+
+/// The most links out the graph reaches from the notes it starts from.
+pub const MAX_DEPTH: usize = 3;
+
+/// What the graph screen shows and where it's looking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphView {
+    pub scope: GraphScope,
+    /// The note a local graph is centred on.
+    pub focus: Option<String>,
+    /// Only notes in this status, or all.
+    pub status: Option<Status>,
+    /// Only notes of these types, or all when empty.
+    pub kinds: BTreeSet<String>,
+    /// Only notes with this tag, and the notes `depth` links from them.
+    pub tag: Option<String>,
+    /// How many links out from the focus, or from the tagged notes.
+    pub depth: usize,
+    /// Draws each note's line to its parent too.
+    pub tree_lines: bool,
+    /// The note whose card shows.
+    pub selected: Option<String>,
+    pub zoom: f32,
+    /// How far the graph is dragged from the centre, in screen pixels.
+    pub pan: (f32, f32),
+}
+
+impl Default for GraphView {
+    fn default() -> GraphView {
+        GraphView {
+            scope: GraphScope::Global,
+            focus: None,
+            status: None,
+            kinds: BTreeSet::new(),
+            tag: None,
+            depth: 2,
+            tree_lines: false,
+            selected: None,
+            zoom: 1.,
+            pan: (0., 0.),
+        }
+    }
+}
+
+impl GraphView {
+    pub const MIN_ZOOM: f32 = 0.2;
+    pub const MAX_ZOOM: f32 = 3.;
 }
 
 /// Which of a note's versions the history screen lists.
@@ -170,6 +227,19 @@ pub struct Palette {
     pub status: Option<Status>,
 }
 
+/// The comments panel beside a note.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommentsView {
+    /// The panel shows in place of the inspector.
+    pub open: bool,
+    /// It lists resolved threads rather than open ones.
+    pub resolved: bool,
+    /// The thread picked in the panel or on its passage in the note.
+    pub picked: Option<String>,
+    /// A passage chosen for a new comment, until it's posted or dropped.
+    pub quote: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub library: Option<Library>,
@@ -193,6 +263,11 @@ pub struct State {
     /// A note being made, by title, to open once it's read.
     pub opening: Option<String>,
     pub history: Option<History>,
+    pub graph: GraphView,
+    pub comments: CommentsView,
+    /// The open note shows as its markdown source, to edit, rather than
+    /// rendered.
+    pub source: bool,
 }
 
 impl Default for State {
@@ -212,6 +287,9 @@ impl Default for State {
             table: false,
             opening: None,
             history: None,
+            graph: GraphView::default(),
+            comments: CommentsView::default(),
+            source: false,
         }
     }
 }
@@ -263,6 +341,31 @@ pub enum Action {
     ToggleTask(String, usize),
     Apply(Op),
     Applied(Result<(), String>),
+    /// Shows or hides the comments panel.
+    ToggleComments,
+    /// Lists resolved threads (true) or open ones.
+    ShowResolved(bool),
+    PickThread(Option<String>),
+    /// Starts a comment on a passage of the open note.
+    StartComment(String),
+    CancelComment,
+    /// Posts the started comment.
+    PostComment(String),
+    ReplyTo {
+        thread: String,
+        body: String,
+    },
+    ResolveThread {
+        thread: String,
+        resolved: bool,
+    },
+    /// Shows the open note as its source, or rendered.
+    ShowSource(bool),
+    /// Saves the source of a note, as the whole file.
+    SaveSource {
+        note: String,
+        text: String,
+    },
     OpenPalette,
     /// Opens the palette to make a note in a status.
     NewNote(Status),
@@ -285,6 +388,25 @@ pub enum Action {
     RestoreVersion,
     /// Reverts the selected version's change, keeping later ones.
     UndoVersion,
+    /// Shows the graph, with the open note picked.
+    ShowGraph,
+    SetGraphScope(GraphScope),
+    FilterGraphStatus(Option<Status>),
+    /// Adds a type to the graph's filter, or takes it off.
+    ToggleGraphKind(String),
+    /// Shows every type again.
+    ClearGraphKinds,
+    FilterGraphTag(Option<String>),
+    SetGraphDepth(usize),
+    ToggleTreeLines,
+    /// Picks a note on the graph, or none.
+    SelectNode(Option<String>),
+    /// Shows the graph around a note.
+    LocalGraph(String),
+    /// Drags the graph by this many screen pixels.
+    PanGraph(f32, f32),
+    /// Zooms the graph by this factor.
+    ZoomGraph(f32),
 }
 
 /// What the palette can do besides opening a note.
@@ -295,7 +417,10 @@ pub enum Command {
     SetStatus(Status),
     Open(Scope),
     ShowBoard,
+    ShowGraph,
     ShowHistory,
+    ShowComments,
+    ToggleSource,
     ToggleSidebar,
     ToggleInspector,
 }
@@ -421,6 +546,15 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
         },
         "kanban status",
     ));
+    all.push((
+        Item {
+            kind: ItemKind::Command(Command::ShowGraph),
+            label: "Show graph".into(),
+            detail: String::new(),
+            shortcut: "⌘G",
+        },
+        "links map connections network",
+    ));
     if has_note {
         all.push((
             Item {
@@ -430,6 +564,24 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
                 shortcut: "⌘Y",
             },
             "versions changes diff restore undo",
+        ));
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::ShowComments),
+                label: "Show comments".into(),
+                detail: "this note".into(),
+                shortcut: "⌘⇧M",
+            },
+            "threads replies discuss review resolve",
+        ));
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::ToggleSource),
+                label: if state.source { "Show rendered" } else { "Edit source" }.into(),
+                detail: "this note".into(),
+                shortcut: "⌘E",
+            },
+            "markdown source raw text frontmatter edit write rendered preview",
         ));
     }
     all.push((
@@ -591,6 +743,10 @@ impl App {
         state.route = Route::Note;
         reveal(state, &id);
         let changed = state.selected.as_ref() != Some(&id);
+        if changed {
+            state.comments.picked = None;
+            state.comments.quote = None;
+        }
         state.selected = Some(id.clone());
         if changed || state.open_detail().is_none() {
             self.fetch(id)
@@ -627,7 +783,17 @@ impl App {
                 state.route = Route::Board;
                 Effect::none()
             }
+            ItemKind::Command(Command::ShowGraph) => self.reduce(state, Action::ShowGraph),
             ItemKind::Command(Command::ShowHistory) => self.reduce(state, Action::ShowHistory(None)),
+            ItemKind::Command(Command::ShowComments) => {
+                state.route = Route::Note;
+                state.comments.open = true;
+                Effect::none()
+            }
+            ItemKind::Command(Command::ToggleSource) => {
+                let source = !state.source;
+                self.reduce(state, Action::ShowSource(source))
+            }
             ItemKind::Command(Command::ToggleSidebar) => self.reduce(state, Action::ToggleSidebar),
             ItemKind::Command(Command::ToggleInspector) => self.reduce(state, Action::ToggleInspector),
         }
@@ -732,6 +898,15 @@ impl Reducer for App {
                     state.selected = None;
                     state.detail = None;
                 }
+                let graph = &mut state.graph;
+                for id in [&mut graph.selected, &mut graph.focus] {
+                    if id.as_ref().is_some_and(|id| library.note(id).is_none()) {
+                        *id = None;
+                    }
+                }
+                if graph.scope == GraphScope::Local && graph.focus.is_none() {
+                    graph.scope = GraphScope::Global;
+                }
                 state.library = Some(library);
                 if state.load_failed {
                     state.error = None;
@@ -804,6 +979,92 @@ impl Reducer for App {
             Action::ToggleSidebar => {
                 state.sidebar = !state.sidebar;
                 Effect::none()
+            }
+            Action::ToggleComments => {
+                state.comments.open = !state.comments.open;
+                if !state.comments.open {
+                    state.comments.quote = None;
+                }
+                Effect::none()
+            }
+            Action::ShowResolved(resolved) => {
+                state.comments.resolved = resolved;
+                Effect::none()
+            }
+            Action::PickThread(thread) => {
+                if let Some(id) = &thread {
+                    state.comments.open = true;
+                    if let Some(found) = state.open_detail().and_then(|d| d.threads.iter().find(|t| &t.id == id)) {
+                        state.comments.resolved = found.state == ThreadState::Resolved;
+                    }
+                }
+                state.comments.picked = thread;
+                Effect::none()
+            }
+            Action::StartComment(quote) => {
+                let quote = quote.trim().to_string();
+                if quote.is_empty() || state.open_detail().is_none() {
+                    return Effect::none();
+                }
+                state.comments.open = true;
+                state.comments.resolved = false;
+                state.comments.picked = None;
+                state.comments.quote = Some(quote);
+                Effect::none()
+            }
+            Action::CancelComment => {
+                state.comments.quote = None;
+                Effect::none()
+            }
+            Action::ShowSource(source) => {
+                state.source = source;
+                if source {
+                    state.route = Route::Note;
+                    state.comments.quote = None;
+                }
+                Effect::none()
+            }
+            Action::SaveSource { note, text } => self.reduce(state, Action::Apply(Op::Write { note, text })),
+            Action::PostComment(body) => {
+                let body = body.trim().to_string();
+                let Some(note) = state.open_detail().map(|d| d.view.note.id.clone()) else {
+                    return Effect::none();
+                };
+                if body.is_empty() {
+                    return Effect::none();
+                }
+                let Some(quote) = state.comments.quote.take() else {
+                    return Effect::none();
+                };
+                self.reduce(state, Action::Apply(Op::Comment { note, quote, body }))
+            }
+            Action::ReplyTo { thread, body } => {
+                let body = body.trim().to_string();
+                if body.is_empty() {
+                    return Effect::none();
+                }
+                state.comments.picked = Some(thread.clone());
+                self.reduce(
+                    state,
+                    Action::Apply(Op::Reply {
+                        thread,
+                        body,
+                        resolve: false,
+                    }),
+                )
+            }
+            Action::ResolveThread { thread, resolved } => {
+                if state.comments.picked.as_ref() == Some(&thread) {
+                    state.comments.picked = None;
+                }
+                self.reduce(
+                    state,
+                    Action::Apply(Op::ResolveThread {
+                        thread,
+                        resolved,
+                        note: None,
+                    }),
+                )
             }
             Action::ToggleInspector => {
                 state.inspector = !state.inspector;
@@ -1042,6 +1303,85 @@ impl Reducer for App {
                     _ => Op::Revert { at },
                 };
                 self.reduce(state, Action::Apply(op))
+            }
+            Action::ShowGraph => {
+                state.route = Route::Graph;
+                let graph = &mut state.graph;
+                if graph.selected.is_none() {
+                    graph.selected = state.selected.clone();
+                }
+                if graph.focus.is_none() {
+                    graph.focus = state.selected.clone();
+                }
+                Effect::none()
+            }
+            Action::SetGraphScope(scope) => {
+                let graph = &mut state.graph;
+                if scope == GraphScope::Local {
+                    let Some(focus) = graph.selected.clone().or_else(|| state.selected.clone()) else {
+                        return Effect::none();
+                    };
+                    graph.focus = Some(focus.clone());
+                    graph.selected = Some(focus);
+                }
+                graph.scope = scope;
+                graph.pan = (0., 0.);
+                Effect::none()
+            }
+            Action::FilterGraphStatus(status) => {
+                state.graph.status = status;
+                Effect::none()
+            }
+            Action::ToggleGraphKind(kind) => {
+                let kinds = &mut state.graph.kinds;
+                if !kinds.remove(&kind) {
+                    kinds.insert(kind);
+                }
+                Effect::none()
+            }
+            Action::ClearGraphKinds => {
+                state.graph.kinds.clear();
+                Effect::none()
+            }
+            Action::FilterGraphTag(tag) => {
+                state.graph.tag = tag.map(|t| t.to_lowercase());
+                Effect::none()
+            }
+            Action::SetGraphDepth(depth) => {
+                state.graph.depth = depth.clamp(1, MAX_DEPTH);
+                Effect::none()
+            }
+            Action::ToggleTreeLines => {
+                state.graph.tree_lines = !state.graph.tree_lines;
+                Effect::none()
+            }
+            Action::SelectNode(id) => {
+                state.graph.selected = id;
+                Effect::none()
+            }
+            Action::LocalGraph(id) => {
+                let graph = &mut state.graph;
+                graph.scope = GraphScope::Local;
+                graph.focus = Some(id.clone());
+                graph.selected = Some(id);
+                graph.pan = (0., 0.);
+                state.route = Route::Graph;
+                Effect::none()
+            }
+            Action::PanGraph(dx, dy) => {
+                let pan = &mut state.graph.pan;
+                pan.0 += dx;
+                pan.1 += dy;
+                Effect::none()
+            }
+            Action::ZoomGraph(by) => {
+                let graph = &mut state.graph;
+                let zoom = (graph.zoom * by).clamp(GraphView::MIN_ZOOM, GraphView::MAX_ZOOM);
+                // Keep the point at the centre where it is.
+                let scale = zoom / graph.zoom;
+                graph.pan = (graph.pan.0 * scale, graph.pan.1 * scale);
+                graph.zoom = zoom;
+                Effect::none()
             }
         }
     }

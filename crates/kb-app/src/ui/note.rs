@@ -1,20 +1,65 @@
 //! The open note: its title, status and tags, its body drawn from markdown
 //! (Mermaid flowcharts included), and the footer under it.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use gpui_kit::component::input::{Textarea, TextareaState};
+
 use super::{FOOTER, Workspace};
 use crate::assets::icon;
+use crate::backend::Detail;
 use crate::format::{self, plural};
 use crate::markdown::{Block, Direction, Flowchart, Link, Shape, Span, plain};
 use crate::model::{Action, State, status_label};
 use crate::theme::*;
+use kb_core::{Thread, ThreadState};
 
-pub fn view(state: &State, blocks: Option<Rc<Vec<Block>>>, cx: &mut Context<Workspace>) -> impl IntoElement {
+pub fn view(
+    state: &State,
+    blocks: Option<Rc<Vec<Block>>>,
+    marks: &HashMap<usize, Vec<Mark>>,
+    source: Option<&Entity<TextareaState>>,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    if let (Some(detail), Some(input), true) = (state.open_detail(), source, state.source) {
+        return div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(bar(state, detail, cx))
+            .child(
+                div()
+                    .id("source")
+                    .test_support()
+                    .aria_label(detail.view.note.title.clone())
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(56.))
+                    .pt(px(24.))
+                    .child(
+                        div().max_w(px(720.)).w_full().h_full().mx_auto().child(
+                            Textarea::new(input)
+                                .accessibility_id("source-input")
+                                .aria_label("Markdown source")
+                                .appearance(false)
+                                .h_full()
+                                .font_family(mono())
+                                .text_size(px(13.))
+                                .line_height(relative(1.65))
+                                .text_color(color(TEXT)),
+                        ),
+                    ),
+            )
+            .child(footer(state))
+            .into_any_element();
+    }
+    let detail = state.open_detail();
     let content: AnyElement = match (state.open_detail(), blocks) {
         (Some(detail), Some(blocks)) => {
             let note = &detail.view.note;
@@ -39,7 +84,8 @@ pub fn view(state: &State, blocks: Option<Rc<Vec<Block>>>, cx: &mut Context<Work
                 {
                     continue;
                 }
-                body.push(self::block(Some(&id), index, block, cx));
+                let marks = marks.get(&index).map_or(&[][..], Vec::as_slice);
+                body.push(self::block(Some(&id), index, block, marks, cx));
             }
             div()
                 .max_w(px(640.))
@@ -105,6 +151,7 @@ pub fn view(state: &State, blocks: Option<Rc<Vec<Block>>>, cx: &mut Context<Work
         .min_w_0()
         .flex()
         .flex_col()
+        .when_some(detail, |d, detail| d.child(bar(state, detail, cx)))
         .child(
             div()
                 .id("note-scroll")
@@ -117,6 +164,68 @@ pub fn view(state: &State, blocks: Option<Rc<Vec<Block>>>, cx: &mut Context<Work
                 .child(content),
         )
         .child(footer(state))
+        .into_any_element()
+}
+
+/// The strip over the note: its type, and the switch between its source
+/// and how it renders.
+fn bar(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let note = &detail.view.note;
+    div()
+        .h(px(40.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(28.))
+        .border_b_1()
+        .border_color(color(PALETTE_LINE))
+        .text_size(px(12.))
+        .text_color(color(MUTED))
+        .when_some(note.kind.clone(), |d, kind| {
+            d.child(
+                div()
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(5.))
+                    .bg(color(TYPE_FILL))
+                    .text_color(color(TYPE_TEXT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(kind),
+            )
+        })
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(if state.source {
+                    "Markdown source · saved as you type"
+                } else {
+                    "Rendered view"
+                }),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex()
+                .p(px(2.))
+                .rounded(px(7.))
+                .bg(color(SEGMENTED))
+                .child(super::comments::segment(
+                    "view-source",
+                    "Source".into(),
+                    state.source,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowSource(true), cx)),
+                ))
+                .child(super::comments::segment(
+                    "view-rendered",
+                    "Rendered".into(),
+                    !state.source,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowSource(false), cx)),
+                )),
+        )
 }
 
 fn placeholder(state: &State) -> impl IntoElement {
@@ -190,20 +299,122 @@ fn footer(state: &State) -> impl IntoElement {
         )
 }
 
-/// A run of text with its links clickable.
-/// A line of styled text. Runs set their own font, so the block's weight is
-/// passed in rather than inherited.
+/// A paragraph's text with its links and nothing else, for text that
+/// isn't the note's own, such as a comment.
+pub(super) fn inline(id: impl Into<ElementId>, spans: &[Span], cx: &mut Context<Workspace>) -> AnyElement {
+    let decor = Decor {
+        marks: &[],
+        select: None,
+    };
+    text(id, spans, FontWeight::NORMAL, false, false, decor, cx)
+}
+
+/// The colour of each thread that isn't resolved, by its id, in the
+/// order the panel lists them.
+pub(super) fn thread_hues(threads: &[Thread]) -> HashMap<String, Hue> {
+    threads
+        .iter()
+        .filter(|t| t.state != ThreadState::Resolved)
+        .enumerate()
+        .map(|(n, t)| (t.id.clone(), hue(n)))
+        .collect()
+}
+
+/// The marks on each block of the open note: where its open threads'
+/// passages are, and the text being selected.
+pub(super) fn marks(
+    blocks: &[Block],
+    threads: &[Thread],
+    picked: Option<&str>,
+    selection: Option<&Selection>,
+) -> HashMap<usize, Vec<Mark>> {
+    let texts: Vec<Option<String>> = blocks.iter().map(|b| block_spans(b).map(plain)).collect();
+    let hues = thread_hues(threads);
+    let mut marks: HashMap<usize, Vec<Mark>> = HashMap::new();
+    for thread in threads.iter().filter(|t| t.state == ThreadState::Open) {
+        let Some(hue) = hues.get(&thread.id).copied() else {
+            continue;
+        };
+        let found = texts.iter().enumerate().find_map(|(index, text)| {
+            let start = text.as_deref()?.find(thread.quote.as_str())?;
+            Some((index, start..start + thread.quote.len()))
+        });
+        if let Some((index, range)) = found {
+            marks.entry(index).or_default().push(Mark {
+                range,
+                kind: MarkKind::Thread {
+                    id: thread.id.clone(),
+                    hue,
+                    picked: picked == Some(thread.id.as_str()),
+                },
+            });
+        }
+    }
+    if let Some(selection) = selection {
+        marks.entry(selection.block).or_default().push(Mark {
+            range: selection.range(),
+            kind: MarkKind::Selection,
+        });
+    }
+    marks
+}
+
+/// The text of a block that's drawn as one run of text.
+pub(super) fn block_spans(block: &Block) -> Option<&[Span]> {
+    match block {
+        Block::Heading { spans, .. }
+        | Block::Paragraph(spans)
+        | Block::Quote(spans)
+        | Block::Item { spans, .. }
+        | Block::Task { spans, .. } => Some(spans),
+        _ => None,
+    }
+}
+
+/// A passage drawn over a block's text: a comment's quote, or the text
+/// being selected.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Mark {
+    /// Bytes of the block's plain text.
+    pub range: Range<usize>,
+    pub kind: MarkKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum MarkKind {
+    Thread { id: String, hue: Hue, picked: bool },
+    Selection,
+}
+
+/// What a block's text carries besides its own styles.
+#[derive(Clone, Copy)]
+struct Decor<'a> {
+    marks: &'a [Mark],
+    /// The block's index, when its text can be selected to comment on.
+    select: Option<usize>,
+}
+
+/// Something in a line of text that reacts to a click.
+enum Target {
+    Link(Link),
+    Thread(String),
+}
+
+/// A line of styled text, with its links and comment passages clickable.
+/// Runs set their own font, so the block's weight is passed in rather than
+/// inherited.
 fn text(
     id: impl Into<ElementId>,
     spans: &[Span],
     weight: FontWeight,
     muted: bool,
     struck: bool,
+    decor: Decor<'_>,
     cx: &mut Context<Workspace>,
-) -> impl IntoElement {
+) -> AnyElement {
     let mut string = String::new();
     let mut runs = Vec::with_capacity(spans.len());
-    let mut links: Vec<(Range<usize>, Link)> = Vec::new();
+    let mut targets: Vec<(Range<usize>, Target)> = Vec::new();
     for span in spans {
         let start = string.len();
         string.push_str(&span.text);
@@ -234,34 +445,258 @@ fn text(
             }),
         });
         if let Some(link) = link {
-            links.push((start..string.len(), link));
+            targets.push((start..string.len(), Target::Link(link)));
         }
     }
-    let styled = StyledText::new(string).with_runs(runs);
-    if links.is_empty() {
-        return div().child(styled).into_any_element();
+    let marks: Vec<&Mark> = decor
+        .marks
+        .iter()
+        .filter(|m| m.range.start < m.range.end && m.range.end <= string.len())
+        .collect();
+    for mark in &marks {
+        if let MarkKind::Thread { id, .. } = &mark.kind {
+            targets.push((mark.range.clone(), Target::Thread(id.clone())));
+        }
     }
-    let ranges = links.iter().map(|(range, _)| range.clone()).collect();
+    let runs = paint_marks(runs, &marks);
+    let styled = StyledText::new(string).with_runs(runs);
+    let layout = styled.layout().clone();
     let workspace = cx.entity().downgrade();
-    InteractiveText::new(id, styled)
-        .on_click(ranges, move |index, _, cx| {
-            let Some((_, link)) = links.get(index) else { return };
-            match link {
-                Link::Url(url) => cx.open_url(url),
-                Link::Note(title) => {
+    let targets = Rc::new(targets);
+    // Follows the link or picks the thread at both ends of a click.
+    let follow = {
+        let targets = targets.clone();
+        move |down: usize, up: usize, cx: &mut App| {
+            let Some((_, target)) = targets
+                .iter()
+                .find(|(range, _)| range.contains(&down) && range.contains(&up))
+            else {
+                return;
+            };
+            match target {
+                Target::Link(Link::Url(url)) => cx.open_url(url),
+                Target::Link(Link::Note(title)) => {
                     if let Some(workspace) = workspace.upgrade() {
                         workspace.update(cx, |this, cx| this.send(Action::Follow(title.clone()), cx));
                     }
                 }
+                Target::Thread(thread) => {
+                    if let Some(workspace) = workspace.upgrade() {
+                        workspace.update(cx, |this, cx| this.send(Action::PickThread(Some(thread.clone())), cx));
+                    }
+                }
             }
-        })
+        }
+    };
+    let ranges: Vec<Range<usize>> = targets.iter().map(|(range, _)| range.clone()).collect();
+    let inner = if ranges.is_empty() {
+        div().child(styled).into_any_element()
+    } else if decor.select.is_some() {
+        // The block's own mouse handlers below tell a click from a drag, so
+        // the text only shows the hand over what can be clicked.
+        InteractiveText::new(id, styled)
+            .on_click(ranges, |_, _, _| {})
+            .into_any_element()
+    } else {
+        let follow = follow.clone();
+        let clicks = ranges.clone();
+        InteractiveText::new(id, styled)
+            .on_click(ranges, move |index, _, cx| {
+                let at = clicks[index].start;
+                follow(at, at, cx)
+            })
+            .into_any_element()
+    };
+    let Some(block) = decor.select else {
+        return inner;
+    };
+    let index_at = |layout: &TextLayout, at: Point<Pixels>| match layout.index_for_position(at) {
+        Ok(i) | Err(i) => i,
+    };
+    let (down, moved, up, up_out) = (layout.clone(), layout.clone(), layout.clone(), layout);
+    div()
+        .id(SharedString::from(format!("text-{block}")))
+        .test_support()
+        .cursor(CursorStyle::IBeam)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                let at = index_at(&down, event.position);
+                this.selection = Some(Selection::new(block, at));
+                cx.notify();
+            }),
+        )
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            if event.pressed_button != Some(MouseButton::Left) {
+                return;
+            }
+            if let Some(selection) = this.selection.as_mut().filter(|s| s.block == block && s.at.is_none()) {
+                let head = index_at(&moved, event.position);
+                if head != selection.head {
+                    selection.head = head;
+                    cx.notify();
+                }
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                let at = index_at(&up, event.position);
+                let pressed = this
+                    .selection
+                    .as_ref()
+                    .filter(|s| s.block == block && s.at.is_none())
+                    .map(|s| s.anchor);
+                this.end_selection(block, at, &up, cx);
+                // A press and release on the same character, give or take
+                // the one beside it, is a click.
+                if let Some(down) = pressed.filter(|down| down.abs_diff(at) <= 1) {
+                    let follow = follow.clone();
+                    cx.defer(move |cx| follow(down, at, cx));
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                this.end_selection(block, index_at(&up_out, event.position), &up_out, cx);
+            }),
+        )
+        .child(inner)
         .into_any_element()
+}
+
+/// Text being selected in one block of the open note, to comment on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Selection {
+    pub block: usize,
+    pub anchor: usize,
+    pub head: usize,
+    /// Where the selection starts in the window, once the mouse is up.
+    pub at: Option<Point<Pixels>>,
+}
+
+impl Selection {
+    fn new(block: usize, at: usize) -> Selection {
+        Selection {
+            block,
+            anchor: at,
+            head: at,
+            at: None,
+        }
+    }
+
+    pub fn range(&self) -> Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+}
+
+impl Workspace {
+    /// Finishes a drag across a block's text: keeps it, with a place for
+    /// its toolbar, or drops it if nothing was selected.
+    fn end_selection(&mut self, block: usize, head: usize, layout: &TextLayout, cx: &mut Context<Self>) {
+        let Some(selection) = self.selection.as_mut().filter(|s| s.block == block && s.at.is_none()) else {
+            return;
+        };
+        selection.head = head;
+        let range = selection.range();
+        if range.is_empty() {
+            self.selection = None;
+        } else {
+            selection.at = Some(layout.position_for_index(range.start).unwrap_or_default());
+        }
+        cx.notify();
+    }
+}
+
+/// The colours of a comment's passage, picked by its place among the
+/// note's open threads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Hue {
+    pub fill: u32,
+    pub line: u32,
+}
+
+const HUES: [Hue; 5] = [
+    Hue {
+        fill: 0xFFF1B8,
+        line: 0xF2C200,
+    },
+    Hue {
+        fill: 0xECE6FA,
+        line: 0x8A63D2,
+    },
+    Hue {
+        fill: 0xDDF3E4,
+        line: 0x2E9E57,
+    },
+    Hue {
+        fill: 0xFFE6D9,
+        line: 0xE5732E,
+    },
+    Hue {
+        fill: 0xDCEBFA,
+        line: 0x3D8BD9,
+    },
+];
+
+pub(super) fn hue(n: usize) -> Hue {
+    HUES[n % HUES.len()]
+}
+
+/// Splits the runs where marks start and end, and colours the pieces under
+/// each mark. The selection, listed last, wins over a comment's passage.
+fn paint_marks(runs: Vec<TextRun>, marks: &[&Mark]) -> Vec<TextRun> {
+    if marks.is_empty() {
+        return runs;
+    }
+    let mut cuts: Vec<usize> = marks.iter().flat_map(|m| [m.range.start, m.range.end]).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = Vec::with_capacity(runs.len() + cuts.len());
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.len;
+        let mut from = start;
+        for cut in cuts.iter().copied().filter(|&c| c > start && c < end).chain([end]) {
+            let mut piece = run.clone();
+            piece.len = cut - from;
+            let over = marks.iter().filter(|m| m.range.start <= from && from < m.range.end);
+            if let Some(mark) = over.max_by_key(|m| matches!(m.kind, MarkKind::Selection)) {
+                match &mark.kind {
+                    MarkKind::Selection => piece.background_color = Some(color(SELECTED_TEXT).into()),
+                    MarkKind::Thread { hue, picked, .. } => {
+                        piece.background_color = Some(color(hue.fill).into());
+                        piece.underline = Some(UnderlineStyle {
+                            thickness: px(if *picked { 3. } else { 2. }),
+                            color: Some(color(hue.line).into()),
+                            wavy: false,
+                        });
+                    }
+                }
+            }
+            out.push(piece);
+            from = cut;
+        }
+        start = end;
+    }
+    out
 }
 
 /// One block of a note's body. With no `note`, it's read-only: an earlier
 /// version, say, where ticking a task would mean nothing.
-pub(super) fn block(note: Option<&str>, index: usize, block: &Block, cx: &mut Context<Workspace>) -> AnyElement {
+pub(super) fn block(
+    note: Option<&str>,
+    index: usize,
+    block: &Block,
+    marks: &[Mark],
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     let id = |kind: &str| SharedString::from(format!("{kind}-{index}"));
+    let decor = Decor {
+        marks,
+        select: note.map(|_| index),
+    };
     match block {
         Block::Heading { level, spans } => {
             let size = match level {
@@ -275,14 +710,14 @@ pub(super) fn block(note: Option<&str>, index: usize, block: &Block, cx: &mut Co
                 .text_size(px(size))
                 .line_height(relative(1.3))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(text(id("h"), spans, FontWeight::SEMIBOLD, false, false, cx))
+                .child(text(id("h"), spans, FontWeight::SEMIBOLD, false, false, decor, cx))
                 .into_any_element()
         }
         Block::Paragraph(spans) => div()
             .mt(px(4.))
             .text_size(px(14.))
             .line_height(relative(1.6))
-            .child(text(id("p"), spans, FontWeight::NORMAL, false, false, cx))
+            .child(text(id("p"), spans, FontWeight::NORMAL, false, false, decor, cx))
             .into_any_element(),
         Block::Quote(spans) => div()
             .pl(px(12.))
@@ -290,7 +725,7 @@ pub(super) fn block(note: Option<&str>, index: usize, block: &Block, cx: &mut Co
             .border_color(color(CONTROL))
             .text_size(px(14.))
             .line_height(relative(1.6))
-            .child(text(id("q"), spans, FontWeight::NORMAL, true, false, cx))
+            .child(text(id("q"), spans, FontWeight::NORMAL, true, false, decor, cx))
             .into_any_element(),
         Block::Item { number, depth, spans } => div()
             .flex()
@@ -309,7 +744,7 @@ pub(super) fn block(note: Option<&str>, index: usize, block: &Block, cx: &mut Co
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(text(id("li"), spans, FontWeight::NORMAL, false, false, cx)),
+                    .child(text(id("li"), spans, FontWeight::NORMAL, false, false, decor, cx)),
             )
             .into_any_element(),
         Block::Task {
@@ -352,12 +787,15 @@ pub(super) fn block(note: Option<&str>, index: usize, block: &Block, cx: &mut Co
                             d.child(svg().path(icon("check")).size(px(10.)).text_color(color(WHITE)))
                         }),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(text(id("task"), spans, FontWeight::NORMAL, *done, *done, cx)),
-                )
+                .child(div().flex_1().min_w_0().child(text(
+                    id("task"),
+                    spans,
+                    FontWeight::NORMAL,
+                    *done,
+                    *done,
+                    decor,
+                    cx,
+                )))
                 .into_any_element()
         }
         Block::Code { lang, text } => div()
@@ -384,7 +822,7 @@ pub(super) fn block(note: Option<&str>, index: usize, block: &Block, cx: &mut Co
                     .children(text.lines().map(|line| div().child(line.to_string()))),
             )
             .into_any_element(),
-        Block::Flowchart { chart, .. } => figure(index, chart).into_any_element(),
+        Block::Flowchart { chart, .. } => figure(index, chart, note.is_some(), cx).into_any_element(),
         Block::Rule => div().h(px(1.)).my(px(6.)).bg(color(HAIRLINE)).into_any_element(),
     }
 }
@@ -435,7 +873,7 @@ fn arrow(direction: Direction, labels: Vec<&str>) -> impl IntoElement {
         })
 }
 
-fn figure(index: usize, chart: &Flowchart) -> impl IntoElement {
+fn figure(index: usize, chart: &Flowchart, editable: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
     let layers = chart.layers();
     let first = layers.first().and_then(|l| l.first()).copied();
     let mut parts: Vec<AnyElement> = Vec::new();
@@ -492,6 +930,21 @@ fn figure(index: usize, chart: &Flowchart) -> impl IntoElement {
                 .justify_between()
                 .text_size(px(11.))
                 .text_color(color(MUTED))
-                .child("Rendered natively from a mermaid block"),
+                .child("Rendered natively from a mermaid block")
+                .when(editable, |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("edit-source-{index}")))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Edit source")
+                            .cursor_pointer()
+                            .text_color(color(LINK))
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowSource(true), cx)),
+                            )
+                            .child("Edit source"),
+                    )
+                }),
         )
 }

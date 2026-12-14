@@ -16,8 +16,8 @@ use crate::theme::*;
 
 /// How many commits the inspector lists before "Open full history".
 const RECENT: usize = 3;
-/// How many backlinks it lists.
-const BACKLINKS: usize = 6;
+/// How many backlinks it lists; the rest show on the graph.
+const BACKLINKS: usize = 3;
 
 fn section(title: String, gap: f32) -> Div {
     div().flex().flex_col().gap(px(gap)).child(
@@ -328,7 +328,29 @@ pub fn view(
             d.child(section("Links".into(), 6.).children(links))
         })
         .when(!view.backlinks.is_empty(), |d| {
-            d.child(section(format!("Backlinks · {}", count(view.backlinks.len())), 8.).children(backlinks))
+            let more = view.backlinks.len().saturating_sub(BACKLINKS);
+            let around = id.clone();
+            d.child(
+                section(format!("Backlinks · {}", count(view.backlinks.len())), 8.)
+                    .children(backlinks)
+                    .when(more > 0, |d| {
+                        d.child(
+                            div()
+                                .id("backlinks-graph")
+                                .test_support()
+                                .role(Role::Link)
+                                .aria_label(format!("{} more on the graph", count(more)))
+                                .text_size(px(12.))
+                                .text_color(color(LINK))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.send(Action::LocalGraph(around.clone()), cx);
+                                    this.send(Action::SetGraphDepth(1), cx)
+                                }))
+                                .child(format!("{} more on the graph", count(more))),
+                        )
+                    }),
+            )
         })
         .when(!detail.history.is_empty(), |d| {
             d.child(section("History".into(), 6.).children(history))

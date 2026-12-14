@@ -7,21 +7,24 @@
 //! Either way the window redraws once for the change.
 
 mod board;
+mod comments;
+mod graph;
 mod history;
 mod inspector;
 mod note;
 mod palette;
 mod sidebar;
+#[cfg(not(target_family = "wasm"))]
+pub mod welcome;
 
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kb_core::TreeNode;
 use tca::{Effect, LocalStore, Reducer};
-use tokio::runtime::Handle;
 use tokio::sync::Notify;
 
 use crate::assets::icon;
@@ -39,7 +42,11 @@ actions!(
         ToggleInspector,
         ShowBoard,
         ShowNote,
-        ShowHistory
+        ShowHistory,
+        ShowGraph,
+        ShowComments,
+        ToggleSource,
+        Save
     ]
 );
 actions!(kb_palette, [SelectUp, SelectDown, RunSelected, ClosePalette]);
@@ -53,10 +60,10 @@ pub const SIDEBAR_WIDTH: f32 = 232.;
 pub const INSPECTOR_WIDTH: f32 = 272.;
 pub const FOOTER: f32 = 28.;
 
-/// A key with `cmd-` on macOS, `ctrl-` elsewhere.
+/// A key with `cmd-` on a Mac, `ctrl-` elsewhere.
 macro_rules! primary {
     ($key:literal) => {
-        if cfg!(target_os = "macos") {
+        if crate::mac_keys() {
             concat!("cmd-", $key)
         } else {
             concat!("ctrl-", $key)
@@ -66,7 +73,7 @@ macro_rules! primary {
 
 /// A shortcut as the window prints it.
 pub fn shortcut(key: &str) -> String {
-    if cfg!(target_os = "macos") {
+    if crate::mac_keys() {
         format!("⌘{key}")
     } else {
         format!("Ctrl {key}")
@@ -80,6 +87,10 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new(primary!("i"), ToggleInspector, Some(WORKSPACE)),
         KeyBinding::new(primary!("b"), ShowBoard, Some(WORKSPACE)),
         KeyBinding::new(primary!("y"), ShowHistory, Some(WORKSPACE)),
+        KeyBinding::new(primary!("g"), ShowGraph, Some(WORKSPACE)),
+        KeyBinding::new(primary!("shift-m"), ShowComments, Some(WORKSPACE)),
+        KeyBinding::new(primary!("e"), ToggleSource, Some(WORKSPACE)),
+        KeyBinding::new(primary!("s"), Save, Some(WORKSPACE)),
         KeyBinding::new("up", SelectUp, Some(PALETTE)),
         KeyBinding::new("down", SelectDown, Some(PALETTE)),
         KeyBinding::new("enter", RunSelected, Some(PALETTE)),
@@ -122,6 +133,20 @@ pub struct Workspace {
     parsed: Option<Parsed>,
     /// The history screen's selected version, worked out.
     shown: Option<history::Shown>,
+    /// The graph's notes and their places.
+    laid: Option<graph::Laid>,
+    /// The graph's open filter menu.
+    graph_menu: Option<graph::Menu>,
+    /// Where a drag on the graph last was, and whether it has moved.
+    graph_drag: Option<(Point<Pixels>, bool)>,
+    /// Text being selected in the open note, to comment on.
+    selection: Option<note::Selection>,
+    /// The field for a new comment on the selected text.
+    comment_input: Option<(Entity<InputState>, Subscription)>,
+    /// The field for a reply, and the thread it's on.
+    reply_input: Option<(String, Entity<InputState>, Subscription)>,
+    /// The open note's source, while it shows as source.
+    source: Option<SourceEditor>,
     /// The inspector's status menu is open.
     status_menu: bool,
     /// The inspector's field for a new tag, while it's open.
@@ -130,19 +155,21 @@ pub struct Workspace {
     /// The title bar was pressed somewhere other than a control, so moving
     /// the pointer moves the window.
     titlebar_press: bool,
-    watch: Option<crate::watch::Watch>,
+    /// What tells the window the vault changed (a file watch, a live
+    /// connection to the server), kept for as long as the window is open.
+    watch: Option<Box<dyn std::any::Any>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
-    pub fn new(backend: Arc<dyn Backend>, runtime: &Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(backend: Arc<dyn Backend>, spawn: crate::Spawner, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let wake = Arc::new(Notify::new());
         let model = Watched {
             model: Model::new(backend),
             wake: wake.clone(),
         };
-        let store = LocalStore::on(runtime, State::default(), model);
+        let store = LocalStore::with_spawner(move |future| spawn(future), State::default(), model);
         let reduce = store.run();
         let tasks = vec![
             cx.spawn(async move |_, _| reduce.await),
@@ -167,6 +194,13 @@ impl Workspace {
             commands: false,
             parsed: None,
             shown: None,
+            laid: None,
+            graph_menu: None,
+            graph_drag: None,
+            selection: None,
+            comment_input: None,
+            reply_input: None,
+            source: None,
             status_menu: false,
             tag_input: None,
             tag_subscription: None,
@@ -225,11 +259,11 @@ impl Workspace {
         }
     }
 
-    /// Reloads the vault each time the watch sees a change, for as long as
-    /// the window is open.
+    /// Reloads the vault each time `changes` gets a message, keeping
+    /// `watch`, which sends them, for as long as the window is open.
     pub fn listen(
         &mut self,
-        watch: crate::watch::Watch,
+        watch: Box<dyn std::any::Any>,
         mut changes: tokio::sync::mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Self>,
     ) {
@@ -294,6 +328,23 @@ impl Workspace {
             });
         }
         self.shown.as_ref()
+    }
+
+    /// The graph's notes and places, laid out again only when the notes or
+    /// lines it shows changed.
+    fn laid(&mut self) -> Option<&graph::Laid> {
+        let shown = self.store.with_state(|s| {
+            let library = s.library.as_ref().filter(|_| s.route == Route::Graph)?;
+            Some(crate::graph::visible(library, &s.graph))
+        })?;
+        if self.laid.as_ref().map(|l| &*l.shown) != Some(&shown) {
+            let at = crate::graph::layout(&shown);
+            self.laid = Some(graph::Laid {
+                shown: Rc::new(shown),
+                at: Rc::new(at),
+            });
+        }
+        self.laid.as_ref()
     }
 
     fn on_query(
@@ -381,6 +432,238 @@ impl Workspace {
             self.send(Action::ShowHistory(None), cx)
         }
     }
+
+    /// Opens the graph, or goes back to the open note from it.
+    pub fn toggle_graph(&mut self, cx: &mut Context<Self>) {
+        self.graph_menu = None;
+        if self.read(|s| s.route) == Route::Graph {
+            self.send(Action::ShowNote, cx)
+        } else {
+            self.send(Action::ShowGraph, cx)
+        }
+    }
+}
+
+impl Workspace {
+    /// Shows or hides the open note's comments.
+    pub fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read(|s| s.route) != Route::Note {
+            self.send(Action::ShowNote, cx);
+            if self.read(|s| s.comments.open) {
+                return;
+            }
+        }
+        self.end_comment(window, cx);
+        self.reply_input = None;
+        self.send(Action::ToggleComments, cx);
+    }
+
+    /// Starts a comment on the text selected in the note: the panel opens
+    /// with a field for it.
+    pub fn comment_on_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(selection) = self.selection.take() else {
+            return;
+        };
+        let quote = self
+            .parsed
+            .as_ref()
+            .and_then(|p| p.blocks.get(selection.block))
+            .and_then(note::block_spans)
+            .map(crate::markdown::plain)
+            .and_then(|text| text.get(selection.range()).map(str::to_string));
+        let Some(quote) = quote else {
+            cx.notify();
+            return;
+        };
+        self.send(Action::StartComment(quote), cx);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a comment"));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                let body = input.read(cx).value().to_string();
+                this.post_comment(body, window, cx);
+            }
+        });
+        self.comment_input = Some((input, subscription));
+    }
+
+    fn post_comment(&mut self, body: String, window: &mut Window, cx: &mut Context<Self>) {
+        if body.trim().is_empty() {
+            return;
+        }
+        self.send(Action::PostComment(body), cx);
+        self.end_comment(window, cx);
+    }
+
+    fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(Action::CancelComment, cx);
+        self.end_comment(window, cx);
+    }
+
+    fn end_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comment_input.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Opens a field for a reply on a thread.
+    fn start_reply(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
+        let me = self
+            .read(|s| s.library.as_ref().map(|l| crate::backend::actor_name(&l.actor)))
+            .unwrap_or_default();
+        let placeholder = if me.is_empty() {
+            "Reply".to_string()
+        } else {
+            format!("Reply as {me}")
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let on = thread.clone();
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        let body = input.read(cx).value().to_string();
+                        if !body.trim().is_empty() {
+                            this.send(
+                                Action::ReplyTo {
+                                    thread: on.clone(),
+                                    body,
+                                },
+                                cx,
+                            );
+                        }
+                        this.end_reply(window, cx);
+                    }
+                    InputEvent::Blur if input.read(cx).value().trim().is_empty() => this.end_reply(window, cx),
+                    _ => {}
+                },
+            );
+        self.send(Action::PickThread(Some(thread.clone())), cx);
+        self.reply_input = Some((thread, input, subscription));
+    }
+
+    fn end_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reply_input.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+}
+
+/// How long typing in the source pauses before it's saved.
+const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The field holding a note's source, and the text the vault has for it.
+struct SourceEditor {
+    note: String,
+    /// The text last read from the vault or sent to it.
+    saved: String,
+    input: Entity<TextareaState>,
+    /// The save that waits for typing to pause.
+    pending: Option<Task<()>>,
+    _subscription: Subscription,
+}
+
+impl Workspace {
+    /// Keeps the source field in step with the open note: made when the
+    /// note shows as source, given the vault's text when it changes and
+    /// nothing is unsaved, and saved and dropped when the note changes or
+    /// shows rendered again.
+    fn sync_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want = self.read(|s| {
+            if !s.source || s.route != Route::Note {
+                return None;
+            }
+            s.open_detail().map(|d| (d.view.note.id.clone(), d.source.clone()))
+        });
+        let Some((note, text)) = want else {
+            if self.source.is_some() {
+                self.save_source(cx);
+                self.source = None;
+            }
+            return;
+        };
+        if let Some(editor) = self.source.as_mut()
+            && editor.note == note
+        {
+            if text != editor.saved {
+                let value = editor.input.read(cx).value().to_string();
+                if value == editor.saved && value != text {
+                    editor
+                        .input
+                        .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+                }
+                editor.saved = text;
+            }
+            return;
+        }
+        self.save_source(cx);
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .default_value(text.clone())
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(SAVE_AFTER).await;
+                    this.update(cx, |this, cx| this.send_source(cx)).ok();
+                });
+                if let Some(editor) = this.source.as_mut() {
+                    editor.pending = Some(task);
+                }
+            }
+            InputEvent::Blur => this.save_source(cx),
+            _ => {}
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.source = Some(SourceEditor {
+            note,
+            saved: text,
+            input,
+            pending: None,
+            _subscription: subscription,
+        });
+    }
+
+    /// Saves the source now, if it has changed.
+    fn save_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.source.as_mut() {
+            editor.pending = None;
+        }
+        self.send_source(cx);
+    }
+
+    fn send_source(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.source.as_mut() else {
+            return;
+        };
+        let text = editor.input.read(cx).value().to_string();
+        if text == editor.saved {
+            return;
+        }
+        editor.saved = text.clone();
+        let note = editor.note.clone();
+        self.send(Action::SaveSource { note, text }, cx);
+    }
+
+    /// The text in the source field, while the note shows as source.
+    pub fn source_text(&self, cx: &gpui_kit::App) -> Option<String> {
+        self.source.as_ref().map(|e| e.input.read(cx).value().to_string())
+    }
+
+    fn toggle_source(&mut self, cx: &mut Context<Self>) {
+        let source = self.read(|s| s.source && s.route == Route::Note);
+        if source {
+            self.save_source(cx);
+        }
+        self.selection = None;
+        self.send(Action::ShowSource(!source), cx);
+    }
 }
 
 impl Focusable for Workspace {
@@ -391,15 +674,31 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_source(window, cx);
         let blocks = self.blocks();
         self.shown();
+        self.laid();
         let state = self.store.with_state(|s| s.clone());
         let main = match (state.route, &state.history) {
+            (Route::Graph, _) => match &self.laid {
+                Some(laid) => graph::view(&state, laid, self.graph_menu, cx).into_any_element(),
+                None => div().flex_1().bg(color(FIGURE)).into_any_element(),
+            },
             (Route::History, Some(history)) => {
                 history::view(&state, history, self.shown.as_ref(), cx).into_any_element()
             }
             (Route::Board, _) => board::view(&state, cx).into_any_element(),
-            _ => note::view(&state, blocks, cx).into_any_element(),
+            _ => {
+                let picked = state.comments.picked.as_deref();
+                let marks = match (&blocks, state.open_detail()) {
+                    (Some(blocks), Some(detail)) => {
+                        note::marks(blocks, &detail.threads, picked, self.selection.as_ref())
+                    }
+                    _ => Default::default(),
+                };
+                let source = self.source.as_ref().map(|e| &e.input);
+                note::view(&state, blocks, &marks, source, cx).into_any_element()
+            }
         };
         div()
             .id("workspace")
@@ -413,6 +712,21 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &ShowNote, _, cx| this.send(Action::ShowNote, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
+            .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.toggle_graph(cx)))
+            .on_action(cx.listener(|this, _: &ShowComments, window, cx| this.toggle_comments(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSource, _, cx| this.toggle_source(cx)))
+            .on_action(cx.listener(|this, _: &Save, _, cx| this.save_source(cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    // A press anywhere but on the note's text or the
+                    // selection's toolbar drops the selection.
+                    if this.selection.as_ref().is_some_and(|s| s.at.is_some()) {
+                        this.selection = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .relative()
             .size_full()
             .flex()
@@ -430,17 +744,40 @@ impl Render for Workspace {
                     .min_h_0()
                     .when(state.sidebar, |d| d.child(sidebar::view(&state, cx)))
                     .child(main)
-                    .when(state.inspector && state.route == Route::Note, |d| {
+                    .when(state.comments.open && state.route == Route::Note, |d| {
                         d.when_some(state.open_detail(), |d, detail| {
-                            d.child(inspector::view(
+                            d.child(comments::view(
                                 &state,
                                 detail,
-                                self.status_menu,
-                                self.tag_input.as_ref(),
+                                self.comment_input.as_ref().map(|(input, _)| input),
+                                self.reply_input
+                                    .as_ref()
+                                    .map(|(thread, input, _)| (thread.as_str(), input)),
                                 cx,
                             ))
                         })
-                    }),
+                    })
+                    .when(
+                        state.inspector && !state.comments.open && state.route == Route::Note,
+                        |d| {
+                            d.when_some(state.open_detail(), |d, detail| {
+                                d.child(inspector::view(
+                                    &state,
+                                    detail,
+                                    self.status_menu,
+                                    self.tag_input.as_ref(),
+                                    cx,
+                                ))
+                            })
+                        },
+                    ),
+            )
+            .when_some(
+                self.selection
+                    .as_ref()
+                    .filter(|_| state.route == Route::Note)
+                    .and_then(|s| s.at),
+                |d, at| d.child(selection_toolbar(at, cx)),
             )
             .when_some(state.error.clone(), |d, error| d.child(error_banner(error, cx)))
             .when(state.palette.is_some(), |d| {
@@ -506,6 +843,21 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
             state.scope.title(),
             state.library.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
         ),
+        Route::Graph => {
+            let vault = state.library.as_ref().map(|l| l.name.clone()).unwrap_or_default();
+            let focus = state
+                .graph
+                .focus
+                .as_ref()
+                .and_then(|id| state.library.as_ref()?.note(id))
+                .map(|n| n.summary.title.clone());
+            let crumbs = match (state.graph.scope, focus, &state.graph.tag) {
+                (crate::model::GraphScope::Local, Some(title), _) => format!("{vault} · Around {title}"),
+                (_, _, Some(tag)) => format!("{vault} · #{tag}"),
+                _ => vault,
+            };
+            ("Graph".into(), crumbs)
+        }
         Route::History => match (state.selected_row(), &state.history) {
             (Some(row), Some(history)) => (
                 row.summary.title.clone(),
@@ -519,11 +871,20 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
         Route::Note => match (state.selected_row(), &state.library) {
             (Some(row), Some(library)) => {
                 let trail = ancestors(&library.tree, &row.summary.id);
-                let crumbs = if trail.is_empty() {
+                let mut crumbs = if trail.is_empty() {
                     library.name.clone()
                 } else {
                     trail.join(" / ")
                 };
+                let open = state.open_detail().map_or(0, |d| {
+                    d.threads
+                        .iter()
+                        .filter(|t| t.state != kb_core::ThreadState::Resolved)
+                        .count()
+                });
+                if open > 0 {
+                    crumbs.push_str(&format!(" · {}", plural(open, "open comment", "open comments")));
+                }
                 (row.summary.title.clone(), crumbs)
             }
             _ => ("Knowledge Base".into(), String::new()),
@@ -605,6 +966,9 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
                 .when(!crumbs.is_empty(), |d| {
                     d.child(
                         div()
+                            .id("crumbs")
+                            .test_support()
+                            .aria_label(crumbs.clone())
                             .text_size(px(11.))
                             .text_color(color(MUTED))
                             .whitespace_nowrap()
@@ -638,6 +1002,22 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
                 .child("Search notes")
                 .child(div().ml_auto().child(shortcut("K"))),
         )
+        .when(state.open_detail().is_some(), |d| {
+            d.child(toolbar_button(
+                "show-comments",
+                "comment",
+                "Comments",
+                state.comments.open && state.route == Route::Note,
+                cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)),
+            ))
+        })
+        .child(toolbar_button(
+            "show-graph",
+            "graph",
+            "Graph",
+            state.route == Route::Graph,
+            cx.listener(|this, _, _, cx| this.toggle_graph(cx)),
+        ))
         .child(toolbar_button(
             "show-history",
             "history",
@@ -649,15 +1029,70 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
             "toggle-inspector",
             "inspector",
             "Inspector",
-            state.inspector && state.route == Route::Note,
-            cx.listener(|this, _, _, cx| {
-                if this.read(|s| s.route) == Route::Note {
+            state.inspector && !state.comments.open && state.route == Route::Note,
+            cx.listener(|this, _, window, cx| {
+                if this.read(|s| s.comments.open) {
+                    this.toggle_comments(window, cx);
+                    if !this.read(|s| s.inspector) {
+                        this.send(Action::ToggleInspector, cx)
+                    }
+                } else if this.read(|s| s.route) == Route::Note {
                     this.send(Action::ToggleInspector, cx)
                 } else {
                     this.send(Action::ShowNote, cx)
                 }
             }),
         ))
+}
+
+/// The buttons over text selected in the note.
+fn selection_toolbar(at: Point<Pixels>, cx: &mut Context<Workspace>) -> impl IntoElement {
+    div()
+        .id("selection-toolbar")
+        .test_support()
+        .role(Role::Toolbar)
+        .aria_label("Selection")
+        .occlude()
+        .absolute()
+        .left(at.x - px(8.))
+        .top(at.y - px(44.))
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .p(px(4.))
+        .rounded(px(9.))
+        .bg(color(WHITE))
+        .border_1()
+        .border_color(color(CONTROL))
+        .shadow(vec![BoxShadow {
+            color: hsla(0., 0., 0., 0.14),
+            offset: point(px(0.), px(6.)),
+            blur_radius: px(20.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .id("selection-comment")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Comment")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .bg(color(ACCENT))
+                .text_color(color(WHITE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(12.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.comment_on_selection(window, cx)))
+                .child(svg().path(icon("comment")).size(px(13.)).text_color(color(WHITE)))
+                .child("Comment"),
+        )
 }
 
 fn error_banner(error: String, cx: &mut Context<Workspace>) -> impl IntoElement {

@@ -1,16 +1,18 @@
 //! History through git: every change is a commit.
 
+#[cfg(feature = "git")]
 use std::path::Path;
 
+#[cfg(feature = "git")]
 use git2::{IndexAddOption, Oid, Repository, Signature, Sort};
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::actor::Actor;
 use crate::error::Error;
 
 /// One commit in a vault's history.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commit {
     pub id: String,
     pub short_id: String,
@@ -21,10 +23,12 @@ pub struct Commit {
     pub actor: Option<String>,
 }
 
+#[cfg(feature = "git")]
 pub(crate) struct History {
     repo: Repository,
 }
 
+#[cfg(feature = "git")]
 impl History {
     pub(crate) fn open_or_init(root: &Path) -> Result<History, Error> {
         let repo = match Repository::open(root) {
@@ -253,6 +257,8 @@ impl History {
     }
 }
 
+#[cfg(feature = "git")]
+#[cfg(feature = "git")]
 /// Keeps `.kb/` (the event and comment logs, which only grow) as `head`
 /// has it, so undoing a change never takes lines out of a log or trips on
 /// lines appended since.
@@ -315,12 +321,14 @@ fn keep_logs(index: &mut git2::Index, head: &git2::Commit<'_>) -> Result<(), Err
     Ok(())
 }
 
+#[cfg(feature = "git")]
 fn blob_id(commit: &git2::Commit<'_>, path: &str) -> Option<Oid> {
     let tree = commit.tree().ok()?;
     let entry = tree.get_path(Path::new(path)).ok()?;
     Some(entry.id())
 }
 
+#[cfg(feature = "git")]
 fn to_commit(commit: &git2::Commit<'_>) -> Commit {
     let message = commit.message().unwrap_or_default();
     let actor = message
@@ -340,6 +348,7 @@ fn to_commit(commit: &git2::Commit<'_>) -> Commit {
 }
 
 /// A line diff between two versions of a text, in unified format.
+#[cfg(feature = "git")]
 pub fn unified_diff(old: &str, new: &str, old_name: &str, new_name: &str) -> String {
     let mut out = String::new();
     let patch = git2::Patch::from_buffers(
@@ -355,4 +364,55 @@ pub fn unified_diff(old: &str, new: &str, old_name: &str, new_name: &str) -> Str
         out = String::from_utf8_lossy(&buf).into_owned();
     }
     out
+}
+
+/// Without git, as in the browser, there's no history to open: the vault
+/// is read through `kb serve`, which has it.
+#[cfg(not(feature = "git"))]
+pub(crate) struct History;
+
+#[cfg(not(feature = "git"))]
+#[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+impl History {
+    pub(crate) fn open_or_init(_root: &std::path::Path) -> Result<History, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn commit(&self, _paths: &[String], _message: &str, _actor: &Actor) -> Result<Option<String>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn commit_all(&self, _message: &str, _actor: &Actor) -> Result<Option<String>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn revert(&self, _id: &str, _message: &str, _actor: &Actor) -> Result<Option<String>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn branch(&self) -> Option<String> {
+        None
+    }
+
+    pub(crate) fn uncommitted(&self) -> Result<usize, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn log(&self, _path: Option<&str>, _limit: usize) -> Result<Vec<Commit>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn file_at(&self, _rev: &str, _path: &str) -> Result<Option<String>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn resolve(&self, _rev: &str) -> Result<String, Error> {
+        Err(Error::NoGit)
+    }
+}
+
+/// Without git there's no diff; only a vault, which needs git, asks.
+#[cfg(not(feature = "git"))]
+pub fn unified_diff(_old: &str, _new: &str, _old_name: &str, _new_name: &str) -> String {
+    String::new()
 }

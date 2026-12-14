@@ -66,15 +66,7 @@ pub fn unified(old: &str, new: &str) -> Vec<Row> {
 }
 
 /// Lines added and removed.
-pub fn stat(old: &str, new: &str) -> (usize, usize) {
-    let diff = TextDiff::from_lines(old, new);
-    diff.iter_all_changes()
-        .fold((0, 0), |(added, removed), change| match change.tag() {
-            ChangeTag::Insert => (added + 1, removed),
-            ChangeTag::Delete => (added, removed + 1),
-            ChangeTag::Equal => (added, removed),
-        })
-}
+pub use kb_core::screens::line_stat as stat;
 
 /// One row of the side-by-side view: the old line on the left, the new on
 /// the right, either missing where a change only adds or only removes.

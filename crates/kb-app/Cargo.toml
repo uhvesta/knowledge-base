@@ -16,17 +16,35 @@ name = "knowledge-base"
 path = "src/main.rs"
 
 [dependencies]
-gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
+# Only so build.rs can embed its default icons for the browser.
+gpui-kit-assets = { version = "0.13.0", default-features = false, features = ["gpui-fast"] }
 jiff.workspace = true
 kb-core.workspace = true
-notify.workspace = true
 pulldown-cmark.workspace = true
-similar = "2.7"
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
 tca-rust.workspace = true
 thiserror.workspace = true
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+# The desktop app reads the vault itself and watches its files.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "0.13.0", default-features = false, features = ["x11"] }
+kb-core = { workspace = true, features = ["git"] }
+notify.workspace = true
 tokio.workspace = true
 
+[build-dependencies]
+# The Windows app's icon.
+embed-resource = "3.0.12"
+
 [dev-dependencies]
+axum.workspace = true
+http-body-util.workspace = true
+kb-server.workspace = true
+tower.workspace = true
 gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "test-support"] }
 tempfile.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
