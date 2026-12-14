@@ -244,6 +244,19 @@ fn pin_fonts() {
     unsafe { std::env::set_var("FONTCONFIG_FILE", &config) };
 }
 
+/// Commits take their email from the user's git config, and the email is
+/// part of every commit id the history screen shows. An empty home keeps the
+/// ids the same on every machine.
+fn pin_git_config() {
+    let home = output().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // SAFETY: as in `pin_fonts`, before anything else starts.
+    unsafe {
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+    }
+}
+
 fn context() -> HeadlessAppContext {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -524,6 +537,7 @@ fn save_small(image: &RgbaImage, path: &Path) {
 #[test]
 fn screens_match_their_snapshots() {
     pin_fonts();
+    pin_git_config();
     // The fixture's commits, ids and "Today 09:53" are the same every run.
     kb_core::clock::freeze("2026-12-14T09:53:00Z".parse().unwrap());
     let mut snapshots = Snapshots::new();
