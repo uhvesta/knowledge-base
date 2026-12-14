@@ -45,7 +45,10 @@ impl History {
             .ok()
             .and_then(|c| c.get_string("user.email").ok())
             .unwrap_or_else(|| "kb@localhost".to_string());
-        Signature::now(&actor.author_name(), &email).map_err(Error::git("sign the commit"))
+        let now = crate::clock::now();
+        let offset = crate::clock::zoned_now().offset().seconds() / 60;
+        let time = git2::Time::new(now.as_second(), offset);
+        Signature::new(&actor.author_name(), &email, &time).map_err(Error::git("sign the commit"))
     }
 
     /// The index as it is on disk now. The repository keeps one in memory,

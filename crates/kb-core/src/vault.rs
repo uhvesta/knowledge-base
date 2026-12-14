@@ -4,7 +4,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use jiff::{Timestamp, Zoned};
 use serde_yaml_ng::Value;
 
 use serde::Serialize;
@@ -363,8 +362,8 @@ impl Vault {
             return Err(Error::Invalid("a note needs a title.".into()));
         }
         let notes = self.notes()?;
-        let id = ulid::Ulid::new().to_string();
-        let today = Zoned::now().date().to_string();
+        let id = crate::clock::new_id();
+        let today = crate::clock::zoned_now().date().to_string();
         let mut note = Note::new(&id, title, new.status.unwrap_or_default(), &today);
         if let Some(kind) = &new.kind {
             note.set("type", Value::from(kind.as_str()));
@@ -788,8 +787,13 @@ impl Vault {
                 if title.is_empty() {
                     return Err(Error::Invalid("a handoff needs a title.".into()));
                 }
-                let id = ulid::Ulid::new().to_string();
-                let mut note = Note::new(&id, title, Status::Shelved, &Zoned::now().date().to_string());
+                let id = crate::clock::new_id();
+                let mut note = Note::new(
+                    &id,
+                    title,
+                    Status::Shelved,
+                    &crate::clock::zoned_now().date().to_string(),
+                );
                 note.set("type", Value::from(handoff.kind.as_deref().unwrap_or("work")));
                 let path = self.free_path("work", &slug(title));
                 (summarize(&path, note)?, true)
@@ -873,7 +877,7 @@ impl Vault {
         }
         let mut entry = format!(
             "### {} · {}\n\n**Summary:** {}",
-            Zoned::now().date(),
+            crate::clock::zoned_now().date(),
             self.actor,
             handoff.summary.trim()
         );
@@ -1011,15 +1015,15 @@ impl Vault {
             return Err(Error::Invalid("a comment needs some text.".into()));
         }
         let (prefix, suffix) = comments::context(text, start, start + quote.len());
-        let id = ulid::Ulid::new().to_string();
+        let id = crate::clock::new_id();
         let event = CommentEvent {
-            at: Timestamp::now(),
+            at: crate::clock::now(),
             actor: self.actor.clone(),
             kind: CommentEventKind::Created {
                 quote: quote.to_string(),
                 prefix,
                 suffix,
-                comment: ulid::Ulid::new().to_string(),
+                comment: crate::clock::new_id(),
                 body: body.trim().to_string(),
             },
         };
@@ -1040,12 +1044,12 @@ impl Vault {
             return Err(Error::Invalid("a reply needs some text.".into()));
         }
         let (note_id, id) = self.comments.find(thread)?;
-        let now = Timestamp::now();
+        let now = crate::clock::now();
         let mut events = vec![CommentEvent {
             at: now,
             actor: self.actor.clone(),
             kind: CommentEventKind::Replied {
-                comment: ulid::Ulid::new().to_string(),
+                comment: crate::clock::new_id(),
                 body: body.trim().to_string(),
             },
         }];
@@ -1074,7 +1078,7 @@ impl Vault {
     /// Resolves a thread, with an optional closing note, or reopens it.
     pub fn resolve_thread(&self, thread: &str, resolved: bool, note: Option<&str>) -> Result<Thread, Error> {
         let (note_id, id) = self.comments.find(thread)?;
-        let now = Timestamp::now();
+        let now = crate::clock::now();
         let (kind, note_kind) = if resolved {
             (
                 CommentEventKind::Resolved {
@@ -1170,7 +1174,7 @@ impl Vault {
 
     fn event(&self, stored: &StoredNote, kind: EventKind) -> Event {
         Event {
-            at: Timestamp::now(),
+            at: crate::clock::now(),
             actor: self.actor.clone(),
             note: stored.summary.id.clone(),
             kind,

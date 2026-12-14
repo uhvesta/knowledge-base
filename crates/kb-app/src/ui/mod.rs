@@ -46,7 +46,8 @@ actions!(
         ShowGraph,
         ShowComments,
         ToggleSource,
-        Save
+        Save,
+        Dismiss
     ]
 );
 actions!(kb_palette, [SelectUp, SelectDown, RunSelected, ClosePalette]);
@@ -95,6 +96,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new("down", SelectDown, Some(PALETTE)),
         KeyBinding::new("enter", RunSelected, Some(PALETTE)),
         KeyBinding::new("escape", ClosePalette, Some(PALETTE)),
+        KeyBinding::new("escape", Dismiss, Some(WORKSPACE)),
     ]);
 }
 
@@ -716,6 +718,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowComments, window, cx| this.toggle_comments(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSource, _, cx| this.toggle_source(cx)))
             .on_action(cx.listener(|this, _: &Save, _, cx| this.save_source(cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                // Escape closes whichever small menu is open, and otherwise
+                // lets the key go on to whatever else wants it.
+                if this.status_menu || this.graph_menu.is_some() {
+                    this.status_menu = false;
+                    this.graph_menu = None;
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {

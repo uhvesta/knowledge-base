@@ -1,6 +1,5 @@
 //! Numbers and times as the window shows them.
 
-use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
 
 /// `1284` as `1,284`.
@@ -70,7 +69,7 @@ fn day(then: &Zoned, now: &Zoned) -> String {
 
 /// Now, in the computer's time zone.
 pub fn now() -> Zoned {
-    Timestamp::now().to_zoned(TimeZone::system())
+    kb_core::clock::zoned_now()
 }
 
 /// "1 version" or "14 versions".
@@ -145,7 +144,10 @@ mod tests {
     use jiff::civil::date;
 
     fn zoned(y: i16, m: i8, d: i8, h: i8, min: i8) -> Zoned {
-        date(y, m, d).at(h, min, 0, 0).to_zoned(TimeZone::UTC).unwrap()
+        date(y, m, d)
+            .at(h, min, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
     }
 
     #[test]

@@ -140,7 +140,9 @@ The window has the library and the note tree on the left, the note in the middle
 - **⌘E**: the note's markdown source, frontmatter and all, or **Edit source** under a flowchart. It saves when you pause typing, on **⌘S**, and when you switch back to the rendered note.
 - **⌘I** and `⌘\`: hide the inspector or the sidebar.
 
-`scripts/demo-vault.sh <folder>` makes a small vault to try it with, and `cargo run -p knowledge-base-app --example screenshots -- <folder>` renders the main screens offscreen.
+`scripts/demo-vault.sh <folder>` makes a small vault to try it with.
+
+The snapshot tests in `crates/kb-app/tests/snapshots.rs` drive the desktop app and the web app (the same screens over `kb serve`'s API) through every main screen, render each offscreen and compare it with its picture in `crates/kb-app/tests/snapshots/`. They run on Linux, with the Inter font and Mesa's Vulkan driver installed (`fonts-inter` and `mesa-vulkan-drivers` on Ubuntu). A screen that changed is written to `target/snapshots/` beside a copy with the changed pixels in red; run `KB_UPDATE_SNAPSHOTS=1 cargo test -p knowledge-base-app --test snapshots` to accept the new pictures.
 
 On Linux, building needs `libxkbcommon-dev` and `libxkbcommon-x11-dev`.
 

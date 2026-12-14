@@ -16,6 +16,7 @@ mod status;
 mod vault;
 mod view;
 
+pub mod clock;
 pub mod ops;
 pub mod screens;
 

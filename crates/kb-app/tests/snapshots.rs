@@ -1,0 +1,462 @@
+//! Snapshot tests: the app's screens, driven end to end with clicks, keys
+//! and typing, rendered offscreen and compared with the reference images in
+//! `tests/snapshots/`. The desktop app reads the vault directly. The web
+//! app's run goes through `kb serve`'s API as the browser build does.
+//!
+//! Every run writes what it rendered to `target/snapshots/`, and a
+//! `<name>.diff.png` beside any screen that changed, with the changed pixels
+//! in red. To accept the new look, run
+//! `KB_UPDATE_SNAPSHOTS=1 cargo test -p knowledge-base-app --test snapshots`
+//! and commit the images.
+//!
+//! Linux only: the references are drawn with Inter and DejaVu Sans Mono by
+//! the wgpu renderer (Mesa's lavapipe on CI), and other systems draw text a
+//! little differently.
+
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, header};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, HeadlessAppContext, Window, point, px, size};
+use http_body_util::BodyExt;
+use image::{Rgba, RgbaImage};
+use kb_app::backend::{Backend, Reply};
+use kb_app::local::LocalBackend;
+use kb_app::remote::{RemoteBackend, Response, Transport};
+use kb_app::ui::{self, Workspace};
+use kb_core::Actor;
+use kb_server::{Options, WebAssets};
+use tower::ServiceExt;
+
+/// A channel may differ by this much before a pixel counts as changed.
+const CHANNEL_TOLERANCE: u8 = 40;
+/// A screen may have this many changed pixels and still match.
+const PIXEL_TOLERANCE: usize = 60;
+const TOKEN: &str = "snapshot-token-0123456789";
+
+fn references() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots")
+}
+
+fn output() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots")
+}
+
+/// Compares a rendered screen with its reference, or replaces the reference.
+struct Snapshots {
+    update: bool,
+    failures: Vec<String>,
+}
+
+impl Snapshots {
+    fn new() -> Snapshots {
+        std::fs::create_dir_all(output()).unwrap();
+        std::fs::create_dir_all(references()).unwrap();
+        Snapshots {
+            update: std::env::var_os("KB_UPDATE_SNAPSHOTS").is_some(),
+            failures: Vec::new(),
+        }
+    }
+
+    fn check(&mut self, name: &str, image: RgbaImage) {
+        image.save(output().join(format!("{name}.png"))).unwrap();
+        let reference = references().join(format!("{name}.png"));
+        if self.update {
+            save_small(&image, &reference);
+            return;
+        }
+        let Ok(expected) = image::open(&reference) else {
+            self.failures
+                .push(format!("{name}: no reference image, run with KB_UPDATE_SNAPSHOTS=1"));
+            return;
+        };
+        let expected = expected.to_rgba8();
+        if expected.dimensions() != image.dimensions() {
+            self.failures.push(format!(
+                "{name}: {:?} now, {:?} in the reference",
+                image.dimensions(),
+                expected.dimensions()
+            ));
+            return;
+        }
+        let mut diff = RgbaImage::new(image.width(), image.height());
+        let mut changed = 0;
+        for (x, y, now) in image.enumerate_pixels() {
+            let was = expected.get_pixel(x, y);
+            let far = now.0.iter().zip(was.0).any(|(a, b)| a.abs_diff(b) > CHANNEL_TOLERANCE);
+            if far {
+                changed += 1;
+                diff.put_pixel(x, y, Rgba([230, 30, 30, 255]));
+            } else {
+                let [r, g, b, _] = now.0;
+                let grey = ((u16::from(r) + u16::from(g) + u16::from(b)) / 3) as u8;
+                diff.put_pixel(x, y, Rgba([grey, grey, grey, 60]));
+            }
+        }
+        if changed > PIXEL_TOLERANCE {
+            diff.save(output().join(format!("{name}.diff.png"))).unwrap();
+            self.failures.push(format!("{name}: {changed} pixels changed"));
+        }
+    }
+
+    fn finish(self) {
+        assert!(
+            self.failures.is_empty(),
+            "screens differ from tests/snapshots/ (see target/snapshots/):\n{}",
+            self.failures.join("\n")
+        );
+    }
+}
+
+/// `fetch`, as the web build makes it, answered by the server's router.
+struct Fetch {
+    router: Router,
+}
+
+impl Fetch {
+    fn send(&self, request: axum::http::request::Builder, body: Body) -> Reply<Response> {
+        let request = request
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(body)
+            .unwrap();
+        let router = self.router.clone();
+        Box::pin(async move {
+            let Ok(response) = router.oneshot(request).await;
+            let status = response.status().as_u16();
+            let body = response.into_body().collect().await.map_err(|e| e.to_string())?;
+            Ok(Response {
+                status,
+                body: String::from_utf8_lossy(&body.to_bytes()).into_owned(),
+            })
+        })
+    }
+}
+
+impl Transport for Fetch {
+    fn get(&self, path: String) -> Reply<Response> {
+        self.send(Request::get(path), Body::empty())
+    }
+
+    fn post(&self, path: String, body: String) -> Reply<Response> {
+        self.send(
+            Request::post(path).header(header::CONTENT_TYPE, "application/json"),
+            Body::from(body),
+        )
+    }
+}
+
+struct Screen<'a> {
+    cx: &'a mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    prefix: &'static str,
+}
+
+impl Screen<'_> {
+    #[track_caller]
+    fn until(&mut self, what: &str, mut ready: impl FnMut(&mut Window, &mut App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.cx.run_until_parked();
+            let done = self
+                .cx
+                .update_window(self.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    ready(window, cx)
+                })
+                .unwrap();
+            if done {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{}: timed out waiting for {what}",
+                self.prefix
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                act(window, cx);
+            })
+            .unwrap();
+    }
+
+    fn click(&mut self, id: &'static str) {
+        self.act(|window, cx| window.click(id, cx));
+    }
+
+    fn shoot(&mut self, snapshots: &mut Snapshots, name: &str) {
+        // Let anything still settling (the caret, a fade) finish first.
+        for _ in 0..3 {
+            self.cx.run_until_parked();
+            self.cx
+                .update_window(self.window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        let image = self.cx.capture_screenshot(self.window).expect("offscreen rendering");
+        snapshots.check(&format!("{}-{name}", self.prefix), image);
+    }
+}
+
+fn context() -> HeadlessAppContext {
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_kit::platform::current_platform(true).text_system(),
+        Arc::new(kb_app::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        ui::bind_keys(cx);
+    });
+    cx
+}
+
+fn open(cx: &mut HeadlessAppContext, backend: Arc<dyn Backend>, runtime: &tokio::runtime::Runtime) -> AnyWindowHandle {
+    let handle = runtime.handle().clone();
+    cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(backend, kb_app::spawn_on(&handle), window, cx));
+        cx.new(|cx| gpui_kit::base::Root::new(workspace, window, cx))
+    })
+    .expect("open an offscreen window")
+    .into()
+}
+
+/// The walk through the app that both runs take, shooting each screen.
+fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
+    screen.until("the note", |window, _| {
+        window
+            .try_find("note-title")
+            .and_then(|t| t.label().map(|l| l == "Sync engine design"))
+            .unwrap_or(false)
+            && window.try_find("backlink-0").is_some()
+    });
+    screen.shoot(snapshots, "note");
+
+    screen.click("status-button");
+    screen.until("the status menu", |window, _| window.try_find("status-menu").is_some());
+    screen.shoot(snapshots, "status-menu");
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.until("the status menu to close", |window, _| {
+        window.try_find("status-menu").is_none()
+    });
+
+    screen.click("search");
+    screen.act(|window, cx| window.input("sync", cx));
+    screen.until("results", |window, _| {
+        window.try_find(("palette-row", 2usize)).is_some()
+    });
+    screen.shoot(snapshots, "palette");
+    screen.act(|window, cx| window.press("escape", cx));
+
+    screen.click("show-comments");
+    screen.until("the comments", |window, _| {
+        window.try_find("comments").is_some() && window.try_find("show-resolved").is_some()
+    });
+    screen.shoot(snapshots, "comments");
+    if full {
+        screen.act(|window, cx| {
+            let text = window.find("text-1").bounds();
+            let line = text.origin.y + px(12.);
+            window.drag(
+                point(text.origin.x + px(4.), line),
+                point(text.origin.x + px(330.), line),
+                cx,
+            )
+        });
+        screen.until("the selection's toolbar", |window, _| {
+            window.try_find("selection-comment").is_some()
+        });
+        screen.shoot(snapshots, "comment-selection");
+        screen.click("selection-comment");
+        screen.act(|window, cx| window.input("Is this per vault or per note?", cx));
+        screen.until("a new comment", |window, _| window.try_find("new-comment").is_some());
+        screen.shoot(snapshots, "comment-new");
+        screen.click("cancel-comment");
+    }
+    screen.click("show-comments");
+
+    screen.click("view-source");
+    screen.until("the source", |window, _| window.try_find("source").is_some());
+    screen.shoot(snapshots, "source");
+    screen.click("view-rendered");
+
+    screen.click("open-history");
+    screen.until("the history", |window, _| {
+        window.try_find(("diff-line", 1usize)).is_some()
+    });
+    screen.shoot(snapshots, "history");
+    if full {
+        screen.click("mode-side");
+        screen.until("side by side", |window, _| {
+            window.try_find(("diff-pair", 1usize)).is_some()
+        });
+        screen.shoot(snapshots, "history-side-by-side");
+        screen.click("mode-unified");
+    }
+
+    screen.click("show-graph");
+    screen.until("the graph", |window, _| window.try_find("graph-card").is_some());
+    screen.shoot(snapshots, "graph");
+    if full {
+        screen.click("filter-tag");
+        screen.until("the tags", |window, _| window.try_find("filter-tag-menu").is_some());
+        screen.shoot(snapshots, "graph-tags");
+        screen.act(|window, cx| {
+            let architecture = (0..20usize)
+                .find(|i| {
+                    window
+                        .try_find(("filter-tag-choice", *i))
+                        .is_some_and(|c| c.label().is_some_and(|l| l == "#architecture"))
+                })
+                .expect("an #architecture choice");
+            window.click(("filter-tag-choice", architecture), cx)
+        });
+        screen.until("the tagged graph", |window, _| {
+            window.try_find("filter-tag-menu").is_none()
+        });
+        screen.shoot(snapshots, "graph-architecture");
+    }
+
+    screen.click("scope-all");
+    screen.until("the board", |window, _| window.try_find("board").is_some());
+    screen.shoot(snapshots, "board");
+
+    screen.click("layout-table");
+    screen.until("the table", |window, _| window.try_find("board-table").is_some());
+    screen.shoot(snapshots, "table");
+}
+
+/// Gives the notes fixed file times a second apart, in the order they were
+/// written, so each card's "Edited" line and the order of recent notes are the
+/// same every run.
+fn settle(root: &Path) {
+    fn notes(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                notes(&path, out);
+            } else if path.extension().is_some_and(|e| e == "md") {
+                out.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    notes(root, &mut found);
+    let mut found: Vec<_> = found
+        .into_iter()
+        .map(|p| (std::fs::metadata(&p).unwrap().modified().unwrap(), p))
+        .collect();
+    found.sort();
+    let start = std::time::SystemTime::from(kb_core::clock::now());
+    for (i, (_, path)) in found.iter().enumerate() {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(start + std::time::Duration::from_secs(i as u64))
+            .unwrap();
+    }
+}
+
+/// Writes a reference image with the PNG encoder's best compression, since the
+/// references live in the repository.
+fn save_small(image: &RgbaImage, path: &Path) {
+    use image::ImageEncoder as _;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    PngEncoder::new_with_quality(file, CompressionType::Best, FilterType::Adaptive)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+}
+
+#[test]
+fn screens_match_their_snapshots() {
+    // The fixture's commits, ids and "Today 09:53" are the same every run.
+    kb_core::clock::freeze("2026-12-14T09:53:00Z".parse().unwrap());
+    let mut snapshots = Snapshots::new();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // The desktop app, on the vault's files.
+    {
+        let folder = tempfile::tempdir().unwrap();
+        let vault = folder.path().join("vault");
+        std::fs::create_dir_all(&vault).unwrap();
+        kb_app::fixture::fill(&vault);
+        settle(&vault);
+        let mut cx = context();
+        let backend = Arc::new(LocalBackend::new(vault, Actor::Human("jeff".into())));
+        let window = open(&mut cx, backend, &runtime);
+        let mut screen = Screen {
+            cx: &mut cx,
+            window,
+            prefix: "desktop",
+        };
+        walk(&mut screen, &mut snapshots, true);
+
+        let welcome: AnyWindowHandle = cx
+            .open_window(size(px(560.), px(400.)), |window, cx| {
+                let welcome = cx.new(|_| ui::welcome::Welcome::new(Actor::Human("jeff".into()), |_, _, _| {}));
+                cx.new(|cx| gpui_kit::base::Root::new(welcome, window, cx))
+            })
+            .unwrap()
+            .into();
+        let mut screen = Screen {
+            cx: &mut cx,
+            window: welcome,
+            prefix: "desktop",
+        };
+        screen.shoot(&mut snapshots, "welcome");
+    }
+
+    // The web app, through kb serve's API.
+    {
+        let folder = tempfile::tempdir().unwrap();
+        let vault = folder.path().join("vault");
+        std::fs::create_dir_all(&vault).unwrap();
+        kb_app::fixture::fill(&vault);
+        settle(&vault);
+        let router = {
+            let _inside = runtime.enter();
+            kb_server::app(&Options {
+                vault: vault.clone(),
+                addr: "127.0.0.1:0".parse().unwrap(),
+                token: TOKEN.into(),
+                user: "jeff".into(),
+                web: WebAssets::Dir(PathBuf::from("/nonexistent")),
+            })
+            .unwrap()
+        };
+        let mut cx = context();
+        let backend = Arc::new(RemoteBackend::new(Fetch { router }));
+        let window = open(&mut cx, backend, &runtime);
+        let mut screen = Screen {
+            cx: &mut cx,
+            window,
+            prefix: "web",
+        };
+        walk(&mut screen, &mut snapshots, false);
+    }
+
+    snapshots.finish();
+}
