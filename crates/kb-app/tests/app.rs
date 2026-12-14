@@ -507,8 +507,8 @@ fn undoing_a_change_keeps_the_ones_after_it(cx: &mut TestAppContext) {
     let file = app.file("Sync engine design");
     assert!(!file.contains("idle_ms"), "{file}");
     assert!(file.contains("status: active"), "{file}");
-    app.act(cx, |window, _| {
-        assert!(diff_lines(window).contains(&"-```yaml".to_string()));
+    app.until(cx, "the undo's diff", |window, _| {
+        diff_lines(window).contains(&"-```yaml".to_string())
     });
 }
 
