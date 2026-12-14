@@ -9,9 +9,11 @@ use kb_core::{
 use serde_json::{Value, json};
 
 use crate::cli::{
-    Cli, Command, CommentsCommand, MetaCommand, NewArgs, NoteCommand, ShelveArgs, StatusCommand, TagCommand,
+    Cli, Command, CommentsCommand, MetaCommand, NewArgs, NoteCommand, ShelveArgs, SkillCommand, StatusCommand,
+    TagCommand,
 };
 use crate::output;
+use crate::skills::{self, SkillError, Step};
 
 /// Why a command failed.
 #[derive(Debug, thiserror::Error)]
@@ -25,6 +27,12 @@ pub(crate) enum CliError {
     #[error("`{0}` isn't a field. Write fields as key=value, such as repo=kb.")]
     BadField(String),
 
+    #[error(transparent)]
+    Skill(#[from] SkillError),
+
+    #[error("there's no skill called `{0}`. The skills are kb and kb-handoff.")]
+    NoSkill(String),
+
     #[error("couldn't find the current folder: {0}")]
     CurrentDir(#[source] std::io::Error),
 }
@@ -32,7 +40,9 @@ pub(crate) enum CliError {
 impl CliError {
     pub(crate) fn exit_code(&self) -> u8 {
         match self {
-            CliError::Vault(Error::NotFound { .. } | Error::NotAVault { .. }) => 2,
+            CliError::Vault(Error::NotFound { .. } | Error::NotAVault { .. })
+            | CliError::Skill(SkillError::NoAgents { .. })
+            | CliError::NoSkill(_) => 2,
             CliError::Vault(Error::Ambiguous { .. }) => 3,
             CliError::Vault(
                 Error::Invalid(_) | Error::AlreadyAVault { .. } | Error::Parse { .. } | Error::BadStatus { .. },
@@ -157,6 +167,7 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
                 }
             }
         }
+        Command::Skill(command) => skill(command, cli.dry_run, json)?,
         command => {
             let vault = open(&cli, actor)?;
             with_vault(&vault, command, json)?;
@@ -167,7 +178,9 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
 
 fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliError> {
     match command {
-        Command::Init { .. } | Command::Whoami => unreachable!("handled before opening a vault"),
+        Command::Init { .. } | Command::Whoami | Command::Skill(_) => {
+            unreachable!("handled before opening a vault")
+        }
         Command::New(args) => change(vault.create(new_note(args)?)?, json, "Created"),
         Command::Show { note, at } => show(vault, note, at.as_deref(), json)?,
         Command::Ls { status, kind, tag } => {
@@ -540,6 +553,54 @@ fn print_thread(thread: &Thread, json: bool) {
             c.actor,
             c.at,
             c.body.trim().replace('\n', "\n    ")
+        ));
+    }
+}
+
+fn skill(command: &SkillCommand, dry_run: bool, json: bool) -> Result<(), CliError> {
+    let steps = match command {
+        SkillCommand::Install { agents, project, force } => {
+            skills::install(agents, project.as_deref(), *force, dry_run)?
+        }
+        SkillCommand::Uninstall { agents, project } => skills::uninstall(agents, project.as_deref(), dry_run)?,
+        SkillCommand::Status { project } => skills::status(project.as_deref())?,
+        SkillCommand::Show { name } => {
+            let (_, text) = skills::SKILLS
+                .iter()
+                .find(|(n, _)| n == name)
+                .ok_or_else(|| CliError::NoSkill(name.clone()))?;
+            if json {
+                output::json(&json!({ "name": name, "text": text }));
+            } else {
+                print!("{text}");
+            }
+            return Ok(());
+        }
+    };
+    print_steps(&steps, json);
+    Ok(())
+}
+
+fn print_steps(steps: &[Step], json: bool) {
+    if json {
+        output::json(steps);
+        return;
+    }
+    for step in steps {
+        let agents: Vec<String> = step.agents.iter().map(|a| a.to_string()).collect();
+        let what = match step.outcome {
+            skills::Outcome::Installed => "installed",
+            skills::Outcome::Updated => "updated",
+            skills::Outcome::UpToDate => "up to date",
+            skills::Outcome::KeptEdited => "edited by you, left alone (--force replaces it)",
+            skills::Outcome::Removed => "removed",
+            skills::Outcome::NotInstalled => "not installed",
+        };
+        output::line(format_args!(
+            "{:<10} {}: {what}  ({})",
+            step.skill,
+            agents.join(", "),
+            step.path.display()
         ));
     }
 }

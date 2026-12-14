@@ -1,0 +1,83 @@
+---
+name: kb
+description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base"; to set or check a note's status (inbox, active, shelved, blocked, done); to push a design doc or document into the knowledge base; or to pull and answer comments left on a document. Also use it before starting work that may already have notes, to check what is recorded. For pausing and resuming a piece of work, use the kb-handoff skill, which builds on this one.
+---
+
+# Knowledge Base (`kb`)
+
+The Knowledge Base is a folder of plain markdown files in a git repo. Each note has YAML frontmatter (id, title, type, status, tags, typed links, free-form metadata) and a markdown body. Every change is a git commit and a line in the event log, so nothing you do is lost and the user can see exactly what you changed.
+
+You work with it only through the `kb` CLI. Never edit files in the vault directly, never run git commands in the vault, and never touch `.kb/`.
+
+## Ground rules
+
+1. **Always pass `--json`** on read commands and parse the output. Do not scrape the human-readable output.
+2. **Always identify yourself.** Put `--agent <your-name>` on every write (for example `--agent claude-code`). Your changes are then recorded as `agent:<your-name> via cli:<machine>`, which is how the user tells your edits and comments from theirs.
+3. **Look before you write.** Search for an existing note before creating one. Duplicates are the most common way agents make a knowledge base worse.
+4. **Never delete.** There is no delete for agents. To retire a note, set its status to `done` and say why in a short appended section.
+5. **Preview anything large.** Add `--dry-run` to see the exact diff before a change that rewrites a section, touches more than one note, or replaces body text.
+6. **No secrets.** Never write passwords, tokens, API keys, private keys, `.env` contents or personal data about other people into a note, a tag, metadata or a comment.
+7. **Stay within limits.** `.kb/agents.yaml` sets what agents may do. If a command is refused, tell the user what was refused and why; do not look for another way to make the same change.
+
+## Commands
+
+| Task | Command |
+|---|---|
+| Who am I writing as | `kb whoami --json` |
+| Search | `kb find "<words>" --json` |
+| List by status, tag or type | `kb ls --status active --tag sync --type project --json` |
+| Read one note | `kb show <note> --json` (body, frontmatter, links, backlinks) |
+| Create a note | `kb new "<title>" --type <type> --body - --agent <name>` (body on stdin) |
+| Append to a section | `kb note append <note> --section "<heading>" --body - --agent <name>` |
+| Set status | `kb status set <note> <inbox\|active\|shelved\|blocked\|done> --agent <name>` |
+| Add tags | `kb tag add <note> <tag> [<tag> ...] --agent <name>` |
+| Link two notes (an edge in the graph) | `kb link <a> <b> [--label "<text>"] --agent <name>` |
+| Put a note under a parent (the sidebar tree) | `kb move <note> --parent <note> --agent <name>` (`--parent none` for the top level) |
+| Set metadata | `kb meta set <note> key=value [key=value ...] --agent <name>` |
+| History of a note | `kb log <note> --json`, `kb diff <note>` |
+
+`<note>` can be a title, a path such as `work/sync-engine.md`, or a note id. If a title matches more than one note, the CLI refuses and lists the matches; pick by id.
+
+## Writing good notes
+
+- **Title:** a plain noun phrase a person would search for ("Sync conflict resolution"), not a sentence or a date.
+- **Type:** reuse an existing type (`kb ls --json` shows the types in use). Common ones: `project`, `work`, `decision`, `reference`, `meeting`, `doc`.
+- **Status:** new notes start in `inbox` unless the user said otherwise. Use `active` for work in progress, `shelved` for paused work, `blocked` when something outside the note must happen first, and `done` when finished.
+- **Tags:** two to four, lowercase, reusing existing tags where they fit (`kb ls --json` lists them). Do not invent near-duplicates such as `bug` and `bugs`.
+- **Tree and links:** notes relate in two ways. Give the note one parent, the note it belongs under, so it shows in the right place in the sidebar tree. Then add links to any other notes it touches; links are free edges in the graph, and a short label such as "blocked by" or "replaces" helps when the relation isn't obvious. Add a parent whenever there is an obvious home, and at least one link when the note clearly relates to others.
+- **Metadata:** facts a person would filter on, such as `repo=kb`, `branch=fix/merge`, `pr=142`, `due=2027-01-10`. Keep values short.
+- **Body:** markdown. Lead with what the note is for in one or two sentences. Prefer short sections with headings over one long block. Mermaid diagrams in ```mermaid blocks render in the app.
+
+## Pushing a document
+
+When the user asks you to put a design doc or other document into the knowledge base:
+
+1. `kb find` for an existing note with the same subject. If one exists, update it rather than creating a second copy; ask the user first if the change would replace most of the body.
+2. Create or update it with `--type doc`, a clear title, tags and `--parent` set to the project it belongs under.
+3. Tell the user the note's title and path so they can open it and comment.
+
+## Comments
+
+The user comments on rendered notes in the desktop or web app. You read and answer them through the CLI, and your replies show as yours.
+
+| Task | Command |
+|---|---|
+| Open threads on a note | `kb comments list <note> --open --json` |
+| One thread with its quote and replies | `kb comments show <thread> --json` |
+| Reply | `kb --agent <name> comments reply <thread> --body -` |
+| Reply and resolve | `kb --agent <name> comments reply <thread> --resolve --body -` |
+| Start a thread on a passage | `kb --agent <name> comments add <note> --quote "<exact text>" --body -` |
+
+Working through comments:
+
+1. List the open threads and read each one with its quoted passage before changing anything.
+2. If a comment asks for a change you can make, edit the note, then reply saying what you changed and resolve the thread.
+3. If it asks a question only the user can answer, or you disagree, reply with your reasoning and leave the thread open. Never resolve a thread just to clear the list.
+4. Finish by telling the user how many threads you resolved and which ones are waiting on them.
+
+## When something goes wrong
+
+- **Command not found:** `kb` is not installed on this machine. Tell the user; do not try to write the files by hand.
+- **Not in a vault:** run commands from inside the vault, or pass `--vault <path>` if the user gave you one.
+- **Refused by limits:** report the refusal as it was given. Do not retry under another name or through another command.
+- **A change went wrong:** `kb undo --agent <name>` reverts your most recent change as a new commit. Tell the user what you undid.

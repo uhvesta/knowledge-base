@@ -1,0 +1,100 @@
+---
+name: kb-handoff
+description: Leave a clean handoff in the user's Knowledge Base when work stops, and pick work back up from one. Use this when the user says to shelve, park, pause, put aside or "save for later" what you are working on, when they say they're done for the day or switching to something else, when a session is about to end with work unfinished, or when they ask you to resume, continue or pick up something from before (for example "pick up the sync work"). Writes through the `kb` CLI; read the kb skill for the general rules on writing to the knowledge base.
+---
+
+# Handoffs in the Knowledge Base
+
+A handoff lets a future session, or the user, continue the work without asking you anything. It lives on the work's own note: status `shelved`, a dated "Where I left off" section, tags, links and metadata. The next agent runs `kb resume` and has everything it needs.
+
+The test for a good handoff: **could a fresh agent with no memory of this conversation take the next step within five minutes, using only the note?** If not, it is not done.
+
+All the rules of the kb skill apply: use `--json` on reads, `--agent <your-name>` on writes, never delete, and never write secrets.
+
+## Shelving work
+
+### 1. Find or choose the note
+
+`kb find "<subject>" --json`. If a work note for this already exists, shelve that one. Only create a new note when nothing matches. Use a title a person would search for later ("Sync conflict resolution", not "Fix stuff").
+
+### 2. Gather the facts before you write
+
+Check these yourself rather than recalling them:
+
+- What was the goal, in one sentence?
+- What is done and verified (tests passing, merged, deployed)?
+- What is in progress and in what state (uncommitted changes, a branch, a draft PR)?
+- What is the single next step, concrete enough to start immediately?
+- What did you try that failed, and why? This is what stops the next session repeating it.
+- Decisions made and their reasons, and questions still open for the user.
+- Where things live: repo, branch, PR, files, commands to run tests.
+
+If there is uncommitted code, say so plainly in the handoff and name the branch and files. Do not commit or push code just to shelve unless the user asked.
+
+### 3. Write the handoff
+
+```bash
+kb --agent <your-name> shelve "<title>" \
+  --summary "<two or three sentences: goal, where it stands>" \
+  --next "<the one next step, as an instruction>" \
+  --tag <tag> --tag <tag> \
+  --parent "<project it belongs under>" \
+  --meta repo=<repo> --meta branch=<branch> \
+  --body - --json <<'NOTE'
+### Done
+- ...
+
+### In progress
+- ...
+
+### Tried and ruled out
+- ... (why it failed)
+
+### Decisions
+- ... (and the reason)
+
+### Open questions for the user
+- ...
+
+### How to pick this up
+- Branch: ...
+- Run tests with: ...
+- Key files: ...
+NOTE
+```
+
+`kb shelve` sets status `shelved`, appends a dated "Where I left off" section built from `--summary`, `--next` and the body, and makes one commit. Earlier handoffs stay in the note, so the history of the work reads top to bottom.
+
+Leave out any section that would be empty. Keep each line short and factual; this is a working note, not a report.
+
+### 4. Link what it touches
+
+Add a link labeled "blocked by" to anything the work waits on, and plain links to notes the next session should read. Use `--dry-run` first if you are linking more than two notes.
+
+### 5. Confirm to the user
+
+Tell the user in one or two lines: the note's title, that it is shelved, and the next step you recorded. If you left uncommitted work, say where.
+
+## Resuming work
+
+1. `kb resume "<title>" --json`. It returns the note, its newest handoff, its links and backlinks, and open comment threads, and sets the status to `active`.
+2. Read the newest handoff first, then "Tried and ruled out", then any open comments.
+3. Check the state is still true: the branch exists, the PR is still open, tests behave as described. If something has changed since the handoff, tell the user before acting on it.
+4. Tell the user in one line what you are picking up and the first step, then start.
+5. When the work finishes, set the status to `done` and append a short "Outcome" section with what shipped and where. If it stops again, shelve again with a new handoff.
+
+## Blocked rather than shelved
+
+If work cannot continue until something outside it happens (a review, a decision, another fix), use status `blocked` instead of `shelved`, add a link labeled "blocked by" to the note it waits on, and say in the handoff exactly what would unblock it.
+
+## Example
+
+```bash
+kb --agent claude-code shelve "Sync conflict resolution" \
+  --summary "Three-way merge works for body text; frontmatter merge still drops list fields." \
+  --next "Write a failing test for tag merging, then fix merge_frontmatter()" \
+  --tag sync --tag bug \
+  --parent "Sync engine design" \
+  --meta repo=kb --meta branch=fix/frontmatter-merge \
+  --json
+```

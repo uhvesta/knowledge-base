@@ -54,6 +54,27 @@ kb undo                                   # revert your last change
 
 Every command takes `--json`, `--vault <path>` (or `KB_VAULT`), `--agent <name>` (or `KB_AGENT`) and `--dry-run`, and never prompts. A note can be named by its title, a unique part of the title, its path or its id. Exit codes are 0 for success, 2 not found, 3 ambiguous, 4 invalid input, 5 refused, and 1 for anything else. `kb --help` lists every command.
 
+## Agent skills
+
+`kb` ships two skills that teach coding agents to use it: `kb` (reading and writing notes, answering comments) and `kb-handoff` (shelving work with a handoff and resuming it).
+
+```sh
+kb skill install                 # every agent set up on this machine
+kb skill install --for claude    # or name them: claude, codex, antigravity, copilot
+kb skill install --project .     # into this repository instead of your home folder
+kb skill status
+kb skill uninstall
+```
+
+| Agent | Your home folder | A repository |
+|---|---|---|
+| Claude Code | `~/.claude/skills` | `.claude/skills` |
+| Codex | `~/.agents/skills` | `.agents/skills` |
+| Antigravity | `~/.gemini/config/skills` | `.agents/skills` |
+| Copilot CLI | `~/.copilot/skills` | `.github/skills` |
+
+Installing again updates copies kb wrote and leaves alone any you've edited (`--force` replaces them). The skills' text is in `crates/kb/skills/`.
+
 ## Building
 
 ```sh
@@ -65,7 +86,7 @@ Rust 1.100 or newer.
 
 ## Status
 
-The vault and the `kb` CLI work. The web server, skill installer and desktop app are next.
+The vault, the `kb` CLI and the skill installer work. The web server and the desktop app are next.
 
 ## Contributing
 
