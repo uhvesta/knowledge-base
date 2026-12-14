@@ -1,0 +1,236 @@
+//! History through git: every change is a commit.
+
+use std::path::Path;
+
+use git2::{IndexAddOption, Oid, Repository, Signature, Sort};
+use jiff::Timestamp;
+use serde::Serialize;
+
+use crate::actor::Actor;
+use crate::error::Error;
+
+/// One commit in a vault's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Commit {
+    pub id: String,
+    pub short_id: String,
+    pub at: Timestamp,
+    pub author: String,
+    pub summary: String,
+    /// The actor from the commit's `Actor:` trailer, if it has one.
+    pub actor: Option<String>,
+}
+
+pub(crate) struct History {
+    repo: Repository,
+}
+
+impl History {
+    pub(crate) fn open_or_init(root: &Path) -> Result<History, Error> {
+        let repo = match Repository::open(root) {
+            Ok(repo) => repo,
+            Err(_) => Repository::init(root).map_err(Error::git("create a repository"))?,
+        };
+        Ok(History { repo })
+    }
+
+    fn signature(&self, actor: &Actor) -> Result<Signature<'static>, Error> {
+        let email = self
+            .repo
+            .config()
+            .ok()
+            .and_then(|c| c.get_string("user.email").ok())
+            .unwrap_or_else(|| "kb@localhost".to_string());
+        Signature::now(&actor.author_name(), &email).map_err(Error::git("sign the commit"))
+    }
+
+    /// The index as it is on disk now. The repository keeps one in memory,
+    /// and another process (the CLI beside the app, say) may have committed
+    /// since: staging on the stale copy would undo that commit's files.
+    fn index(&self) -> Result<git2::Index, Error> {
+        let mut index = self.repo.index().map_err(Error::git("read the index"))?;
+        index.read(true).map_err(Error::git("read the index"))?;
+        Ok(index)
+    }
+
+    /// Commits the given paths (relative to the root), whether they were
+    /// changed, added or deleted. Returns the new commit's id, or `None`
+    /// when nothing changed.
+    pub(crate) fn commit(&self, paths: &[String], message: &str, actor: &Actor) -> Result<Option<String>, Error> {
+        let mut index = self.index()?;
+        let root = self.repo.workdir().unwrap_or_else(|| Path::new("."));
+        for path in paths {
+            if root.join(path).exists() {
+                index.add_path(Path::new(path)).map_err(Error::git("stage a file"))?;
+            } else {
+                let _ = index.remove_path(Path::new(path));
+            }
+        }
+        self.write_commit(&mut index, message, actor)
+    }
+
+    /// Commits everything in the working folder that git doesn't ignore.
+    pub(crate) fn commit_all(&self, message: &str, actor: &Actor) -> Result<Option<String>, Error> {
+        let mut index = self.index()?;
+        index
+            .add_all(["*"], IndexAddOption::DEFAULT, None)
+            .map_err(Error::git("stage files"))?;
+        index
+            .update_all(["*"], None)
+            .map_err(Error::git("stage deleted files"))?;
+        self.write_commit(&mut index, message, actor)
+    }
+
+    fn write_commit(&self, index: &mut git2::Index, message: &str, actor: &Actor) -> Result<Option<String>, Error> {
+        index.write().map_err(Error::git("write the index"))?;
+        let tree_id = index.write_tree().map_err(Error::git("write a tree"))?;
+        let tree = self.repo.find_tree(tree_id).map_err(Error::git("read a tree"))?;
+        let parent = self.head_commit()?;
+        if let Some(parent) = &parent
+            && parent.tree_id() == tree_id
+        {
+            return Ok(None);
+        }
+        let signature = self.signature(actor)?;
+        let message = format!("{message}\n\nActor: {actor}\n");
+        let parents: Vec<&git2::Commit> = parent.iter().collect();
+        let id = self
+            .repo
+            .commit(Some("HEAD"), &signature, &signature, &message, &tree, &parents)
+            .map_err(Error::git("commit"))?;
+        Ok(Some(id.to_string()))
+    }
+
+    fn head_commit(&self) -> Result<Option<git2::Commit<'_>>, Error> {
+        match self.repo.head() {
+            Ok(head) => Ok(Some(head.peel_to_commit().map_err(Error::git("read HEAD"))?)),
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch || e.code() == git2::ErrorCode::NotFound => Ok(None),
+            Err(source) => Err(Error::Git {
+                action: "read HEAD",
+                source,
+            }),
+        }
+    }
+
+    /// Reverts a commit on top of HEAD, in the files and as a new commit.
+    pub(crate) fn revert(&self, id: &str, message: &str, actor: &Actor) -> Result<Option<String>, Error> {
+        let oid = Oid::from_str(id).map_err(Error::git("find that commit"))?;
+        let commit = self.repo.find_commit(oid).map_err(Error::git("find that commit"))?;
+        let head = self
+            .head_commit()?
+            .ok_or_else(|| Error::Invalid("there's nothing to undo.".into()))?;
+        let mut index = self
+            .repo
+            .revert_commit(&commit, &head, 0, None)
+            .map_err(Error::git("work out the undo"))?;
+        if index.has_conflicts() {
+            return Err(Error::Invalid(
+                "that change can't be undone cleanly, because later changes touch the same lines. Restore the note to an earlier version with kb restore instead.".into(),
+            ));
+        }
+        let tree_id = index.write_tree_to(&self.repo).map_err(Error::git("write a tree"))?;
+        let tree = self.repo.find_tree(tree_id).map_err(Error::git("read a tree"))?;
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        checkout.force();
+        self.repo
+            .checkout_tree(tree.as_object(), Some(&mut checkout))
+            .map_err(Error::git("update the files"))?;
+        let mut repo_index = self.repo.index().map_err(Error::git("read the index"))?;
+        repo_index.read_tree(&tree).map_err(Error::git("update the index"))?;
+        self.write_commit(&mut repo_index, message, actor)
+    }
+
+    /// Commits newest first; with a path, only those that changed it.
+    pub(crate) fn log(&self, path: Option<&str>, limit: usize) -> Result<Vec<Commit>, Error> {
+        if self.head_commit()?.is_none() {
+            return Ok(Vec::new());
+        }
+        let mut walk = self.repo.revwalk().map_err(Error::git("walk history"))?;
+        walk.push_head().map_err(Error::git("walk history"))?;
+        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(Error::git("walk history"))?;
+        let mut commits = Vec::new();
+        for oid in walk {
+            if commits.len() >= limit {
+                break;
+            }
+            let oid = oid.map_err(Error::git("walk history"))?;
+            let commit = self.repo.find_commit(oid).map_err(Error::git("read a commit"))?;
+            if let Some(path) = path {
+                let here = blob_id(&commit, path);
+                let before = commit.parent(0).ok().and_then(|p| blob_id(&p, path));
+                if here == before {
+                    continue;
+                }
+            }
+            commits.push(to_commit(&commit));
+        }
+        Ok(commits)
+    }
+
+    /// A file's contents at a commit (any prefix of its id, or a ref).
+    pub(crate) fn file_at(&self, rev: &str, path: &str) -> Result<Option<String>, Error> {
+        let object = self
+            .repo
+            .revparse_single(rev)
+            .map_err(Error::git("find that version"))?;
+        let commit = object.peel_to_commit().map_err(Error::git("find that version"))?;
+        let Some(id) = blob_id(&commit, path) else {
+            return Ok(None);
+        };
+        let blob = self.repo.find_blob(id).map_err(Error::git("read a file"))?;
+        Ok(Some(String::from_utf8_lossy(blob.content()).into_owned()))
+    }
+
+    /// The full id of a revision.
+    pub(crate) fn resolve(&self, rev: &str) -> Result<String, Error> {
+        let object = self
+            .repo
+            .revparse_single(rev)
+            .map_err(Error::git("find that version"))?;
+        let commit = object.peel_to_commit().map_err(Error::git("find that version"))?;
+        Ok(commit.id().to_string())
+    }
+}
+
+fn blob_id(commit: &git2::Commit<'_>, path: &str) -> Option<Oid> {
+    let tree = commit.tree().ok()?;
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    Some(entry.id())
+}
+
+fn to_commit(commit: &git2::Commit<'_>) -> Commit {
+    let message = commit.message().unwrap_or_default();
+    let actor = message
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("Actor: "))
+        .map(str::to_string);
+    let id = commit.id().to_string();
+    Commit {
+        short_id: id[..7].to_string(),
+        id,
+        at: Timestamp::from_second(commit.time().seconds()).unwrap_or(Timestamp::UNIX_EPOCH),
+        author: commit.author().name().unwrap_or_default().to_string(),
+        summary: commit.summary().unwrap_or_default().to_string(),
+        actor,
+    }
+}
+
+/// A line diff between two versions of a text, in unified format.
+pub fn unified_diff(old: &str, new: &str, old_name: &str, new_name: &str) -> String {
+    let mut out = String::new();
+    let patch = git2::Patch::from_buffers(
+        old.as_bytes(),
+        Some(Path::new(old_name)),
+        new.as_bytes(),
+        Some(Path::new(new_name)),
+        None,
+    );
+    if let Ok(mut patch) = patch
+        && let Ok(buf) = patch.to_buf()
+    {
+        out = String::from_utf8_lossy(&buf).into_owned();
+    }
+    out
+}

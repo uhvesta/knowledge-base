@@ -15,23 +15,61 @@ Knowledge Base is a structured markdown store, kept simple on purpose.
 - **Command line:** the `kb` CLI works with the same notes from a terminal.
 - **Everywhere:** desktop (macOS first), mobile (iOS first) and web, and fast on all of them.
 
-## Planned stack
+## Stack
 
 - **Language:** Rust.
-- **UI:** a fast, GPU-accelerated Rust UI library such as [iced](https://github.com/iced-rs/iced) or [gpui](https://github.com/zed-industries/zed/tree/main/crates/gpui), styled to feel native on macOS and iOS.
-- **Architecture:** our own Rust implementation of The Composable Architecture (TCA): unidirectional data flow with state, actions, reducers and effects, composed per feature and testable in isolation.
+- **UI:** [gpui-fast](https://crates.io/crates/gpui-fast) for the desktop app, with the web UI made to look the same.
+- **Architecture:** [tca-rs](https://github.com/uhvesta/tca-rs), a Rust implementation of The Composable Architecture (TCA): state, actions, reducers and effects, composed per feature and tested end to end.
 
 ## Layout
 
+- `crates/kb-core`: the vault itself (`knowledge-base-core`). Notes with frontmatter, statuses, links and backlinks, the parent tree, comments, handoffs, the git history and the event log.
 - `crates/kb`: the `kb` command line tool, published as the `knowledge-base` crate (`cargo install knowledge-base` installs the `kb` binary).
+
+## How a vault works
+
+A vault is a folder of markdown files in a git repository, with a `.kb/` folder beside them.
+
+- **Notes** have YAML frontmatter (`id`, `title`, `type`, `status`, `tags`, `created`, `parent`, `links`) plus any other fields, which are the note's metadata.
+- **Status** is one of `inbox`, `active`, `shelved`, `blocked` or `done`.
+- **Links** are free edges between notes, drawn in the graph. They come from `[[wikilinks]]` and markdown links in the body, and from the frontmatter `links:` list, where an entry can carry a label such as `{ to: "[[Spike]]", label: blocked by }`.
+- **The tree** comes from each note's one `parent:` field, and is separate from folders on disk. A parent that would make a loop is refused.
+- **History:** every change is a git commit with an `Actor:` trailer (`cli:<machine>`, or `agent:<name> via cli:<machine>`) and a line in `.kb/events/`.
+- **Comments** are threads on a quoted passage, kept in `.kb/comments/`.
+- **Agent limits** live in `.kb/agents.yaml`. Agents can't delete notes, and can be kept out of folders with `deny_paths`.
+
+## Using `kb`
+
+```sh
+kb init                                   # make the current folder a vault
+kb new "Sync engine design" --type project --tag sync
+kb link "Sync conflict" "Spike" --label "blocked by"
+kb move "Sync conflict" --parent "Sync engine design"
+kb status set "Sync conflict" active
+kb find sync --json
+kb show "Sync engine design" --json      # body, frontmatter, links, backlinks
+kb log "Sync engine design"
+kb undo                                   # revert your last change
+```
+
+Every command takes `--json`, `--vault <path>` (or `KB_VAULT`), `--agent <name>` (or `KB_AGENT`) and `--dry-run`, and never prompts. A note can be named by its title, a unique part of the title, its path or its id. Exit codes are 0 for success, 2 not found, 3 ambiguous, 4 invalid input, 5 refused, and 1 for anything else. `kb --help` lists every command.
+
+## Building
+
+```sh
+cargo test --workspace
+cargo build --release -p knowledge-base   # target/release/kb
+```
+
+Rust 1.100 or newer.
 
 ## Status
 
-Early design. See the design proposal above.
+The vault and the `kb` CLI work. The web server, skill installer and desktop app are next.
 
 ## Contributing
 
-Knowledge Base is open source, and contributions are welcome once the first code lands.
+Knowledge Base is open source, and contributions are welcome.
 
 ## License
 

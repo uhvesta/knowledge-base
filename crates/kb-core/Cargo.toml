@@ -1,0 +1,23 @@
+[package]
+name = "knowledge-base-core"
+description = "The core of Knowledge Base: markdown notes with metadata and status, links and backlinks, git history and an event log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+name = "kb_core"
+
+[dependencies]
+git2.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+thiserror.workspace = true
+ulid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

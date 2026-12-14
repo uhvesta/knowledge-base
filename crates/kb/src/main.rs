@@ -1,3 +1,33 @@
-fn main() {
-    println!("kb {}", env!("CARGO_PKG_VERSION"));
+mod cli;
+mod output;
+mod run;
+
+use std::process::ExitCode;
+
+use clap::Parser;
+use clap::error::ErrorKind;
+
+use crate::cli::Cli;
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            // Usage mistakes are invalid input, so they share its exit code.
+            let code = match err.kind() {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => 0,
+                _ => 4,
+            };
+            return ExitCode::from(code);
+        }
+    };
+    let json = cli.json;
+    match run::run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            output::error(&err, json);
+            ExitCode::from(err.exit_code())
+        }
+    }
 }
