@@ -86,9 +86,9 @@ fn main() {
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
-                let mut workspace = Workspace::new(backend, &handle, window, cx);
+                let mut workspace = Workspace::new(backend, kb_app::spawn_on(&handle), window, cx);
                 if let Some((watch, changes)) = watch {
-                    workspace.listen(watch, changes, cx);
+                    workspace.listen(Box::new(watch), changes, cx);
                 }
                 if let Some(title) = open {
                     workspace.send(kb_app::model::Action::Open(title), cx);

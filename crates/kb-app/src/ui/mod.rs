@@ -23,7 +23,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kb_core::TreeNode;
 use tca::{Effect, LocalStore, Reducer};
-use tokio::runtime::Handle;
 use tokio::sync::Notify;
 
 use crate::assets::icon;
@@ -59,10 +58,10 @@ pub const SIDEBAR_WIDTH: f32 = 232.;
 pub const INSPECTOR_WIDTH: f32 = 272.;
 pub const FOOTER: f32 = 28.;
 
-/// A key with `cmd-` on macOS, `ctrl-` elsewhere.
+/// A key with `cmd-` on a Mac, `ctrl-` elsewhere.
 macro_rules! primary {
     ($key:literal) => {
-        if cfg!(target_os = "macos") {
+        if crate::mac_keys() {
             concat!("cmd-", $key)
         } else {
             concat!("ctrl-", $key)
@@ -72,7 +71,7 @@ macro_rules! primary {
 
 /// A shortcut as the window prints it.
 pub fn shortcut(key: &str) -> String {
-    if cfg!(target_os = "macos") {
+    if crate::mac_keys() {
         format!("⌘{key}")
     } else {
         format!("Ctrl {key}")
@@ -154,19 +153,21 @@ pub struct Workspace {
     /// The title bar was pressed somewhere other than a control, so moving
     /// the pointer moves the window.
     titlebar_press: bool,
-    watch: Option<crate::watch::Watch>,
+    /// What tells the window the vault changed (a file watch, a live
+    /// connection to the server), kept for as long as the window is open.
+    watch: Option<Box<dyn std::any::Any>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
-    pub fn new(backend: Arc<dyn Backend>, runtime: &Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(backend: Arc<dyn Backend>, spawn: crate::Spawner, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let wake = Arc::new(Notify::new());
         let model = Watched {
             model: Model::new(backend),
             wake: wake.clone(),
         };
-        let store = LocalStore::on(runtime, State::default(), model);
+        let store = LocalStore::with_spawner(move |future| spawn(future), State::default(), model);
         let reduce = store.run();
         let tasks = vec![
             cx.spawn(async move |_, _| reduce.await),
@@ -256,11 +257,11 @@ impl Workspace {
         }
     }
 
-    /// Reloads the vault each time the watch sees a change, for as long as
-    /// the window is open.
+    /// Reloads the vault each time `changes` gets a message, keeping
+    /// `watch`, which sends them, for as long as the window is open.
     pub fn listen(
         &mut self,
-        watch: crate::watch::Watch,
+        watch: Box<dyn std::any::Any>,
         mut changes: tokio::sync::mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Self>,
     ) {

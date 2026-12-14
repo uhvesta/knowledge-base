@@ -530,7 +530,10 @@ async fn screen_library(State(state): State<Arc<AppState>>) -> ApiResult {
 }
 
 async fn screen_detail(State(state): State<Arc<AppState>>, Query(q): Query<NoteQuery>) -> ApiResult {
-    blocking(&state, move |s| Ok(Json(to_json(screens::detail(&s.vault()?, &q.note)?)))).await
+    blocking(&state, move |s| {
+        Ok(Json(to_json(screens::detail(&s.vault()?, &q.note)?)))
+    })
+    .await
 }
 
 async fn screen_search(State(state): State<Arc<AppState>>, Query(q): Query<SearchQuery>) -> ApiResult {
@@ -538,7 +541,10 @@ async fn screen_search(State(state): State<Arc<AppState>>, Query(q): Query<Searc
 }
 
 async fn screen_revisions(State(state): State<Arc<AppState>>, Query(q): Query<NoteQuery>) -> ApiResult {
-    blocking(&state, move |s| Ok(Json(to_json(screens::revisions(&s.vault()?, &q.note)?)))).await
+    blocking(&state, move |s| {
+        Ok(Json(to_json(screens::revisions(&s.vault()?, &q.note)?)))
+    })
+    .await
 }
 
 async fn screen_version(State(state): State<Arc<AppState>>, Query(q): Query<NoteQuery>) -> ApiResult {

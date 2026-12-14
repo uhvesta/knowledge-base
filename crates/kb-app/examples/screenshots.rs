@@ -71,7 +71,7 @@ fn main() {
     let handle = runtime.handle().clone();
     let window: AnyWindowHandle = cx
         .open_window(size(px(1280.), px(800.)), |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(backend, &handle, window, cx));
+            let workspace = cx.new(|cx| Workspace::new(backend, kb_app::spawn_on(&handle), window, cx));
             cx.new(|cx| gpui_kit::base::Root::new(workspace, window, cx))
         })
         .expect("open an offscreen window")

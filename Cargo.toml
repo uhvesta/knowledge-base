@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kb-core", "crates/kb-server", "crates/kb", "crates/kb-app"]
+members = ["crates/kb-core", "crates/kb-server", "crates/kb", "crates/kb-app", "crates/kb-web"]
 
 [workspace.package]
 version = "0.0.1"
@@ -10,14 +10,17 @@ license = "Apache-2.0"
 repository = "https://github.com/uhvesta/knowledge-base"
 
 [workspace.dependencies]
-kb-core = { path = "crates/kb-core", package = "knowledge-base-core" }
+# Without git by default, so the browser build can use it; the rest ask for
+# `git`.
+kb-core = { path = "crates/kb-core", package = "knowledge-base-core", default-features = false }
 kb-server = { path = "crates/kb-server", package = "knowledge-base-server" }
+kb-app = { path = "crates/kb-app", package = "knowledge-base-app" }
 axum = "0.8"
 notify = "9"
 rusqlite = { version = "0.44", features = ["bundled"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
-tca-rust = { git = "https://github.com/uhvesta/tca-rs", rev = "1db42e0" }
+tca-rust = { git = "https://github.com/uhvesta/tca-rs", rev = "555fa86" }
 pulldown-cmark = { version = "0.13", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

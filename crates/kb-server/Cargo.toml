@@ -12,7 +12,7 @@ name = "kb_server"
 
 [dependencies]
 axum.workspace = true
-kb-core.workspace = true
+kb-core = { workspace = true, features = ["git"] }
 notify.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

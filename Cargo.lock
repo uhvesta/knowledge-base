@@ -4203,17 +4203,24 @@ dependencies = [
 name = "knowledge-base-app"
 version = "0.0.1"
 dependencies = [
+ "axum",
  "gpui-kit",
+ "gpui-kit-assets",
+ "http-body-util",
  "image",
  "jiff 0.2.46",
  "knowledge-base-core",
+ "knowledge-base-server",
  "notify",
  "pulldown-cmark",
+ "serde",
+ "serde_json",
  "similar",
  "tca-rust",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -4249,6 +4256,19 @@ dependencies = [
  "tokio-stream",
  "tower",
  "zstd",
+]
+
+[[package]]
+name = "knowledge-base-web"
+version = "0.0.1"
+dependencies = [
+ "gpui-kit",
+ "js-sys",
+ "knowledge-base-app",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -7347,7 +7367,7 @@ dependencies = [
 [[package]]
 name = "tca-rust"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/tca-rs?rev=1db42e0#1db42e0b3a76cc7f1c81eabf92aaced52dd60cd7"
+source = "git+https://github.com/uhvesta/tca-rs?rev=555fa86#555fa8622ec806aab4c21433f4c9c5165e3b1dc9"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",

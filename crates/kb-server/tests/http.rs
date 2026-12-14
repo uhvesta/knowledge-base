@@ -330,7 +330,10 @@ async fn the_apps_screens_read_back_as_the_app_reads_them() {
     assert!(detail.view.note.title.eq_ignore_ascii_case("plan"));
     assert!(detail.source.contains("Second draft."));
     assert_eq!(detail.history.len(), 2);
-    assert_eq!(detail.snippets.values().next().map(String::as_str), Some("See Plan for the steps"));
+    assert_eq!(
+        detail.snippets.values().next().map(String::as_str),
+        Some("See Plan for the steps")
+    );
 
     let (_, hits) = s.get("/api/screens/search?q=steps").await;
     let hits: Vec<kb_core::SearchHit> = serde_json::from_value(hits).unwrap();
