@@ -4220,11 +4220,13 @@ dependencies = [
 name = "knowledge-base-core"
 version = "0.0.1"
 dependencies = [
+ "getrandom 0.3.4",
  "git2",
  "jiff 0.2.46",
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "similar",
  "tempfile",
  "thiserror 2.0.21",
  "ulid",

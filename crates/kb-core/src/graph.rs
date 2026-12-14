@@ -4,13 +4,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::note::NoteSummary;
 use crate::vault::StoredNote;
 
 /// Where an edge was written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EdgeSource {
     /// A link in the note's body.
@@ -20,7 +20,7 @@ pub enum EdgeSource {
 }
 
 /// A free edge between two notes, drawn in the graph.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edge {
     pub from: String,
     pub to: String,
@@ -29,7 +29,7 @@ pub struct Edge {
 }
 
 /// A link, or a parent, naming a note that doesn't exist.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrokenLink {
     pub from: String,
     pub target: String,
@@ -38,7 +38,7 @@ pub struct BrokenLink {
 }
 
 /// A note in the tree, with the notes under it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TreeNode {
     #[serde(flatten)]
     pub note: NoteSummary,

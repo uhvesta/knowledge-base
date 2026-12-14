@@ -13,7 +13,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use kb_core::{Actor, Error, Filter, Vault};
+use kb_core::{Actor, Error, Filter, Vault, screens};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -134,6 +134,11 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/thread", get(thread))
         .route("/changes", get(changes))
         .route("/op", post(op))
+        .route("/screens/library", get(screen_library))
+        .route("/screens/detail", get(screen_detail))
+        .route("/screens/search", get(screen_search))
+        .route("/screens/revisions", get(screen_revisions))
+        .route("/screens/version", get(screen_version))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .nest("/api", api)
@@ -515,6 +520,34 @@ async fn changes(State(state): State<Arc<AppState>>) -> Sse<impl Stream<Item = R
         .chain(later)
         .map(|rev| Ok(Event::default().event("revision").data(rev.to_string())));
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+// The app's screens, as the desktop app reads them from the vault, so
+// the browser build shows the same.
+
+async fn screen_library(State(state): State<Arc<AppState>>) -> ApiResult {
+    blocking(&state, |s| Ok(Json(to_json(screens::library(&s.vault()?)?)))).await
+}
+
+async fn screen_detail(State(state): State<Arc<AppState>>, Query(q): Query<NoteQuery>) -> ApiResult {
+    blocking(&state, move |s| Ok(Json(to_json(screens::detail(&s.vault()?, &q.note)?)))).await
+}
+
+async fn screen_search(State(state): State<Arc<AppState>>, Query(q): Query<SearchQuery>) -> ApiResult {
+    blocking(&state, move |s| Ok(Json(to_json(s.vault()?.search(&q.q)?)))).await
+}
+
+async fn screen_revisions(State(state): State<Arc<AppState>>, Query(q): Query<NoteQuery>) -> ApiResult {
+    blocking(&state, move |s| Ok(Json(to_json(screens::revisions(&s.vault()?, &q.note)?)))).await
+}
+
+async fn screen_version(State(state): State<Arc<AppState>>, Query(q): Query<NoteQuery>) -> ApiResult {
+    blocking(&state, move |s| {
+        let at =
+            q.at.ok_or_else(|| ApiError(ApiErrorKind::BadRequest("pass ?at=<commit>".into())))?;
+        Ok(Json(to_json(screens::version(&s.vault()?, &q.note, &at)?)))
+    })
+    .await
 }
 
 // Writes

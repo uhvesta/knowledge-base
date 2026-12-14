@@ -1,6 +1,6 @@
 //! A note: a markdown file with YAML frontmatter.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::links::{self, BodyLink};
@@ -25,7 +25,7 @@ pub const RESERVED_FIELDS: [&str; 8] = [
 ];
 
 /// An edge written in the frontmatter `links:` list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrontmatterLink {
     pub target: String,
     pub label: Option<String>,
@@ -384,7 +384,7 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 }
 
 /// What lists and search results show of a note.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteSummary {
     pub id: String,
     pub title: String,
