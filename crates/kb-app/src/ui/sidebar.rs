@@ -4,7 +4,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kb_core::{Status, TreeNode};
 
-use super::{SIDEBAR_WIDTH, Workspace};
+use tca::LocalStore;
+
+use super::{SIDEBAR_WIDTH, Watched, Workspace, listener};
 use crate::assets::icon;
 use crate::format::count;
 use crate::model::{Action, Route, Scope, State};
@@ -65,9 +67,31 @@ fn label(text: String) -> impl IntoElement {
         .child(text)
 }
 
-pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
+/// The sidebar as a view of its own, drawn again only when the state
+/// changes: a key typed in the note's source or a field draws the workspace
+/// again, and the sidebar lists every note.
+pub struct SidebarView {
+    workspace: WeakEntity<Workspace>,
+    store: LocalStore<Watched>,
+}
+
+impl SidebarView {
+    pub(super) fn new(workspace: WeakEntity<Workspace>, store: LocalStore<Watched>) -> SidebarView {
+        SidebarView { workspace, store }
+    }
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        super::SIDEBAR_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.store
+            .with_state(|state| view(state, &self.workspace).into_any_element())
+    }
+}
+
+pub fn view(state: &State, cx: &WeakEntity<Workspace>) -> impl IntoElement {
     let board = state.route == Route::Board;
-    let scope_row = |scope: Scope, id: &'static str, cx: &mut Context<Workspace>| {
+    let scope_row = |scope: Scope, id: &'static str, cx: &WeakEntity<Workspace>| {
         let selected = board && state.scope == scope;
         let n = state.count(&scope);
         let dot = match &scope {
@@ -78,7 +102,9 @@ pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
         row(id, title.clone(), selected)
             .pl(px(8.))
             .gap(px(8.))
-            .on_click(cx.listener(move |this, _, _, cx| this.send(Action::ShowScope(scope.clone()), cx)))
+            .on_click(listener(cx, move |this, _, _, cx| {
+                this.send(Action::ShowScope(scope.clone()), cx)
+            }))
             .when_some(dot, |d, dot| {
                 d.child(div().size(px(8.)).flex_none().rounded(px(4.)).bg(color(dot)))
             })
@@ -114,6 +140,7 @@ pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
         .role(Role::Navigation)
         .aria_label("Library")
         .w(px(SIDEBAR_WIDTH))
+        .h_full()
         .flex_none()
         .flex()
         .flex_col()
@@ -136,7 +163,7 @@ fn tree(
     level: usize,
     selected: Option<&str>,
     state: &State,
-    cx: &mut Context<Workspace>,
+    cx: &WeakEntity<Workspace>,
     rows: &mut Vec<AnyElement>,
 ) {
     let id = node.note.id.clone();
@@ -146,14 +173,16 @@ fn tree(
     let indent = 4. + 14. * (level - 1) as f32;
     let toggle = {
         let id = id.clone();
-        cx.listener(move |this, _: &ClickEvent, _, cx| {
+        listener(cx, move |this, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             this.send(Action::ToggleExpanded(id.clone()), cx)
         })
     };
     let select = {
         let id = id.clone();
-        cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::Select(id.clone()), cx))
+        listener(cx, move |this, _: &ClickEvent, _, cx| {
+            this.send(Action::Select(id.clone()), cx)
+        })
     };
     let chevron: AnyElement = if has_children {
         div()

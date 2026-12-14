@@ -46,7 +46,7 @@ pub fn start() {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| {
+                let workspace = cx.new(|cx| {
                     let backend = Arc::new(RemoteBackend::new(Fetch));
                     let spawn: kb_app::Spawner = Arc::new(wasm_bindgen_futures::spawn_local);
                     let mut workspace = Workspace::new(backend, spawn, window, cx);
@@ -60,7 +60,8 @@ pub fn start() {
                         workspace.send(kb_app::model::Action::Open(title), cx);
                     }
                     workspace
-                })
+                });
+                cx.new(|cx| ui::Shell::new(workspace, cx))
             })
             .detach_and_log_err(cx);
         });

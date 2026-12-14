@@ -841,14 +841,31 @@ fn notes(library: &Library, query: &str, hits: &[SearchHit]) -> Vec<Item> {
     items
 }
 
+/// Waits a while, on whatever clock the window runs.
+pub type Pause = Arc<dyn Fn(std::time::Duration) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// How long the palette waits after the last key before it searches the
+/// notes' text, so a word typed quickly is one search, not one a letter.
+pub const SEARCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(120);
+
 /// The reducer, with the backend its effects call.
 pub struct App {
     backend: Arc<dyn Backend>,
+    pause: Option<Pause>,
 }
 
 impl App {
     pub fn new(backend: Arc<dyn Backend>) -> App {
-        App { backend }
+        App { backend, pause: None }
+    }
+
+    /// Waits [`SEARCH_PAUSE`] on `pause` before each search of the notes'
+    /// text. Without it, each change searches at once.
+    pub fn with_pause(self, pause: Pause) -> App {
+        App {
+            pause: Some(pause),
+            ..self
+        }
     }
 
     fn load(&self) -> Effect<Action> {
@@ -985,7 +1002,11 @@ impl App {
             return Effect::cancel("search");
         }
         let backend = self.backend.clone();
+        let pause = self.pause.clone();
         Effect::future(async move {
+            if let Some(pause) = pause {
+                pause(SEARCH_PAUSE).await;
+            }
             let hits = backend.search(query.clone()).await.unwrap_or_default();
             Action::PaletteHits(query, hits)
         })
@@ -1412,7 +1433,11 @@ impl Reducer for App {
                 }
                 palette.query = query.clone();
                 palette.selected = 0;
-                palette.hits.clear();
+                // The last search's matches stay until this one's come, so
+                // the list doesn't empty and fill again with every key.
+                if words(&query).is_empty() || query.starts_with(['>', '#']) {
+                    palette.hits.clear();
+                }
                 self.search(query)
             }
             Action::PaletteMove(by) => {
@@ -1433,10 +1458,24 @@ impl Reducer for App {
                 None => Effect::none(),
             },
             Action::PaletteHits(query, hits) => {
-                if let Some(palette) = &mut state.palette
-                    && palette.query == query
-                {
+                if state.palette.as_ref().is_none_or(|p| p.query != query) {
+                    return Effect::none();
+                }
+                // The row the person picked stays picked as the matches
+                // come in around it.
+                let selected = state.palette.as_ref().map_or(0, |p| p.selected);
+                let picked = palette_items(state).into_iter().nth(selected).map(|i| i.kind);
+                if let Some(palette) = &mut state.palette {
                     palette.hits = hits;
+                }
+                let moved = picked.and_then(|kind| {
+                    palette_items(state)
+                        .into_iter()
+                        .take(PALETTE_ROWS)
+                        .position(|i| i.kind == kind)
+                });
+                if let Some(palette) = &mut state.palette {
+                    palette.selected = moved.unwrap_or(0);
                 }
                 Effect::none()
             }

@@ -108,10 +108,21 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     ]);
 }
 
-/// The reducer, with a nudge to redraw after every change.
+/// The reducer, with a nudge to redraw after every change: the palette
+/// alone for what only the palette shows, so typing there doesn't build the
+/// rest of the window again, and the whole window for anything else.
 struct Watched {
     model: Model,
     wake: Arc<Notify>,
+    palette_wake: Arc<Notify>,
+}
+
+/// Changes only the palette shows.
+fn palette_only(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::PaletteQuery(_) | Action::PaletteMove(_) | Action::PaletteHits(..)
+    )
 }
 
 impl Reducer for Watched {
@@ -119,8 +130,13 @@ impl Reducer for Watched {
     type Action = Action;
 
     fn reduce(&self, state: &mut State, action: Action) -> Effect<Action> {
+        let quiet = palette_only(&action);
         let effect = self.model.reduce(state, action);
-        self.wake.notify_one();
+        if quiet {
+            self.palette_wake.notify_one();
+        } else {
+            self.wake.notify_one();
+        }
         effect
     }
 }
@@ -137,6 +153,12 @@ pub struct Workspace {
     focus: FocusHandle,
     /// The palette's text field.
     query: Entity<InputState>,
+    /// The palette, drawn as a view of its own so that typing in it draws
+    /// only the palette again.
+    palette: Entity<palette::PaletteView>,
+    /// The sidebar, drawn as a view of its own and kept as it was drawn
+    /// until the state changes.
+    sidebar: Entity<sidebar::SidebarView>,
     /// The palette took a `>`: it lists commands, and shows the `>` beside
     /// the field.
     commands: bool,
@@ -186,25 +208,48 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(backend: Arc<dyn Backend>, spawn: crate::Spawner, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let wake = Arc::new(Notify::new());
+        let palette_wake = Arc::new(Notify::new());
         let model = Watched {
-            model: Model::new(backend),
+            model: Model::new(backend).with_pause({
+                let executor = cx.background_executor().clone();
+                Arc::new(move |pause| Box::pin(executor.timer(pause)))
+            }),
             wake: wake.clone(),
+            palette_wake: palette_wake.clone(),
         };
         let store = LocalStore::with_spawner(move |future| spawn(future), State::default(), model);
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes"));
+        let me = cx.weak_entity();
+        let palette = cx.new(|cx| palette::PaletteView::new(me.clone(), store.clone(), query.clone(), window, cx));
+        let sidebar = cx.new(|_| sidebar::SidebarView::new(me, store.clone()));
         let reduce = store.run();
         let tasks = vec![
             cx.spawn(async move |_, _| reduce.await),
-            cx.spawn(async move |this, cx| {
-                loop {
-                    wake.notified().await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
+            {
+                let sidebar = sidebar.downgrade();
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        wake.notified().await;
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                        sidebar.update(cx, |_, cx| cx.notify()).ok();
                     }
-                }
-            }),
+                })
+            },
+            {
+                let palette = palette.downgrade();
+                cx.spawn(async move |_, cx| {
+                    loop {
+                        palette_wake.notified().await;
+                        if palette.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                })
+            },
         ];
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes"));
-        let subscriptions = vec![cx.subscribe_in(&query, window, Self::on_query)];
+        let subscriptions = Vec::new();
         store.send(Action::Load);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -212,6 +257,8 @@ impl Workspace {
             store,
             focus,
             query,
+            palette,
+            sidebar,
             commands: false,
             parsed: None,
             shown: None,
@@ -412,15 +459,19 @@ impl Workspace {
 
     /// The open note's blocks, parsed again only when its body changed.
     fn blocks(&mut self) -> Option<Rc<Vec<Block>>> {
-        let (id, body) = self
-            .store
-            .with_state(|s| s.open_detail().map(|d| (d.view.note.id.clone(), d.view.body.clone())))?;
-        if let Some(parsed) = &self.parsed
-            && parsed.id == id
-            && parsed.body == body
-        {
-            return Some(parsed.blocks.clone());
-        }
+        // Compared where it is, and copied out only when it changed: this
+        // runs on every frame.
+        let parsed = &self.parsed;
+        let changed = self.store.with_state(|s| {
+            let d = s.open_detail()?;
+            match parsed {
+                Some(p) if p.id == d.view.note.id && p.body == d.view.body => Some(None),
+                _ => Some(Some((d.view.note.id.clone(), d.view.body.clone()))),
+            }
+        })?;
+        let Some((id, body)) = changed else {
+            return self.parsed.as_ref().map(|p| p.blocks.clone());
+        };
         let blocks = Rc::new(markdown::parse(&body));
         self.parsed = Some(Parsed {
             id,
@@ -433,13 +484,15 @@ impl Workspace {
     /// The history screen's selected version, diffed again only when it
     /// changed.
     fn shown(&mut self) -> Option<&history::Shown> {
+        let shown = self.shown.as_ref().map(|s| s.commit.clone());
         let version = self.store.with_state(|s| {
             s.history
                 .as_ref()
                 .filter(|_| s.route == Route::History)
-                .and_then(|h| h.version.clone())
+                .and_then(|h| h.version.as_ref())
+                .map(|v| (shown.as_ref() != Some(&v.commit)).then(|| v.clone()))
         })?;
-        if self.shown.as_ref().map(|s| &s.commit) != Some(&version.commit) {
+        if let Some(version) = version {
             let body = kb_core::Note::parse(&version.after)
                 .map(|n| n.body().to_string())
                 .unwrap_or_else(|_| version.after.clone());
@@ -467,30 +520,6 @@ impl Workspace {
             });
         }
         self.laid.as_ref()
-    }
-
-    fn on_query(
-        &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            InputEvent::Change => {
-                let value = input.read(cx).value().to_string();
-                if !self.commands && value.starts_with('>') {
-                    self.commands = true;
-                    let rest = value[1..].trim_start().to_string();
-                    input.update(cx, |input, cx| input.set_value(rest, window, cx));
-                    return;
-                }
-                let query = if self.commands { format!(">{value}") } else { value };
-                self.send(Action::PaletteQuery(query), cx);
-            }
-            InputEvent::PressEnter { .. } => self.run_selected(&RunSelected, window, cx),
-            _ => {}
-        }
     }
 
     fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
@@ -553,16 +582,6 @@ impl Workspace {
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
         });
-    }
-
-    /// Backspace in an empty field leaves command mode.
-    fn on_palette_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.commands && event.keystroke.key == "backspace" && self.query.read(cx).value().is_empty() {
-            self.commands = false;
-            self.send(Action::PaletteQuery(String::new()), cx);
-            cx.stop_propagation();
-            window.refresh();
-        }
     }
 }
 
@@ -717,11 +736,17 @@ impl Workspace {
     /// nothing is unsaved, and saved and dropped when the note changes or
     /// shows rendered again.
     fn sync_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let want = self.read(|s| {
+        // What the field should hold, copied out only when it isn't what
+        // was last saved: this runs on every frame, as the person types.
+        let current = self.source.as_ref().map(|e| (&e.note, &e.saved));
+        let want = self.store.with_state(|s| {
             if !s.source || s.route != Route::Note {
                 return None;
             }
-            s.open_detail().map(|d| (d.view.note.id.clone(), d.source.clone()))
+            s.open_detail().map(|d| match &current {
+                Some((note, saved)) if **note == d.view.note.id && **saved == d.source => ((*note).clone(), None),
+                _ => (d.view.note.id.clone(), Some(d.source.clone())),
+            })
         });
         let Some((note, text)) = want else {
             if self.source.is_some() {
@@ -733,7 +758,7 @@ impl Workspace {
         if let Some(editor) = self.source.as_mut()
             && editor.note == note
         {
-            if text != editor.saved {
+            if let Some(text) = text {
                 let value = editor.input.read(cx).value().to_string();
                 if value == editor.saved && value != text {
                     editor
@@ -744,6 +769,7 @@ impl Workspace {
             }
             return;
         }
+        let text = text.unwrap_or_default();
         self.save_source(cx);
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -815,22 +841,53 @@ impl Focusable for Workspace {
     }
 }
 
+/// How many times any workspace, and any sidebar, has been drawn, for the
+/// tests that check typing draws only what it changes.
+static DRAWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(super) static SIDEBAR_DRAWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[doc(hidden)]
+pub fn workspace_draws() -> usize {
+    DRAWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[doc(hidden)]
+pub fn sidebar_draws() -> usize {
+    SIDEBAR_DRAWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.sync_source(window, cx);
         let blocks = self.blocks();
         self.shown();
         self.laid();
-        let state = self.store.with_state(|s| s.clone());
+        // Drawn from the state where it is: a copy of it, every note in the
+        // library included, on every frame, is a frame's worth of time on
+        // its own with thousands of notes.
+        let store = self.store.clone();
+        store.with_state(|state| self.draw(state, blocks, window, cx))
+    }
+}
+
+impl Workspace {
+    fn draw(
+        &mut self,
+        state: &State,
+        blocks: Option<Rc<Vec<Block>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let main = match (state.route, &state.history) {
             (Route::Graph, _) => match &self.laid {
-                Some(laid) => graph::view(&state, laid, self.graph_menu, cx).into_any_element(),
+                Some(laid) => graph::view(state, laid, self.graph_menu, cx).into_any_element(),
                 None => div().flex_1().bg(color(FIGURE)).into_any_element(),
             },
             (Route::History, Some(history)) => {
-                history::view(&state, history, self.shown.as_ref(), cx).into_any_element()
+                history::view(state, history, self.shown.as_ref(), cx).into_any_element()
             }
-            (Route::Board, _) => board::view(&state, cx).into_any_element(),
+            (Route::Board, _) => board::view(state, cx).into_any_element(),
             _ => {
                 let picked = state.comments.picked.as_deref();
                 let marks = match (&blocks, state.open_detail()) {
@@ -840,8 +897,8 @@ impl Render for Workspace {
                     _ => Default::default(),
                 };
                 let source = self.source.as_ref().map(|e| &e.input);
-                attachments::pictures(&state, &mut self.pictures);
-                note::view(&state, blocks, &marks, source, &self.pictures, cx).into_any_element()
+                attachments::pictures(state, &mut self.pictures);
+                note::view(state, blocks, &marks, source, &self.pictures, cx).into_any_element()
             }
         };
         div()
@@ -895,18 +952,24 @@ impl Render for Workspace {
             .text_size(px(13.))
             .line_height(relative(1.25))
             .text_color(color(TEXT))
-            .child(titlebar(&state, self.copy_menu, self.copied.is_some(), window, cx))
+            .child(titlebar(state, self.copy_menu, self.copied.is_some(), window, cx))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(state.sidebar, |d| d.child(sidebar::view(&state, cx)))
+                    .when(state.sidebar, |d| {
+                        d.child(
+                            self.sidebar
+                                .clone()
+                                .cached(StyleRefinement::default().w(px(SIDEBAR_WIDTH)).flex_none()),
+                        )
+                    })
                     .child(main)
                     .when(state.comments.open && state.route == Route::Note, |d| {
                         d.when_some(state.open_detail(), |d, detail| {
                             d.child(comments::view(
-                                &state,
+                                state,
                                 detail,
                                 self.comment_input.as_ref().map(|(input, _)| input),
                                 self.reply_input
@@ -921,7 +984,7 @@ impl Render for Workspace {
                         |d| {
                             d.when_some(state.open_detail(), |d, detail| {
                                 d.child(inspector::view(
-                                    &state,
+                                    state,
                                     detail,
                                     self.status_menu,
                                     self.tag_input.as_ref(),
@@ -939,9 +1002,71 @@ impl Render for Workspace {
                 |d, at| d.child(selection_toolbar(at, cx)),
             )
             .when_some(state.error.clone(), |d, error| d.child(error_banner(error, cx)))
-            .when(state.palette.is_some(), |d| {
-                d.child(palette::view(&state, &self.query, self.commands, cx))
-            })
+            .into_any_element()
+    }
+}
+
+/// A listener on an element of a view of its own, such as the palette or
+/// the sidebar, that works on the workspace.
+pub(super) fn listener<E: ?Sized>(
+    workspace: &WeakEntity<Workspace>,
+    f: impl Fn(&mut Workspace, &E, &mut Window, &mut Context<Workspace>) + 'static,
+) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+    let workspace = workspace.clone();
+    move |event, window, cx| {
+        workspace.update(cx, |this, cx| f(this, event, window, cx)).ok();
+    }
+}
+
+/// The window's top view: the workspace, with the palette over it while
+/// it's open. The palette sits beside the workspace rather than inside it,
+/// and the workspace is kept as it was last drawn until it changes itself,
+/// so a key typed in the palette draws the palette alone again, not every
+/// note in the sidebar.
+pub struct Shell {
+    workspace: Entity<Workspace>,
+    palette: Entity<palette::PaletteView>,
+    store: LocalStore<Watched>,
+}
+
+impl Shell {
+    pub fn new(workspace: Entity<Workspace>, cx: &App) -> Shell {
+        let (palette, store) = {
+            let workspace = workspace.read(cx);
+            (workspace.palette.clone(), workspace.store.clone())
+        };
+        Shell {
+            workspace,
+            palette,
+            store,
+        }
+    }
+
+    /// The workspace inside.
+    pub fn workspace(&self) -> &Entity<Workspace> {
+        &self.workspace
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.store.with_state(|s| s.palette.is_some());
+        let workspace = self.workspace.clone();
+        div()
+            .relative()
+            .size_full()
+            .font_family(sans())
+            .text_size(px(13.))
+            .line_height(relative(1.25))
+            .text_color(color(TEXT))
+            // Shortcuts that open the palette, or work on the open note,
+            // still work while the palette has the keys.
+            .key_context(WORKSPACE)
+            .on_action(cx.listener(move |this, action: &OpenPalette, window, cx| {
+                this.workspace.update(cx, |w, cx| w.open_palette(action, window, cx));
+            }))
+            .child(workspace.cached(StyleRefinement::default().size_full()))
+            .when(open, |d| d.child(self.palette.clone()))
     }
 }
 

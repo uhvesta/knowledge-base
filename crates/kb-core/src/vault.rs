@@ -985,7 +985,7 @@ impl Vault {
         self.threads_on(&stored)
     }
 
-    fn threads_on(&self, stored: &StoredNote) -> Result<Vec<Thread>, Error> {
+    pub(crate) fn threads_on(&self, stored: &StoredNote) -> Result<Vec<Thread>, Error> {
         let mut threads = Vec::new();
         for id in self.comments.thread_ids(&stored.summary.id)? {
             let events = self.comments.events(&stored.summary.id, &id)?;

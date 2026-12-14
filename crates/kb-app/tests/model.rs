@@ -113,6 +113,35 @@ fn the_palette_lists_matches_then_a_new_note() {
 }
 
 #[test]
+fn matches_in_text_keep_the_picked_row_and_stay_until_the_next_ones_come() {
+    let (_dir, mut store) = store();
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery("spike".into()), |_| {});
+    // The titles come at once; the person picks the last row before the
+    // matches in the notes' text arrive.
+    let before = palette_items(store.state());
+    let last = before.len() - 1;
+    assert_eq!(before[last].label, "New note: spike");
+    store.send(Action::PaletteMove(last as isize), |_| {});
+    store.receive_matching("PaletteHits", |a| matches!(a, Action::PaletteHits(..)), |_| {});
+    let after = palette_items(store.state());
+    assert!(
+        after.len() > before.len(),
+        "a note mentions the spike in its text: {after:?}"
+    );
+    let selected = store.state().palette.as_ref().unwrap().selected;
+    assert_eq!(after[selected].label, "New note: spike", "{after:?}");
+
+    // Another key keeps those matches showing until its own come.
+    store.send(Action::PaletteQuery("spike p".into()), |_| {});
+    assert!(!store.state().palette.as_ref().unwrap().hits.is_empty());
+    store.receive_matching("PaletteHits", |a| matches!(a, Action::PaletteHits(..)), |_| {});
+    // Clearing the field clears them.
+    store.send(Action::PaletteQuery(String::new()), |_| {});
+    assert!(store.state().palette.as_ref().unwrap().hits.is_empty());
+}
+
+#[test]
 fn a_new_note_from_a_board_column_starts_in_its_status() {
     let (dir, mut store) = store();
     store.send(Action::NewNote(Status::Blocked), |state| {

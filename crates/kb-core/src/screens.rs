@@ -185,9 +185,11 @@ pub fn snippet(body: &str, title: &str) -> Option<String> {
 
 /// The notes, tree, links and state of `vault`.
 pub fn library(vault: &Vault) -> Result<Library, Error> {
-    let graph = vault.graph()?;
-    let notes = vault
-        .notes()?
+    // Every note is read once: the graph, the rows and their comments all
+    // come from this one read.
+    let stored_notes = vault.notes()?;
+    let graph = crate::Graph::build(&stored_notes);
+    let notes = stored_notes
         .into_iter()
         .map(|stored| {
             let updated = std::fs::metadata(vault.root().join(&stored.summary.path))
@@ -202,7 +204,7 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
             let open_comments = vault
-                .comments(&stored.summary.id)
+                .threads_on(&stored)
                 .map(|threads| threads.iter().filter(|t| t.state == crate::ThreadState::Open).count())
                 .unwrap_or(0);
             let handoff = (stored.summary.status == crate::Status::Shelved)
@@ -236,19 +238,22 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
 
 /// One note, open: `note` is its id, path or title.
 pub fn detail(vault: &Vault, note: &str) -> Result<Detail, Error> {
-    let stored = vault.resolve(note)?;
-    let history = vault.log(Some(&stored), HISTORY)?;
-    let view = vault.view(note)?;
+    // The vault's notes are read once, and everything below is found in
+    // that one read.
+    let notes = vault.notes()?;
+    let stored = crate::vault::resolve_in(&notes, note)?;
+    let history = vault.log(Some(stored), HISTORY)?;
+    let view = crate::NoteView::build(stored, &crate::Graph::build(&notes));
     let snippets = view
         .backlinks
         .iter()
         .filter_map(|link| {
-            let other = vault.resolve(&link.note.id).ok()?;
+            let other = notes.iter().find(|n| n.summary.id == link.note.id)?;
             let text = snippet(other.note.body(), &view.note.title)?;
             Some((link.note.id.clone(), text))
         })
         .collect();
-    let mut threads = vault.comments(&view.note.id)?;
+    let mut threads = vault.threads_on(stored)?;
     threads.sort_by_key(|t| (t.state == ThreadState::Resolved, t.position.unwrap_or(usize::MAX)));
     Ok(Detail {
         view,
@@ -256,7 +261,7 @@ pub fn detail(vault: &Vault, note: &str) -> Result<Detail, Error> {
         snippets,
         threads,
         source: stored.note.to_markdown(),
-        attachments: vault.attachments_of(&stored)?,
+        attachments: vault.attachments_of(stored)?,
     })
 }
 

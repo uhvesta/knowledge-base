@@ -99,6 +99,9 @@ impl Harness {
             }
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(10));
+            // Timers in the window, such as the palette's pause before it
+            // searches, run on the test's clock: it keeps time with the wait.
+            cx.executor().advance_clock(Duration::from_millis(10));
         }
     }
 
@@ -179,7 +182,7 @@ fn open_with(cx: &mut TestAppContext, token: &'static str) -> Harness {
     let window = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(backend, kb_app::spawn_on(&handle), window, cx));
         content = Some(workspace.clone());
-        gpui_kit::base::Root::new(workspace, window, cx)
+        gpui_kit::base::Root::new(cx.new(|cx| ui::Shell::new(workspace, cx)), window, cx)
     });
     Harness {
         dir,

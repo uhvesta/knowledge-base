@@ -1,20 +1,118 @@
 //! The palette: jump to a note by name, run a command after `>`, open a tag
 //! after `#`.
 
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{ClosePalette, PALETTE, SelectDown, SelectUp, Workspace};
+use tca::LocalStore;
+
+use super::{ClosePalette, PALETTE, RunSelected, SelectDown, SelectUp, Watched, Workspace, listener, palette_only};
 use crate::assets::icon;
 use crate::model::{Action, Command, ItemKind, PALETTE_ROWS, Pick, Scope, State, palette_items};
 use crate::theme::*;
+
+/// The palette as a view of its own, so that a key typed in it, or a
+/// match found, draws the palette again and leaves the rest of the window as
+/// it was drawn. It holds the store, and sends what only the palette shows
+/// without touching the workspace: updating the workspace would mark it
+/// changed and draw the whole window again.
+pub struct PaletteView {
+    workspace: WeakEntity<Workspace>,
+    store: LocalStore<Watched>,
+    query: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+impl PaletteView {
+    pub(super) fn new(
+        workspace: WeakEntity<Workspace>,
+        store: LocalStore<Watched>,
+        query: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaletteView {
+        let _subscription = cx.subscribe_in(&query, window, Self::on_query);
+        PaletteView {
+            workspace,
+            store,
+            query,
+            _subscription,
+        }
+    }
+
+    /// Sends a change only the palette shows.
+    fn send(&self, action: Action, cx: &mut Context<Self>) {
+        debug_assert!(palette_only(&action));
+        self.store.send(action);
+        cx.notify();
+    }
+
+    /// The palette took a `>` and lists commands.
+    fn commands(&self, cx: &App) -> bool {
+        self.workspace.upgrade().is_some_and(|w| w.read(cx).commands)
+    }
+
+    fn set_commands(&self, commands: bool, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.workspace.upgrade() {
+            workspace.update(cx, |workspace, _| workspace.commands = commands);
+        }
+    }
+
+    fn on_query(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let value = input.read(cx).value().to_string();
+                let commands = self.commands(cx);
+                if !commands && value.starts_with('>') {
+                    self.set_commands(true, cx);
+                    let rest = value[1..].trim_start().to_string();
+                    input.update(cx, |input, cx| input.set_value(rest, window, cx));
+                    return;
+                }
+                let query = if commands { format!(">{value}") } else { value };
+                self.send(Action::PaletteQuery(query), cx);
+            }
+            InputEvent::PressEnter { .. } => {
+                if let Some(workspace) = self.workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| workspace.run_selected(&RunSelected, window, cx));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Backspace in an empty field leaves command mode.
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "backspace" && self.query.read(cx).value().is_empty() && self.commands(cx) {
+            self.set_commands(false, cx);
+            self.send(Action::PaletteQuery(String::new()), cx);
+            cx.stop_propagation();
+        }
+    }
+}
+
+impl Render for PaletteView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let commands = self.commands(cx);
+        let cx = &*cx;
+        self.store
+            .with_state(|state| view(state, &self.query, commands, &self.workspace, cx).into_any_element())
+    }
+}
 
 pub fn view(
     state: &State,
     query: &Entity<InputState>,
     commands: bool,
-    cx: &mut Context<Workspace>,
+    workspace: &WeakEntity<Workspace>,
+    cx: &Context<PaletteView>,
 ) -> impl IntoElement {
     let selected = state.palette.as_ref().map_or(0, |p| p.selected);
     let pick = state.palette.as_ref().and_then(|p| p.pick);
@@ -56,7 +154,12 @@ pub fn view(
             .cursor_pointer()
             .when(chosen, |d| d.bg(color(SELECTION)).text_color(color(WHITE)))
             .when(!chosen, |d| d.hover(|s| s.bg(color(HOVER))))
-            .on_click(cx.listener(move |this, _, window, cx| this.pick(index, window, cx)))
+            .on_click({
+                let workspace = workspace.clone();
+                move |_, window, cx| {
+                    workspace.update(cx, |this, cx| this.pick(index, window, cx)).ok();
+                }
+            })
             .child(div().w(px(20.)).flex_none().flex().justify_center().child(glyph))
             .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(item.label))
             .child(
@@ -87,7 +190,7 @@ pub fn view(
         .bg(veil())
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, window, cx| this.close(window, cx)),
+            listener(workspace, |this, _: &MouseDownEvent, window, cx| this.close(window, cx)),
         )
         .child(
             div()
@@ -98,9 +201,9 @@ pub fn view(
                 .key_context(PALETTE)
                 .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.send(Action::PaletteMove(-1), cx)))
                 .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.send(Action::PaletteMove(1), cx)))
-                .on_action(cx.listener(Workspace::run_selected))
-                .on_action(cx.listener(Workspace::close_palette))
-                .capture_key_down(cx.listener(Workspace::on_palette_key))
+                .on_action(listener(workspace, Workspace::run_selected))
+                .on_action(listener(workspace, Workspace::close_palette))
+                .capture_key_down(cx.listener(PaletteView::on_key))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .absolute()
                 .top(px(70.))
@@ -226,6 +329,8 @@ pub fn view(
         )
 }
 
+/// A listener that runs on the workspace, as `cx.listener` would from the
+/// workspace's own render.
 impl Workspace {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(&ClosePalette, window, cx);

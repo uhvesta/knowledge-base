@@ -86,7 +86,7 @@ fn open_vault(
     note: Option<String>,
     handle: &Handle,
     cx: &mut App,
-) -> Task<Result<(AnyWindowHandle, Entity<Workspace>)>> {
+) -> Task<Result<(AnyWindowHandle, Entity<ui::Shell>)>> {
     launch::remember(&root);
     let backend = Arc::new(LocalBackend::new(root.clone(), person()));
     let watch = match kb_app::watch::watch(&root, handle) {
@@ -120,7 +120,7 @@ fn open_vault(
     };
     let spawn = kb_app::spawn_on(handle);
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| {
+        let workspace = cx.new(|cx| {
             let mut workspace = Workspace::new(backend, spawn, window, cx);
             if let Some((watch, changes)) = watch {
                 workspace.listen(Box::new(watch), changes, cx);
@@ -129,7 +129,8 @@ fn open_vault(
                 workspace.send(kb_app::model::Action::Open(title), cx);
             }
             workspace
-        })
+        });
+        cx.new(|cx| ui::Shell::new(workspace, cx))
     })
 }
 
