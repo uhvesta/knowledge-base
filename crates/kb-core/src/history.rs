@@ -44,11 +44,20 @@ impl History {
         Signature::now(&actor.author_name(), &email).map_err(Error::git("sign the commit"))
     }
 
+    /// The index as it is on disk now. The repository keeps one in memory,
+    /// and another process (the CLI beside the app, say) may have committed
+    /// since: staging on the stale copy would undo that commit's files.
+    fn index(&self) -> Result<git2::Index, Error> {
+        let mut index = self.repo.index().map_err(Error::git("read the index"))?;
+        index.read(true).map_err(Error::git("read the index"))?;
+        Ok(index)
+    }
+
     /// Commits the given paths (relative to the root), whether they were
     /// changed, added or deleted. Returns the new commit's id, or `None`
     /// when nothing changed.
     pub(crate) fn commit(&self, paths: &[String], message: &str, actor: &Actor) -> Result<Option<String>, Error> {
-        let mut index = self.repo.index().map_err(Error::git("read the index"))?;
+        let mut index = self.index()?;
         let root = self.repo.workdir().unwrap_or_else(|| Path::new("."));
         for path in paths {
             if root.join(path).exists() {
@@ -62,7 +71,7 @@ impl History {
 
     /// Commits everything in the working folder that git doesn't ignore.
     pub(crate) fn commit_all(&self, message: &str, actor: &Actor) -> Result<Option<String>, Error> {
-        let mut index = self.repo.index().map_err(Error::git("read the index"))?;
+        let mut index = self.index()?;
         index
             .add_all(["*"], IndexAddOption::DEFAULT, None)
             .map_err(Error::git("stage files"))?;
