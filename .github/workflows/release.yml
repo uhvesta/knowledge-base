@@ -1,12 +1,14 @@
 name: Release
 
-# A tag like v0.1.0 builds every download and puts them on a draft GitHub
-# Release, which stays private until someone publishes it. Running the
-# workflow by hand, or a pull request that changes how downloads are made,
-# builds the same files as workflow artifacts, with no release.
+# Every push to main whose version in Cargo.toml has no release yet builds
+# every download, tags that commit vX.Y.Z and publishes the GitHub Release.
+# So bumping the version in a pull request and merging it is how a release
+# is made. Running the workflow by hand, or a pull request that changes how
+# downloads are made, builds the same files as workflow artifacts, with no
+# release.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
   pull_request:
     paths:
@@ -18,23 +20,53 @@ on:
 permissions:
   contents: read
 
+# One release at a time, and never cancel one half way.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          release=false
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              echo "v$version is already released, so there is nothing to do."
+            else
+              echo "v$version has no release yet, so this push makes it."
+              release=true
+            fi
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != push ] || [ "$release" = true ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
   web:
     name: Web app
+    needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: The tag matches the version
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          if [ "${GITHUB_REF_NAME}" != "v$version" ]; then
-            echo "The tag is ${GITHUB_REF_NAME}, but Cargo.toml says $version." >&2
-            exit 1
-          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -124,9 +156,9 @@ jobs:
           path: dist/*
 
   release:
-    name: Draft release
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, macos-app]
+    name: Release
+    if: needs.version.outputs.release == 'true'
+    needs: [version, build, macos-app]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -138,10 +170,11 @@ jobs:
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS
-      - name: Make a draft release
+      - name: Tag this commit and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: >-
-          gh release create "$GITHUB_REF_NAME" dist/*
-          --repo "$GITHUB_REPOSITORY" --draft --verify-tag
-          --title "Knowledge Base ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release create "v$VERSION" dist/*
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          --title "Knowledge Base $VERSION" --generate-notes

@@ -153,7 +153,7 @@ Each release on GitHub has:
 
 The macOS app is signed ad hoc, not by an Apple developer ID, so the first time macOS says it can't check it. Right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine "/Applications/Knowledge Base.app"`. `SHA256SUMS` lists each file's checksum.
 
-Releases are made by pushing a tag like `v0.1.0` that matches the version in `Cargo.toml`. The release workflow builds everything and makes a draft release, which goes public only when someone publishes it. `scripts/package.sh` builds the same files locally.
+CI makes the releases. When a push to `main` carries a version in `Cargo.toml` that has no release yet, the release workflow builds everything, tags that commit `v<version>` and publishes the GitHub Release with the downloads and `SHA256SUMS`. So a release is a pull request that bumps the version, merged. `scripts/package.sh` builds the same files locally.
 
 ## Building
 
