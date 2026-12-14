@@ -379,6 +379,13 @@ fn undo_reverts_the_actors_last_change() {
 #[test]
 fn revert_undoes_one_commit_and_keeps_later_ones() {
     let (dir, _vault) = vault();
+    // Windows runners set this globally; an undo must still write the
+    // note's own bytes, not CRLF.
+    let config = dir.path().join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[core]\n\tautocrlf = true\n");
+    std::fs::write(&config, text).unwrap();
+
     let person = Vault::open(dir.path(), cli()).unwrap();
     new(&person, "Doc");
     let as_agent = Vault::open(dir.path(), agent()).unwrap();
@@ -401,6 +408,13 @@ fn revert_undoes_one_commit_and_keeps_later_ones() {
 
     let undo = person.revert(&edited.short_id).unwrap();
 
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "md") {
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(!bytes.contains(&b'\r'), "{} has CRLF", path.display());
+        }
+    }
     let body = person.resolve("Doc").unwrap().note.body().to_string();
     assert_eq!(
         body,

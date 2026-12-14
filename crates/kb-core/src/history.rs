@@ -122,14 +122,53 @@ impl History {
         }
         let tree_id = index.write_tree_to(&self.repo).map_err(Error::git("write a tree"))?;
         let tree = self.repo.find_tree(tree_id).map_err(Error::git("read a tree"))?;
-        let mut checkout = git2::build::CheckoutBuilder::new();
-        checkout.force();
-        self.repo
-            .checkout_tree(tree.as_object(), Some(&mut checkout))
-            .map_err(Error::git("update the files"))?;
+        self.write_changes(&head, &tree)?;
         let mut repo_index = self.repo.index().map_err(Error::git("read the index"))?;
         repo_index.read_tree(&tree).map_err(Error::git("update the index"))?;
         self.write_commit(&mut repo_index, message, actor)
+    }
+
+    /// Puts the files that differ between `head` and `tree` as `tree` has
+    /// them. The blobs are written byte for byte, so git's line-ending
+    /// settings on the machine don't turn a note's lines into CRLF.
+    fn write_changes(&self, head: &git2::Commit<'_>, tree: &git2::Tree<'_>) -> Result<(), Error> {
+        let root = self
+            .repo
+            .workdir()
+            .ok_or_else(|| Error::Invalid("the vault's repository has no working folder.".into()))?;
+        let old = head.tree().map_err(Error::git("read a tree"))?;
+        let diff = self
+            .repo
+            .diff_tree_to_tree(Some(&old), Some(tree), None)
+            .map_err(Error::git("compare two versions"))?;
+        for delta in diff.deltas() {
+            let new = delta.new_file();
+            let Some(path) = new.path().or_else(|| delta.old_file().path()) else {
+                continue;
+            };
+            let path = root.join(path);
+            if delta.status() == git2::Delta::Deleted {
+                match std::fs::remove_file(&path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(Error::Io { path, source: e });
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let blob = self
+                .repo
+                .find_blob(new.id())
+                .map_err(Error::git("read a file's version"))?;
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder).map_err(|source| Error::Io {
+                    path: folder.to_path_buf(),
+                    source,
+                })?;
+            }
+            crate::vault::write_file(&path, blob.content())?;
+        }
+        Ok(())
     }
 
     /// Commits newest first; with a path, only those that changed it.
