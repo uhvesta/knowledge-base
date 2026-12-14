@@ -1,0 +1,9 @@
+[package]
+name = "knowledge-base"
+description = "Command line tool for Knowledge Base"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "kb"
+path = "src/main.rs"

@@ -1,0 +1,16 @@
+# Rust build output
+/target/
+**/target/
+
+# Backup files from rustfmt
+**/*.rs.bk
+
+# Debug info
+*.pdb
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
