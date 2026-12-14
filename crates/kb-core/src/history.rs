@@ -132,7 +132,7 @@ impl History {
         let tree_id = index.write_tree_to(&self.repo).map_err(Error::git("write a tree"))?;
         let tree = self.repo.find_tree(tree_id).map_err(Error::git("read a tree"))?;
         self.write_changes(&head, &tree)?;
-        let mut repo_index = self.repo.index().map_err(Error::git("read the index"))?;
+        let mut repo_index = self.index()?;
         repo_index.read_tree(&tree).map_err(Error::git("update the index"))?;
         self.write_commit(&mut repo_index, message, actor)
     }
