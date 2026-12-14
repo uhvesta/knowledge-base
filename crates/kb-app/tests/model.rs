@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use kb_app::local::LocalBackend;
-use kb_app::model::{Action, App, HistoryFilter, ItemKind, Route, Scope, State, palette_items};
+use kb_app::model::{Action, App, GraphScope, GraphView, HistoryFilter, ItemKind, Route, Scope, State, palette_items};
 use kb_core::{Actor, Status, Vault};
 use tca::TestStore;
 
@@ -234,4 +234,106 @@ fn a_filter_that_hides_the_selected_version_moves_to_the_newest_it_lists() {
     );
     let version = store.state().history.as_ref().unwrap().version.clone().unwrap();
     assert!(version.before.contains("status: inbox") && version.after.contains("status: active"));
+}
+
+#[test]
+fn the_graph_picks_the_open_note_and_a_local_graph_centres_on_one() {
+    let (_dir, mut store) = store();
+    let sync = id(&store, "Sync engine design");
+    let spike = id(&store, "Conflict resolution spike");
+    store.send(Action::ShowGraph, |s| {
+        s.route = Route::Graph;
+        s.graph.selected = Some(sync.clone());
+        s.graph.focus = Some(sync.clone());
+    });
+    let library = store.state().library.clone().unwrap();
+    let global = kb_app::graph::visible(&library, &store.state().graph);
+    assert_eq!(global.ids.len(), library.notes.len());
+
+    store.send(Action::LocalGraph(spike.clone()), |s| {
+        s.graph.scope = GraphScope::Local;
+        s.graph.focus = Some(spike.clone());
+        s.graph.selected = Some(spike.clone());
+    });
+    let local = kb_app::graph::visible(&library, &store.state().graph);
+    let graph = vault(&_dir).graph().unwrap().local(&spike, 2);
+    let mut want: Vec<String> = graph.nodes.into_iter().map(|n| n.id).collect();
+    let mut got = local.ids.clone();
+    want.sort();
+    got.sort();
+    assert_eq!(got, want);
+
+    // Depth stays within its range.
+    store.send(Action::SetGraphDepth(9), |s| s.graph.depth = 3);
+    store.send(Action::SetGraphDepth(0), |s| s.graph.depth = 1);
+    store.send(Action::SetGraphScope(GraphScope::Global), |s| {
+        s.graph.scope = GraphScope::Global
+    });
+}
+
+#[test]
+fn zooming_the_graph_keeps_its_centre_and_its_limits() {
+    let (_dir, mut store) = store();
+    store.send(Action::ShowGraph, |_| {});
+    store.send(Action::PanGraph(40., -20.), |s| s.graph.pan = (40., -20.));
+    store.send(Action::ZoomGraph(2.), |s| {
+        s.graph.zoom = 2.;
+        s.graph.pan = (80., -40.);
+    });
+    store.send(Action::ZoomGraph(100.), |s| {
+        s.graph.zoom = GraphView::MAX_ZOOM;
+        s.graph.pan = (120., -60.);
+    });
+    store.send(Action::ZoomGraph(0.0001), |s| {
+        s.graph.zoom = GraphView::MIN_ZOOM;
+        s.graph.pan = (8., -4.);
+    });
+}
+
+#[test]
+fn graph_filters_keep_notes_by_status_type_and_tag() {
+    let (_dir, mut store) = store();
+    store.send(Action::ShowGraph, |_| {});
+    store.send(Action::FilterGraphStatus(Some(Status::Active)), |s| {
+        s.graph.status = Some(Status::Active)
+    });
+    let library = store.state().library.clone().unwrap();
+    let shown = kb_app::graph::visible(&library, &store.state().graph);
+    assert!(!shown.ids.is_empty());
+    assert!(
+        shown
+            .ids
+            .iter()
+            .all(|id| library.note(id).unwrap().summary.status == Status::Active)
+    );
+    // Lines only join notes both shown.
+    assert!(
+        shown
+            .lines
+            .iter()
+            .all(|l| l.from < shown.ids.len() && l.to < shown.ids.len())
+    );
+
+    store.send(Action::FilterGraphStatus(None), |s| s.graph.status = None);
+    store.send(Action::ToggleGraphKind("project".into()), |s| {
+        s.graph.kinds.insert("project".into());
+    });
+    let shown = kb_app::graph::visible(&library, &store.state().graph);
+    assert!(
+        shown
+            .ids
+            .iter()
+            .all(|id| library.note(id).unwrap().summary.kind.as_deref() == Some("project"))
+    );
+    store.send(Action::ToggleGraphKind("project".into()), |s| {
+        s.graph.kinds.clear();
+    });
+
+    // A tag keeps its notes, and the notes up to `depth` links from them.
+    store.send(Action::FilterGraphTag(Some("Reading".into())), |s| {
+        s.graph.tag = Some("reading".into())
+    });
+    let logseq = id(&store, "Read the Logseq DB post");
+    let shown = kb_app::graph::visible(&library, &store.state().graph);
+    assert_eq!(shown.ids, [logseq]);
 }

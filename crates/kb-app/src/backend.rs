@@ -7,7 +7,7 @@ use std::pin::Pin;
 
 use jiff::Timestamp;
 use kb_core::ops::Op;
-use kb_core::{Commit, NoteSummary, NoteView, SearchHit, TreeNode};
+use kb_core::{Commit, Edge, NoteSummary, NoteView, SearchHit, TreeNode};
 
 /// A reply from the backend. Errors are messages for the person, written
 /// to say what failed and what to do.
@@ -89,6 +89,10 @@ pub struct Library {
     pub name: String,
     pub notes: Vec<NoteRow>,
     pub tree: Vec<TreeNode>,
+    /// The links between notes, as the graph draws them.
+    pub links: Vec<Edge>,
+    /// Each note's parent, by id.
+    pub parents: BTreeMap<String, String>,
     pub branch: Option<String>,
     /// Who the app writes as, as commits record it (`human:jeff`).
     pub actor: String,

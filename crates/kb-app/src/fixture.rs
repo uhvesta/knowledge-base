@@ -67,6 +67,11 @@ pub fn fill(root: &Path) {
         status: Some(Status::Active),
         folder: Some("projects".into()),
         parent: Some("Projects".into()),
+        body: Some(
+            "The app, its CLI and the server, over one folder of markdown. Start with the [[Sync engine design]], \
+             then [[Graph view]] and [[tca-rs]]."
+                .into(),
+        ),
         ..note("Knowledge base app")
     });
     create(NewNote {
@@ -103,6 +108,74 @@ pub fn fill(root: &Path) {
         tags: vec!["ui".into()],
         ..note("GPUI notes")
     });
+    // The rest of the app's plan, linked the way the graph mockup shows it.
+    for (title, kind, status, tags, parent, body) in [
+        (
+            "kb CLI",
+            "project",
+            Status::Active,
+            &["architecture", "cli"][..],
+            Some("Knowledge base app"),
+            "Every command an agent needs, writing the same files as the [[Sync engine design]]. Changes land in the [[Event log]].",
+        ),
+        (
+            "Inline comments",
+            "project",
+            Status::Active,
+            &["ui"][..],
+            Some("Knowledge base app"),
+            "Comments pinned to a quote, kept beside the [[Event log]].",
+        ),
+        (
+            "Graph view",
+            "project",
+            Status::Inbox,
+            &["ui", "architecture"][..],
+            Some("Knowledge base app"),
+            "Every link as a force layout, drawn with what's in [[GPUI notes]].",
+        ),
+        (
+            "Mermaid renderer",
+            "project",
+            Status::Shelved,
+            &["ui"][..],
+            Some("Knowledge base app"),
+            "Flowcharts in notes, like the one in the [[Sync engine design]].",
+        ),
+        (
+            "tca-rs",
+            "work",
+            Status::Active,
+            &["architecture"][..],
+            None,
+            "The store behind the app, with tests that drive it. See [[GPUI notes]] and [[kb CLI]].",
+        ),
+        (
+            "Event log",
+            "doc",
+            Status::Inbox,
+            &["architecture"][..],
+            None,
+            "One line for every status, tag and link change, which the [[Sync engine design]] commits with the notes.",
+        ),
+        (
+            "Weekly review, Dec 12",
+            "review",
+            Status::Done,
+            &["review"][..],
+            None,
+            "Moved the [[Sync engine design]] to active once the spike was planned. The [[Git primer]] is done.",
+        ),
+    ] {
+        create(NewNote {
+            kind: Some(kind.into()),
+            status: Some(status),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            parent: parent.map(Into::into),
+            body: Some(body.into()),
+            ..note(title)
+        });
+    }
     let agent = Vault::open(
         root,
         Actor::Agent {

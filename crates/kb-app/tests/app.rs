@@ -515,3 +515,245 @@ fn the_inspector_opens_history_at_a_version(cx: &mut TestAppContext) {
     app.act(cx, |window, cx| window.press(key, cx));
     app.until_open(cx, "Sync engine design");
 }
+
+fn label(window: &Window, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+    window.try_find(id).and_then(|e| e.label().map(str::to_string))
+}
+
+fn node(app: &Harness, title: &str) -> SharedString {
+    SharedString::from(format!("node-{}", app.id(title)))
+}
+
+/// Shows the graph and waits for its card.
+fn open_graph(app: &Harness, cx: &mut TestAppContext) {
+    app.act(cx, |window, cx| window.click("show-graph", cx));
+    app.until(cx, "the graph", |window, _| window.try_find("graph-card").is_some());
+}
+
+/// Picks the choice called `name` in the open menu of the filter `chip`.
+fn choose(app: &Harness, cx: &mut TestAppContext, chip: &str, name: &str) {
+    app.act(cx, |window, cx| window.click(SharedString::from(chip.to_string()), cx));
+    let menu = format!("{chip}-choice");
+    let at = app.act(cx, |window, _| {
+        (0..40usize)
+            .find(|i| label(window, (SharedString::from(menu.clone()), *i)).as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("no {name:?} in the {chip} menu"))
+    });
+    app.act(cx, |window, cx| {
+        window.click((SharedString::from(menu.clone()), at), cx)
+    });
+}
+
+#[gpui_kit::test]
+fn the_graph_shows_every_note_with_the_open_one_picked(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let notes = app.vault().notes().unwrap().len();
+    let sync = node(&app, "Sync engine design");
+    app.act(cx, |window, _| {
+        assert_eq!(label(window, "title").as_deref(), Some("Graph"));
+        assert_eq!(label(window, "graph-count"), Some(format!("{notes} of {notes} notes")));
+        assert_eq!(window.find(sync.clone()).selected(), Some(true));
+        assert_eq!(label(window, "graph-card").as_deref(), Some("Sync engine design"));
+        // Git primer and the spike out; six notes link back.
+        assert_eq!(
+            label(window, "graph-card-links").as_deref(),
+            Some("2 links · 6 backlinks")
+        );
+        assert_eq!(window.find("show-graph").selected(), Some(true));
+    });
+    // The toolbar button goes back to the note.
+    app.act(cx, |window, cx| window.click("show-graph", cx));
+    app.until_open(cx, "Sync engine design");
+
+    // The inspector lists three backlinks, and shows the rest on a graph
+    // of the notes one link away.
+    let near = app
+        .vault()
+        .graph()
+        .unwrap()
+        .local(&app.id("Sync engine design"), 1)
+        .nodes
+        .len();
+    app.act(cx, |window, cx| {
+        assert!(window.try_find("backlink-3").is_none());
+        assert_eq!(label(window, "backlinks-graph").as_deref(), Some("3 more on the graph"));
+        window.click("backlinks-graph", cx)
+    });
+    app.until(cx, "the notes around it", |window, _| {
+        label(window, "graph-count") == Some(format!("{near} of {notes} notes"))
+    });
+    // ⌘G goes back to the note, and comes back to the graph.
+    let key = if cfg!(target_os = "macos") { "cmd-g" } else { "ctrl-g" };
+    app.act(cx, |window, cx| window.press(key, cx));
+    app.until_open(cx, "Sync engine design");
+    app.act(cx, |window, cx| window.press(key, cx));
+    app.until(cx, "the graph again", |window, _| {
+        window.try_find("graph-card").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn picking_a_note_on_the_graph_shows_its_card_and_opens_it(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let primer = node(&app, "Git primer");
+    app.act(cx, |window, cx| window.click(primer.clone(), cx));
+    app.until(cx, "Git primer's card", |window, _| {
+        label(window, "graph-card").as_deref() == Some("Git primer")
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(window.find(primer.clone()).selected(), Some(true));
+        assert_eq!(
+            label(window, "graph-card-links").as_deref(),
+            Some("0 links · 2 backlinks")
+        );
+    });
+    app.act(cx, |window, cx| window.click("graph-open", cx));
+    app.until_open(cx, "Git primer");
+    // A double click opens a note straight from the graph.
+    open_graph(&app, cx);
+    let spike = node(&app, "Conflict resolution spike");
+    app.act(cx, |window, cx| window.double_click(spike, cx));
+    app.until_open(cx, "Conflict resolution spike");
+}
+
+#[gpui_kit::test]
+fn a_local_graph_shows_the_notes_a_few_links_from_one(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let notes = app.vault().notes().unwrap().len();
+    let spike = app.id("Conflict resolution spike");
+    let graph = app.vault().graph().unwrap();
+    let within = |depth| format!("{} of {notes} notes", graph.local(&spike, depth).nodes.len());
+    app.act(cx, |window, cx| {
+        window.click(node(&app, "Conflict resolution spike"), cx)
+    });
+    app.act(cx, |window, cx| window.click("graph-around", cx));
+    app.until(cx, "the local graph", |window, _| {
+        label(window, "graph-count") == Some(within(2))
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("graph-local").selected(), Some(true));
+        assert!(window.try_find(node(&app, "Read the Logseq DB post")).is_none());
+        assert_eq!(label(window, "graph-around").as_deref(), Some("Global graph"));
+    });
+    choose(&app, cx, "filter-depth", "1 link");
+    app.until(cx, "one link out", |window, _| {
+        label(window, "graph-count") == Some(within(1))
+    });
+    assert_eq!(within(1), format!("2 of {notes} notes"));
+    app.act(cx, |window, cx| window.click("graph-around", cx));
+    app.until(cx, "the whole vault again", |window, _| {
+        label(window, "graph-count") == Some(format!("{notes} of {notes} notes"))
+    });
+}
+
+#[gpui_kit::test]
+fn filters_narrow_the_graph_by_status_type_and_tag(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let vault = app.vault();
+    let notes = vault.notes().unwrap();
+    let total = notes.len();
+    let done = notes.iter().filter(|n| n.summary.status == Status::Done).count();
+    choose(&app, cx, "filter-status", "Done");
+    app.until(cx, "the done notes", |window, _| {
+        label(window, "graph-count") == Some(format!("{done} of {total} notes"))
+    });
+    assert_eq!(
+        app.act(cx, |window, _| label(window, "filter-status")).as_deref(),
+        Some("Status: done")
+    );
+    choose(&app, cx, "filter-status", "All");
+
+    // Types tick one by one, and the menu stays open for more.
+    let projects = notes
+        .iter()
+        .filter(|n| n.summary.kind.as_deref() == Some("project"))
+        .count();
+    choose(&app, cx, "filter-type", "project");
+    app.until(cx, "the projects", |window, _| {
+        label(window, "graph-count") == Some(format!("{projects} of {total} notes"))
+    });
+    app.act(cx, |window, _| {
+        assert!(window.try_find("filter-type-menu").is_some());
+        assert_eq!(label(window, "filter-type").as_deref(), Some("Type: project"));
+    });
+    app.act(cx, |window, cx| window.click(("filter-type-choice", 0usize), cx));
+
+    // A tag starts from its notes and reaches two links out.
+    let tagged: Vec<String> = notes
+        .iter()
+        .filter(|n| n.summary.tags.iter().any(|t| t == "architecture"))
+        .map(|n| n.summary.id.clone())
+        .collect();
+    choose(&app, cx, "filter-tag", "#architecture");
+    app.until(cx, "the tagged notes", |window, _| {
+        window.find("filter-tag").selected() == Some(true) && label(window, "filter-depth").is_some()
+    });
+    app.act(cx, |window, _| {
+        for id in &tagged {
+            assert!(
+                window.try_find(SharedString::from(format!("node-{id}"))).is_some(),
+                "{id}"
+            );
+        }
+        assert!(window.try_find(node(&app, "Read the Logseq DB post")).is_none());
+        assert_eq!(label(window, "title").as_deref(), Some("Graph"));
+    });
+}
+
+#[gpui_kit::test]
+fn tree_lines_join_each_note_to_its_parent(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let parents = app.vault().graph().unwrap().parents.len();
+    let lines = |window: &Window| -> usize {
+        let label = label(window, "graph").unwrap();
+        let (_, lines) = label.split_once(" and ").unwrap();
+        lines.split(' ').next().unwrap().parse().unwrap()
+    };
+    let before = app.act(cx, |window, _| lines(window));
+    app.act(cx, |window, cx| window.click("tree-lines", cx));
+    app.until(cx, "tree lines", |window, _| lines(window) == before + parents);
+    assert_eq!(
+        app.act(cx, |window, _| label(window, "tree-lines")).as_deref(),
+        Some("Tree lines: on")
+    );
+}
+
+#[gpui_kit::test]
+fn the_graph_zooms_and_drags(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let primer = node(&app, "Git primer");
+    let sync = node(&app, "Sync engine design");
+    let gap = |window: &Window| {
+        let (a, b) = (window.find(primer.clone()).bounds(), window.find(sync.clone()).bounds());
+        let d = a.center() - b.center();
+        f32::from(d.x).hypot(f32::from(d.y))
+    };
+    let before = app.act(cx, |window, _| gap(window));
+    app.act(cx, |window, cx| window.click("zoom-in", cx));
+    app.until(cx, "the zoom", |window, _| (gap(window) - before * 1.25).abs() < 1.);
+
+    // Dragging the background moves every note with it, and keeps the pick.
+    let at = app.act(cx, |window, _| window.find(primer.clone()).bounds().center());
+    let graph = app.act(cx, |window, _| window.find("graph").bounds());
+    let from = graph.bottom_left() + gpui_kit::point(px(320.), px(-120.));
+    app.act(cx, |window, cx| {
+        window.drag(from, from + gpui_kit::point(px(60.), px(-40.)), cx)
+    });
+    app.until(cx, "the drag", |window, _| {
+        let moved = window.find(primer.clone()).bounds().center() - at;
+        (f32::from(moved.x) - 60.).abs() < 1. && (f32::from(moved.y) + 40.).abs() < 1.
+    });
+    assert!(app.act(cx, |window, _| window.try_find("graph-card").is_some()));
+
+    // A click on the background lets the pick go.
+    app.act(cx, |window, cx| {
+        window.click_at("graph", gpui_kit::point(px(320.), px(560.)), cx)
+    });
+    app.until(cx, "no pick", |window, _| window.try_find("graph-card").is_none());
+}

@@ -46,8 +46,11 @@ fn act(cx: &mut HeadlessAppContext, window: AnyWindowHandle, act: impl FnOnce(&m
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "screenshots".into()));
     std::fs::create_dir_all(&out).expect("make the output folder");
-    let vault = tempfile::tempdir().expect("make a folder for the vault");
-    kb_app::fixture::fill(vault.path());
+    let folder = tempfile::tempdir().expect("make a folder for the vault");
+    // Named like a real vault, since the title bar shows the folder's name.
+    let vault = folder.path().join("vault");
+    std::fs::create_dir_all(&vault).expect("make a folder for the vault");
+    kb_app::fixture::fill(&vault);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -64,10 +67,7 @@ fn main() {
         gpui_kit::init(cx);
         ui::bind_keys(cx);
     });
-    let backend = Arc::new(LocalBackend::new(
-        vault.path().to_path_buf(),
-        Actor::Human("jeff".into()),
-    ));
+    let backend = Arc::new(LocalBackend::new(vault.clone(), Actor::Human("jeff".into())));
     let handle = runtime.handle().clone();
     let window: AnyWindowHandle = cx
         .open_window(size(px(1280.), px(800.)), |window, cx| {
@@ -122,6 +122,31 @@ fn main() {
     });
     shoot(&mut cx, "history-side-by-side");
     act(&mut cx, window, |window, cx| window.click("mode-unified", cx));
+
+    act(&mut cx, window, |window, cx| window.click("show-graph", cx));
+    until(&mut cx, window, "the graph", |window, _| {
+        window.try_find("graph-card").is_some()
+    });
+    shoot(&mut cx, "graph");
+    act(&mut cx, window, |window, cx| window.click("filter-tag", cx));
+    until(&mut cx, window, "the tags", |window, _| {
+        window.try_find("filter-tag-menu").is_some()
+    });
+    shoot(&mut cx, "graph-tags");
+    act(&mut cx, window, |window, cx| {
+        let architecture = (0..20usize)
+            .find(|i| {
+                window
+                    .try_find(("filter-tag-choice", *i))
+                    .is_some_and(|c| c.label().is_some_and(|l| l == "#architecture"))
+            })
+            .expect("an #architecture choice");
+        window.click(("filter-tag-choice", architecture), cx)
+    });
+    until(&mut cx, window, "the tagged graph", |window, _| {
+        window.try_find("filter-tag-menu").is_none()
+    });
+    shoot(&mut cx, "graph-architecture");
 
     act(&mut cx, window, |window, cx| window.click("scope-all", cx));
     until(&mut cx, window, "the board", |window, _| {

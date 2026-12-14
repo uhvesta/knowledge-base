@@ -202,7 +202,6 @@ impl Graph {
         }
     }
 
-    /// Notes with no links in or out.
     /// The ids of the notes under `id`, and under those, and so on.
     pub fn descendants(&self, id: &str) -> HashSet<String> {
         let mut found = HashSet::new();
@@ -217,6 +216,7 @@ impl Graph {
         found
     }
 
+    /// Notes with no links in or out.
     pub fn orphans(&self) -> Vec<&NoteSummary> {
         let linked: HashSet<&str> = self
             .edges

@@ -90,6 +90,8 @@ impl Backend for LocalBackend {
                     .unwrap_or_default(),
                 notes,
                 tree: graph.tree(),
+                links: graph.edges,
+                parents: graph.parents,
                 branch: vault.branch(),
                 actor: vault.actor().to_string(),
                 uncommitted: vault.uncommitted()?,

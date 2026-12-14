@@ -7,6 +7,7 @@
 //! Either way the window redraws once for the change.
 
 mod board;
+mod graph;
 mod history;
 mod inspector;
 mod note;
@@ -39,7 +40,8 @@ actions!(
         ToggleInspector,
         ShowBoard,
         ShowNote,
-        ShowHistory
+        ShowHistory,
+        ShowGraph
     ]
 );
 actions!(kb_palette, [SelectUp, SelectDown, RunSelected, ClosePalette]);
@@ -80,6 +82,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new(primary!("i"), ToggleInspector, Some(WORKSPACE)),
         KeyBinding::new(primary!("b"), ShowBoard, Some(WORKSPACE)),
         KeyBinding::new(primary!("y"), ShowHistory, Some(WORKSPACE)),
+        KeyBinding::new(primary!("g"), ShowGraph, Some(WORKSPACE)),
         KeyBinding::new("up", SelectUp, Some(PALETTE)),
         KeyBinding::new("down", SelectDown, Some(PALETTE)),
         KeyBinding::new("enter", RunSelected, Some(PALETTE)),
@@ -122,6 +125,12 @@ pub struct Workspace {
     parsed: Option<Parsed>,
     /// The history screen's selected version, worked out.
     shown: Option<history::Shown>,
+    /// The graph's notes and their places.
+    laid: Option<graph::Laid>,
+    /// The graph's open filter menu.
+    graph_menu: Option<graph::Menu>,
+    /// Where a drag on the graph last was, and whether it has moved.
+    graph_drag: Option<(Point<Pixels>, bool)>,
     /// The inspector's status menu is open.
     status_menu: bool,
     /// The inspector's field for a new tag, while it's open.
@@ -164,6 +173,9 @@ impl Workspace {
             commands: false,
             parsed: None,
             shown: None,
+            laid: None,
+            graph_menu: None,
+            graph_drag: None,
             status_menu: false,
             tag_input: None,
             tag_subscription: None,
@@ -292,6 +304,23 @@ impl Workspace {
         self.shown.as_ref()
     }
 
+    /// The graph's notes and places, laid out again only when the notes or
+    /// lines it shows changed.
+    fn laid(&mut self) -> Option<&graph::Laid> {
+        let shown = self.store.with_state(|s| {
+            let library = s.library.as_ref().filter(|_| s.route == Route::Graph)?;
+            Some(crate::graph::visible(library, &s.graph))
+        })?;
+        if self.laid.as_ref().map(|l| &*l.shown) != Some(&shown) {
+            let at = crate::graph::layout(&shown);
+            self.laid = Some(graph::Laid {
+                shown: Rc::new(shown),
+                at: Rc::new(at),
+            });
+        }
+        self.laid.as_ref()
+    }
+
     fn on_query(
         &mut self,
         input: &Entity<InputState>,
@@ -377,6 +406,16 @@ impl Workspace {
             self.send(Action::ShowHistory(None), cx)
         }
     }
+
+    /// Opens the graph, or goes back to the open note from it.
+    pub fn toggle_graph(&mut self, cx: &mut Context<Self>) {
+        self.graph_menu = None;
+        if self.read(|s| s.route) == Route::Graph {
+            self.send(Action::ShowNote, cx)
+        } else {
+            self.send(Action::ShowGraph, cx)
+        }
+    }
 }
 
 impl Focusable for Workspace {
@@ -389,8 +428,13 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let blocks = self.blocks();
         self.shown();
+        self.laid();
         let state = self.store.with_state(|s| s.clone());
         let main = match (state.route, &state.history) {
+            (Route::Graph, _) => match &self.laid {
+                Some(laid) => graph::view(&state, laid, self.graph_menu, cx).into_any_element(),
+                None => div().flex_1().bg(color(FIGURE)).into_any_element(),
+            },
             (Route::History, Some(history)) => {
                 history::view(&state, history, self.shown.as_ref(), cx).into_any_element()
             }
@@ -409,6 +453,7 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &ShowNote, _, cx| this.send(Action::ShowNote, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
+            .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.toggle_graph(cx)))
             .relative()
             .size_full()
             .flex()
@@ -501,6 +546,21 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
             state.scope.title(),
             state.library.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
         ),
+        Route::Graph => {
+            let vault = state.library.as_ref().map(|l| l.name.clone()).unwrap_or_default();
+            let focus = state
+                .graph
+                .focus
+                .as_ref()
+                .and_then(|id| state.library.as_ref()?.note(id))
+                .map(|n| n.summary.title.clone());
+            let crumbs = match (state.graph.scope, focus, &state.graph.tag) {
+                (crate::model::GraphScope::Local, Some(title), _) => format!("{vault} · Around {title}"),
+                (_, _, Some(tag)) => format!("{vault} · #{tag}"),
+                _ => vault,
+            };
+            ("Graph".into(), crumbs)
+        }
         Route::History => match (state.selected_row(), &state.history) {
             (Some(row), Some(history)) => (
                 row.summary.title.clone(),
@@ -612,6 +672,13 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
                 .child("Search notes")
                 .child(div().ml_auto().child(shortcut("K"))),
         )
+        .child(toolbar_button(
+            "show-graph",
+            "graph",
+            "Graph",
+            state.route == Route::Graph,
+            cx.listener(|this, _, _, cx| this.toggle_graph(cx)),
+        ))
         .child(toolbar_button(
             "show-history",
             "history",

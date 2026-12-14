@@ -7,6 +7,7 @@ pub mod diff;
 #[doc(hidden)]
 pub mod fixture;
 pub mod format;
+pub mod graph;
 pub mod local;
 pub mod markdown;
 pub mod model;

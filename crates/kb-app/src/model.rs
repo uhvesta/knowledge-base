@@ -46,6 +46,63 @@ pub enum Route {
     Note,
     Board,
     History,
+    Graph,
+}
+
+/// Whether the graph shows the whole vault or the notes around one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GraphScope {
+    Local,
+    #[default]
+    Global,
+}
+
+/// The most links out the graph reaches from the notes it starts from.
+pub const MAX_DEPTH: usize = 3;
+
+/// What the graph screen shows and where it's looking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphView {
+    pub scope: GraphScope,
+    /// The note a local graph is centred on.
+    pub focus: Option<String>,
+    /// Only notes in this status, or all.
+    pub status: Option<Status>,
+    /// Only notes of these types, or all when empty.
+    pub kinds: BTreeSet<String>,
+    /// Only notes with this tag, and the notes `depth` links from them.
+    pub tag: Option<String>,
+    /// How many links out from the focus, or from the tagged notes.
+    pub depth: usize,
+    /// Draws each note's line to its parent too.
+    pub tree_lines: bool,
+    /// The note whose card shows.
+    pub selected: Option<String>,
+    pub zoom: f32,
+    /// How far the graph is dragged from the centre, in screen pixels.
+    pub pan: (f32, f32),
+}
+
+impl Default for GraphView {
+    fn default() -> GraphView {
+        GraphView {
+            scope: GraphScope::Global,
+            focus: None,
+            status: None,
+            kinds: BTreeSet::new(),
+            tag: None,
+            depth: 2,
+            tree_lines: false,
+            selected: None,
+            zoom: 1.,
+            pan: (0., 0.),
+        }
+    }
+}
+
+impl GraphView {
+    pub const MIN_ZOOM: f32 = 0.2;
+    pub const MAX_ZOOM: f32 = 3.;
 }
 
 /// Which of a note's versions the history screen lists.
@@ -193,6 +250,7 @@ pub struct State {
     /// A note being made, by title, to open once it's read.
     pub opening: Option<String>,
     pub history: Option<History>,
+    pub graph: GraphView,
 }
 
 impl Default for State {
@@ -212,6 +270,7 @@ impl Default for State {
             table: false,
             opening: None,
             history: None,
+            graph: GraphView::default(),
         }
     }
 }
@@ -285,6 +344,25 @@ pub enum Action {
     RestoreVersion,
     /// Reverts the selected version's change, keeping later ones.
     UndoVersion,
+    /// Shows the graph, with the open note picked.
+    ShowGraph,
+    SetGraphScope(GraphScope),
+    FilterGraphStatus(Option<Status>),
+    /// Adds a type to the graph's filter, or takes it off.
+    ToggleGraphKind(String),
+    /// Shows every type again.
+    ClearGraphKinds,
+    FilterGraphTag(Option<String>),
+    SetGraphDepth(usize),
+    ToggleTreeLines,
+    /// Picks a note on the graph, or none.
+    SelectNode(Option<String>),
+    /// Shows the graph around a note.
+    LocalGraph(String),
+    /// Drags the graph by this many screen pixels.
+    PanGraph(f32, f32),
+    /// Zooms the graph by this factor.
+    ZoomGraph(f32),
 }
 
 /// What the palette can do besides opening a note.
@@ -295,6 +373,7 @@ pub enum Command {
     SetStatus(Status),
     Open(Scope),
     ShowBoard,
+    ShowGraph,
     ShowHistory,
     ToggleSidebar,
     ToggleInspector,
@@ -420,6 +499,15 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
             shortcut: "⌘B",
         },
         "kanban status",
+    ));
+    all.push((
+        Item {
+            kind: ItemKind::Command(Command::ShowGraph),
+            label: "Show graph".into(),
+            detail: String::new(),
+            shortcut: "⌘G",
+        },
+        "links map connections network",
     ));
     if has_note {
         all.push((
@@ -627,6 +715,7 @@ impl App {
                 state.route = Route::Board;
                 Effect::none()
             }
+            ItemKind::Command(Command::ShowGraph) => self.reduce(state, Action::ShowGraph),
             ItemKind::Command(Command::ShowHistory) => self.reduce(state, Action::ShowHistory(None)),
             ItemKind::Command(Command::ToggleSidebar) => self.reduce(state, Action::ToggleSidebar),
             ItemKind::Command(Command::ToggleInspector) => self.reduce(state, Action::ToggleInspector),
@@ -731,6 +820,15 @@ impl Reducer for App {
                 {
                     state.selected = None;
                     state.detail = None;
+                }
+                let graph = &mut state.graph;
+                for id in [&mut graph.selected, &mut graph.focus] {
+                    if id.as_ref().is_some_and(|id| library.note(id).is_none()) {
+                        *id = None;
+                    }
+                }
+                if graph.scope == GraphScope::Local && graph.focus.is_none() {
+                    graph.scope = GraphScope::Global;
                 }
                 state.library = Some(library);
                 if state.load_failed {
@@ -1042,6 +1140,85 @@ impl Reducer for App {
                     _ => Op::Revert { at },
                 };
                 self.reduce(state, Action::Apply(op))
+            }
+            Action::ShowGraph => {
+                state.route = Route::Graph;
+                let graph = &mut state.graph;
+                if graph.selected.is_none() {
+                    graph.selected = state.selected.clone();
+                }
+                if graph.focus.is_none() {
+                    graph.focus = state.selected.clone();
+                }
+                Effect::none()
+            }
+            Action::SetGraphScope(scope) => {
+                let graph = &mut state.graph;
+                if scope == GraphScope::Local {
+                    let Some(focus) = graph.selected.clone().or_else(|| state.selected.clone()) else {
+                        return Effect::none();
+                    };
+                    graph.focus = Some(focus.clone());
+                    graph.selected = Some(focus);
+                }
+                graph.scope = scope;
+                graph.pan = (0., 0.);
+                Effect::none()
+            }
+            Action::FilterGraphStatus(status) => {
+                state.graph.status = status;
+                Effect::none()
+            }
+            Action::ToggleGraphKind(kind) => {
+                let kinds = &mut state.graph.kinds;
+                if !kinds.remove(&kind) {
+                    kinds.insert(kind);
+                }
+                Effect::none()
+            }
+            Action::ClearGraphKinds => {
+                state.graph.kinds.clear();
+                Effect::none()
+            }
+            Action::FilterGraphTag(tag) => {
+                state.graph.tag = tag.map(|t| t.to_lowercase());
+                Effect::none()
+            }
+            Action::SetGraphDepth(depth) => {
+                state.graph.depth = depth.clamp(1, MAX_DEPTH);
+                Effect::none()
+            }
+            Action::ToggleTreeLines => {
+                state.graph.tree_lines = !state.graph.tree_lines;
+                Effect::none()
+            }
+            Action::SelectNode(id) => {
+                state.graph.selected = id;
+                Effect::none()
+            }
+            Action::LocalGraph(id) => {
+                let graph = &mut state.graph;
+                graph.scope = GraphScope::Local;
+                graph.focus = Some(id.clone());
+                graph.selected = Some(id);
+                graph.pan = (0., 0.);
+                state.route = Route::Graph;
+                Effect::none()
+            }
+            Action::PanGraph(dx, dy) => {
+                let pan = &mut state.graph.pan;
+                pan.0 += dx;
+                pan.1 += dy;
+                Effect::none()
+            }
+            Action::ZoomGraph(by) => {
+                let graph = &mut state.graph;
+                let zoom = (graph.zoom * by).clamp(GraphView::MIN_ZOOM, GraphView::MAX_ZOOM);
+                // Keep the point at the centre where it is.
+                let scale = zoom / graph.zoom;
+                graph.pan = (graph.pan.0 * scale, graph.pan.1 * scale);
+                graph.zoom = zoom;
+                Effect::none()
             }
         }
     }
