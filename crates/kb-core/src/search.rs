@@ -1,11 +1,11 @@
 //! Plain full-text search over titles, tags and bodies.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::note::NoteSummary;
 use crate::vault::StoredNote;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
     #[serde(flatten)]
     pub note: NoteSummary,

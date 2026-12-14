@@ -2,10 +2,7 @@
 
 use std::io::Read;
 
-use kb_core::{
-    Actor, Change, Commit, Edge, Error, Filter, Graph, Handoff, NewNote, NoteSummary, StoredNote, Thread, ThreadState,
-    TreeNode, Vault,
-};
+use kb_core::{Actor, Change, Commit, Error, Filter, Graph, Handoff, NewNote, Thread, ThreadState, TreeNode, Vault};
 use serde_json::{Value, json};
 
 use crate::cli::{
@@ -33,6 +30,9 @@ pub(crate) enum CliError {
     #[error("there's no skill called `{0}`. The skills are kb and kb-handoff.")]
     NoSkill(String),
 
+    #[error(transparent)]
+    Serve(#[from] crate::serve::ServeError),
+
     #[error("couldn't find the current folder: {0}")]
     CurrentDir(#[source] std::io::Error),
 }
@@ -47,7 +47,8 @@ impl CliError {
             CliError::Vault(
                 Error::Invalid(_) | Error::AlreadyAVault { .. } | Error::Parse { .. } | Error::BadStatus { .. },
             )
-            | CliError::BadField(_) => 4,
+            | CliError::BadField(_)
+            | CliError::Serve(crate::serve::ServeError::BadHost(_)) => 4,
             CliError::Vault(Error::Refused(_)) => 5,
             _ => 1,
         }
@@ -168,6 +169,10 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
             }
         }
         Command::Skill(command) => skill(command, cli.dry_run, json)?,
+        Command::Serve(args) => {
+            let vault = open(&cli, actor)?;
+            crate::serve::run(vault.root(), args, json)?;
+        }
         command => {
             let vault = open(&cli, actor)?;
             with_vault(&vault, command, json)?;
@@ -178,7 +183,7 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
 
 fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliError> {
     match command {
-        Command::Init { .. } | Command::Whoami | Command::Skill(_) => {
+        Command::Init { .. } | Command::Whoami | Command::Skill(_) | Command::Serve(_) => {
             unreachable!("handled before opening a vault")
         }
         Command::New(args) => change(vault.create(new_note(args)?)?, json, "Created"),
@@ -248,8 +253,11 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
             }
         }
         Command::Restore { note, at } => change(vault.restore(note, at)?, json, "Restored"),
-        Command::Undo => {
-            let commit = vault.undo()?;
+        Command::Undo { commit } => {
+            let commit = match commit {
+                Some(rev) => vault.revert(rev)?,
+                None => vault.undo()?,
+            };
             if json {
                 output::json(&json!({ "commit": commit, "dry_run": vault.is_dry_run() }));
             } else if vault.is_dry_run() {
@@ -400,14 +408,9 @@ fn commits(commits: &[Commit], json: bool) {
     }
 }
 
-fn linked(graph: &Graph, edge: &Edge, other: &str) -> Value {
-    let note = graph.nodes.iter().find(|n| n.id == other);
-    json!({ "note": note, "label": edge.label, "source": edge.source })
-}
-
 fn show(vault: &Vault, query: &str, at: Option<&str>, json: bool) -> Result<(), CliError> {
-    let stored = vault.resolve(query)?;
     if let Some(rev) = at {
+        let stored = vault.resolve(query)?;
         let text = vault.note_at(&stored, rev)?.ok_or_else(|| Error::NotFound {
             query: format!("{} at {rev}", stored.summary.path),
         })?;
@@ -416,43 +419,12 @@ fn show(vault: &Vault, query: &str, at: Option<&str>, json: bool) -> Result<(), 
         } else {
             print!("{text}");
         }
-        return Ok(());
+    } else if json {
+        output::json(&vault.view(query)?);
+    } else {
+        print!("{}", vault.resolve(query)?.note.to_markdown());
     }
-    if !json {
-        print!("{}", stored.note.to_markdown());
-        return Ok(());
-    }
-    output::json(&show_json(vault, &stored)?);
     Ok(())
-}
-
-fn show_json(vault: &Vault, stored: &StoredNote) -> Result<Value, CliError> {
-    let graph = vault.graph()?;
-    let id = stored.summary.id.as_str();
-    let parent: Option<&NoteSummary> = graph
-        .parents
-        .get(id)
-        .and_then(|p| graph.nodes.iter().find(|n| &n.id == p));
-    let children: Vec<&NoteSummary> = graph
-        .parents
-        .iter()
-        .filter(|(_, p)| p.as_str() == id)
-        .filter_map(|(child, _)| graph.nodes.iter().find(|n| &n.id == child))
-        .collect();
-    let links: Vec<Value> = graph.outgoing(id).map(|e| linked(&graph, e, &e.to)).collect();
-    let backlinks: Vec<Value> = graph.backlinks(id).map(|e| linked(&graph, e, &e.from)).collect();
-    let broken: Vec<_> = graph.broken.iter().filter(|b| b.from == id).collect();
-    Ok(json!({
-        "note": stored.summary,
-        "frontmatter": stored.note.frontmatter(),
-        "meta": stored.note.meta(),
-        "body": stored.note.body(),
-        "parent": parent,
-        "children": children,
-        "links": links,
-        "backlinks": backlinks,
-        "broken_links": broken,
-    }))
 }
 
 fn print_graph(graph: &Graph) {

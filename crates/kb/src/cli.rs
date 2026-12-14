@@ -125,8 +125,13 @@ pub(crate) enum Command {
         #[arg(long, required = true, value_name = "COMMIT")]
         at: String,
     },
-    /// Revert your most recent change, as a new commit.
-    Undo,
+    /// Revert your most recent change, or the commit you name, as a new
+    /// commit.
+    Undo {
+        /// A commit to revert, whoever made it.
+        #[arg(value_name = "COMMIT")]
+        commit: Option<String>,
+    },
     /// The vault's link graph, or the part around one note.
     Graph {
         note: Option<String>,
@@ -150,6 +155,11 @@ pub(crate) enum Command {
     /// Install the kb skills for coding agents.
     #[command(subcommand)]
     Skill(SkillCommand),
+    /// Open the vault in a browser: the web app and its JSON API.
+    ///
+    /// Prints a link with a one-time access token. The server listens on
+    /// this computer only unless you pass --host.
+    Serve(ServeArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -333,4 +343,26 @@ pub(crate) enum CommentsCommand {
     Reopen { thread: String },
     /// Everything that happened in a thread, oldest first.
     Log { thread: String },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ServeArgs {
+    #[arg(long, default_value_t = 7420)]
+    pub(crate) port: u16,
+    /// Listen on this address instead of 127.0.0.1. Anyone who can reach
+    /// it and has the token can read and change the vault.
+    #[arg(long, value_name = "ADDRESS")]
+    pub(crate) host: Option<String>,
+    /// Use this access token instead of a random one.
+    #[arg(long, env = "KB_SERVE_TOKEN", hide_env_values = true)]
+    pub(crate) token: Option<String>,
+    /// Record web edits as `human:<user>`. Defaults to your login name.
+    #[arg(long)]
+    pub(crate) user: Option<String>,
+    /// Serve the web app from this folder instead of the built-in copy.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) web_dir: Option<PathBuf>,
+    /// Open the link in your browser.
+    #[arg(long)]
+    pub(crate) open: bool,
 }

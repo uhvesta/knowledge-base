@@ -1,0 +1,25 @@
+//! Where the app reads and writes a vault. The desktop app reads the files
+//! directly; the web app goes through `kb serve`.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use kb_core::SearchHit;
+use kb_core::ops::Op;
+
+/// A reply from the backend. Errors are messages for the person, written
+/// to say what failed and what to do.
+pub type Reply<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
+
+pub use kb_core::screens::{Detail, Handoff, Library, NoteRow, Revision, Version, actor_name, snippet};
+
+pub trait Backend: Send + Sync + 'static {
+    fn library(&self) -> Reply<Library>;
+    fn detail(&self, note: String) -> Reply<Detail>;
+    fn search(&self, query: String) -> Reply<Vec<SearchHit>>;
+    fn apply(&self, op: Op) -> Reply<()>;
+    /// A note's commits, newest first, with what each changed.
+    fn revisions(&self, note: String) -> Reply<Vec<Revision>>;
+    /// A note at one of its commits, beside the version before it.
+    fn version(&self, note: String, commit: String) -> Reply<Version>;
+}

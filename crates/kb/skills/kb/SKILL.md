@@ -80,4 +80,4 @@ Working through comments:
 - **Command not found:** `kb` is not installed on this machine. Tell the user; do not try to write the files by hand.
 - **Not in a vault:** run commands from inside the vault, or pass `--vault <path>` if the user gave you one.
 - **Refused by limits:** report the refusal as it was given. Do not retry under another name or through another command.
-- **A change went wrong:** `kb undo --agent <name>` reverts your most recent change as a new commit. Tell the user what you undid.
+- **A change went wrong:** `kb undo --agent <name>` reverts your most recent change as a new commit; `kb undo <commit> --agent <name>` reverts one named commit and keeps the changes after it. Tell the user what you undid.

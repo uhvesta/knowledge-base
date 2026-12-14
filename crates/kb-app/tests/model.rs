@@ -1,0 +1,432 @@
+//! The app's reducer on a real vault, step by step, with tca-rust's
+//! TestStore: what each action changes, and what its effects send back.
+
+use std::sync::Arc;
+
+use kb_app::local::LocalBackend;
+use kb_app::model::{
+    Action, App, CommentsView, GraphScope, GraphView, HistoryFilter, ItemKind, Route, Scope, State, palette_items,
+};
+use kb_core::{Actor, Status, ThreadState, Vault};
+use tca::TestStore;
+
+fn store() -> (tempfile::TempDir, TestStore<App>) {
+    let dir = tempfile::tempdir().unwrap();
+    kb_app::fixture::fill(dir.path());
+    let backend = Arc::new(LocalBackend::new(dir.path().to_path_buf(), Actor::Human("jeff".into())));
+    let mut store = TestStore::new(State::default(), App::new(backend)).non_exhaustive();
+    store.send(Action::Load, |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    (dir, store)
+}
+
+fn id(store: &TestStore<App>, title: &str) -> String {
+    store
+        .state()
+        .library
+        .as_ref()
+        .unwrap()
+        .by_title(title)
+        .unwrap()
+        .summary
+        .id
+        .clone()
+}
+
+fn vault(dir: &tempfile::TempDir) -> Vault {
+    Vault::open(dir.path(), Actor::Cli { machine: "test".into() }).unwrap()
+}
+
+#[test]
+fn loading_opens_the_latest_active_note() {
+    let (_dir, store) = store();
+    let state = store.state();
+    let open = state.selected_row().unwrap();
+    assert_eq!(open.summary.title, "Sync engine design");
+    assert_eq!(state.open_detail().unwrap().view.note.title, "Sync engine design");
+    // Its place in the tree is shown.
+    let parent = id(&store, "Knowledge base app");
+    assert!(state.expanded.contains(&parent), "{:?}", state.expanded);
+}
+
+#[test]
+fn a_shelved_note_carries_its_handoff() {
+    let (_dir, store) = store();
+    let library = store.state().library.as_ref().unwrap();
+    let handoff = library.by_title("Conflict resolver").unwrap().handoff.clone().unwrap();
+    assert_eq!(handoff.by, "Claude Code via cli");
+    assert_eq!(handoff.resume, "wire the merge driver into the commit loop.");
+    assert!(library.by_title("Sync engine design").unwrap().handoff.is_none());
+}
+
+#[test]
+fn setting_a_status_shows_at_once_and_is_saved() {
+    let (dir, mut store) = store();
+    let note = id(&store, "Read the Logseq DB post");
+    store.send(Action::SetStatus(note.clone(), Status::Active), |state| {
+        let library = state.library.as_mut().unwrap();
+        let row = library.notes.iter_mut().find(|n| n.summary.id == note).unwrap();
+        row.summary.status = Status::Active;
+    });
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    assert_eq!(vault(&dir).resolve(&note).unwrap().summary.status, Status::Active);
+}
+
+#[test]
+fn a_failed_write_shows_why_and_puts_the_status_back() {
+    let (dir, mut store) = store();
+    let note = id(&store, "GPUI notes");
+    vault(&dir).delete(&note).unwrap();
+    store.send(Action::SetStatus(note.clone(), Status::Active), |_| {});
+    store.receive_matching(
+        "Applied",
+        |a| matches!(a, Action::Applied(Err(_))),
+        |state| {
+            assert!(state.error.as_deref().is_some_and(|e| !e.is_empty()));
+        },
+    );
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    let state = store.state();
+    assert!(state.error.is_some(), "the reload keeps the write's error");
+    let row = state
+        .library
+        .as_ref()
+        .unwrap()
+        .notes
+        .iter()
+        .find(|n| n.summary.id == note);
+    assert!(row.is_none_or(|row| row.summary.status == Status::Done), "{row:?}");
+}
+
+#[test]
+fn the_palette_lists_matches_then_a_new_note() {
+    let (_dir, mut store) = store();
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery("sync".into()), |state| {
+        state.palette.as_mut().unwrap().query = "sync".into()
+    });
+    let items = palette_items(store.state());
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"Sync engine design"), "{labels:?}");
+    assert_eq!(labels.last().copied(), Some("New note: sync"), "{labels:?}");
+}
+
+#[test]
+fn a_new_note_from_a_board_column_starts_in_its_status() {
+    let (dir, mut store) = store();
+    store.send(Action::NewNote(Status::Blocked), |state| {
+        assert_eq!(state.palette.as_ref().unwrap().status, Some(Status::Blocked));
+    });
+    store.send(Action::PaletteQuery("Waiting on review".into()), |_| {});
+    let first = palette_items(store.state()).into_iter().next().unwrap();
+    assert_eq!(first.label, "New note: Waiting on review");
+    store.send(Action::PaletteRun, |state| {
+        state.palette = None;
+        state.opening = Some("Waiting on review".into());
+    });
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    store.receive_matching(
+        "Loaded",
+        |a| matches!(a, Action::Loaded(Ok(_))),
+        |state| state.opening = None,
+    );
+    assert_eq!(
+        vault(&dir).resolve("Waiting on review").unwrap().summary.status,
+        Status::Blocked
+    );
+    assert_eq!(store.state().selected_row().unwrap().summary.title, "Waiting on review");
+}
+
+#[test]
+fn commands_open_scopes_and_the_board() {
+    let (_dir, mut store) = store();
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">board".into()), |_| {});
+    let items = palette_items(store.state());
+    let board = items
+        .iter()
+        .position(|i| matches!(i.kind, ItemKind::Command(_)) && i.label.contains("board"))
+        .unwrap();
+    store.send(Action::PalettePick(board), |state| {
+        state.route = Route::Board;
+        state.palette = None;
+    });
+    store.send(Action::ShowScope(Scope::Tag("sync".into())), |state| {
+        state.scope = Scope::Tag("sync".into())
+    });
+}
+
+#[test]
+fn ticking_a_task_rewrites_only_that_line() {
+    let (dir, mut store) = store();
+    let note = id(&store, "Sync engine design");
+    let body = store.state().open_detail().unwrap().view.body.clone();
+    let line = body.lines().position(|l| l.contains("push interval")).unwrap();
+    store.send(Action::ToggleTask(note.clone(), line), |state| {
+        let body = &mut state.detail.as_mut().unwrap().view.body;
+        *body = body.replace("- [ ] Decide the push", "- [x] Decide the push");
+    });
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    let saved = vault(&dir).resolve(&note).unwrap();
+    assert!(saved.note.body().contains("- [x] Decide the push interval on iOS"));
+    assert!(saved.note.body().contains("- [ ] Merge frontmatter lists"));
+    assert_eq!(saved.summary.status, Status::Active);
+}
+
+#[test]
+fn history_lists_the_versions_and_shows_the_newest_change() {
+    let (_dir, mut store) = store();
+    store.send(Action::ShowHistory(None), |state| state.route = Route::History);
+    store.receive_matching(
+        "RevisionsLoaded",
+        |a| matches!(a, Action::RevisionsLoaded(_, Ok(_))),
+        |_| {},
+    );
+    store.receive_matching(
+        "VersionLoaded",
+        |a| matches!(a, Action::VersionLoaded(_, Ok(_))),
+        |_| {},
+    );
+    let history = store.state().history.clone().unwrap();
+    let revisions = history.revisions.as_ref().unwrap();
+    let subjects: Vec<&str> = revisions.iter().map(|r| r.commit.summary.as_str()).collect();
+    assert!(subjects[0].starts_with("edit: Sync engine design"), "{subjects:?}");
+    assert!(
+        subjects.last().unwrap().starts_with("new: Sync engine design"),
+        "{subjects:?}"
+    );
+    assert_eq!(history.selected.as_ref(), Some(&revisions[0].commit.id));
+    assert_eq!((revisions[0].added, revisions[0].removed), (7, 0));
+    let version = history.version.unwrap();
+    assert!(version.after.contains("sync.idle_ms") && !version.before.contains("sync.idle_ms"));
+}
+
+#[test]
+fn a_filter_that_hides_the_selected_version_moves_to_the_newest_it_lists() {
+    let (_dir, mut store) = store();
+    store.send(Action::ShowHistory(None), |_| {});
+    store.receive_matching(
+        "RevisionsLoaded",
+        |a| matches!(a, Action::RevisionsLoaded(_, Ok(_))),
+        |_| {},
+    );
+    store.receive_matching(
+        "VersionLoaded",
+        |a| matches!(a, Action::VersionLoaded(_, Ok(_))),
+        |_| {},
+    );
+    let revisions = store.state().history.as_ref().unwrap().revisions.clone().unwrap();
+    let status = revisions[1].commit.id.clone();
+
+    // The agent's edit is still listed under Agents.
+    store.send(Action::FilterHistory(HistoryFilter::Agents), |state| {
+        state.history.as_mut().unwrap().filter = HistoryFilter::Agents;
+    });
+    // Under Events it isn't, so the status change is selected and read.
+    store.send(Action::FilterHistory(HistoryFilter::Events), |state| {
+        let history = state.history.as_mut().unwrap();
+        history.filter = HistoryFilter::Events;
+        history.selected = Some(status.clone());
+    });
+    store.receive_matching(
+        "VersionLoaded",
+        |a| matches!(a, Action::VersionLoaded(_, Ok(v)) if v.commit == status),
+        |_| {},
+    );
+    let version = store.state().history.as_ref().unwrap().version.clone().unwrap();
+    assert!(version.before.contains("status: inbox") && version.after.contains("status: active"));
+}
+
+#[test]
+fn the_graph_picks_the_open_note_and_a_local_graph_centres_on_one() {
+    let (_dir, mut store) = store();
+    let sync = id(&store, "Sync engine design");
+    let spike = id(&store, "Conflict resolution spike");
+    store.send(Action::ShowGraph, |s| {
+        s.route = Route::Graph;
+        s.graph.selected = Some(sync.clone());
+        s.graph.focus = Some(sync.clone());
+    });
+    let library = store.state().library.clone().unwrap();
+    let global = kb_app::graph::visible(&library, &store.state().graph);
+    assert_eq!(global.ids.len(), library.notes.len());
+
+    store.send(Action::LocalGraph(spike.clone()), |s| {
+        s.graph.scope = GraphScope::Local;
+        s.graph.focus = Some(spike.clone());
+        s.graph.selected = Some(spike.clone());
+    });
+    let local = kb_app::graph::visible(&library, &store.state().graph);
+    let graph = vault(&_dir).graph().unwrap().local(&spike, 2);
+    let mut want: Vec<String> = graph.nodes.into_iter().map(|n| n.id).collect();
+    let mut got = local.ids.clone();
+    want.sort();
+    got.sort();
+    assert_eq!(got, want);
+
+    // Depth stays within its range.
+    store.send(Action::SetGraphDepth(9), |s| s.graph.depth = 3);
+    store.send(Action::SetGraphDepth(0), |s| s.graph.depth = 1);
+    store.send(Action::SetGraphScope(GraphScope::Global), |s| {
+        s.graph.scope = GraphScope::Global
+    });
+}
+
+#[test]
+fn zooming_the_graph_keeps_its_centre_and_its_limits() {
+    let (_dir, mut store) = store();
+    store.send(Action::ShowGraph, |_| {});
+    store.send(Action::PanGraph(40., -20.), |s| s.graph.pan = (40., -20.));
+    store.send(Action::ZoomGraph(2.), |s| {
+        s.graph.zoom = 2.;
+        s.graph.pan = (80., -40.);
+    });
+    store.send(Action::ZoomGraph(100.), |s| {
+        s.graph.zoom = GraphView::MAX_ZOOM;
+        s.graph.pan = (120., -60.);
+    });
+    store.send(Action::ZoomGraph(0.0001), |s| {
+        s.graph.zoom = GraphView::MIN_ZOOM;
+        s.graph.pan = (8., -4.);
+    });
+}
+
+#[test]
+fn graph_filters_keep_notes_by_status_type_and_tag() {
+    let (_dir, mut store) = store();
+    store.send(Action::ShowGraph, |_| {});
+    store.send(Action::FilterGraphStatus(Some(Status::Active)), |s| {
+        s.graph.status = Some(Status::Active)
+    });
+    let library = store.state().library.clone().unwrap();
+    let shown = kb_app::graph::visible(&library, &store.state().graph);
+    assert!(!shown.ids.is_empty());
+    assert!(
+        shown
+            .ids
+            .iter()
+            .all(|id| library.note(id).unwrap().summary.status == Status::Active)
+    );
+    // Lines only join notes both shown.
+    assert!(
+        shown
+            .lines
+            .iter()
+            .all(|l| l.from < shown.ids.len() && l.to < shown.ids.len())
+    );
+
+    store.send(Action::FilterGraphStatus(None), |s| s.graph.status = None);
+    store.send(Action::ToggleGraphKind("project".into()), |s| {
+        s.graph.kinds.insert("project".into());
+    });
+    let shown = kb_app::graph::visible(&library, &store.state().graph);
+    assert!(
+        shown
+            .ids
+            .iter()
+            .all(|id| library.note(id).unwrap().summary.kind.as_deref() == Some("project"))
+    );
+    store.send(Action::ToggleGraphKind("project".into()), |s| {
+        s.graph.kinds.clear();
+    });
+
+    // A tag keeps its notes, and the notes up to `depth` links from them.
+    store.send(Action::FilterGraphTag(Some("Reading".into())), |s| {
+        s.graph.tag = Some("reading".into())
+    });
+    let logseq = id(&store, "Read the Logseq DB post");
+    let shown = kb_app::graph::visible(&library, &store.state().graph);
+    assert_eq!(shown.ids, [logseq]);
+}
+
+/// Waits for the write and the reload after it.
+fn saved(store: &mut TestStore<App>) {
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    // The library and the note reload side by side, in either order.
+    for _ in 0..2 {
+        store.receive_matching(
+            "Loaded or DetailLoaded",
+            |a| matches!(a, Action::Loaded(Ok(_)) | Action::DetailLoaded(_, Ok(_))),
+            |_| {},
+        );
+    }
+}
+
+#[test]
+fn a_comment_starts_on_a_passage_and_is_saved_with_the_note() {
+    let (dir, mut store) = store();
+    let note = id(&store, "Sync engine design");
+    store.send(Action::StartComment(" every edit is in history ".into()), |state| {
+        state.comments = CommentsView {
+            open: true,
+            quote: Some("every edit is in history".into()),
+            ..CommentsView::default()
+        };
+    });
+    // An empty comment posts nothing and keeps the passage.
+    store.send(Action::PostComment("  ".into()), |_| {});
+    store.send(Action::PostComment("Even a draft?".into()), |state| {
+        state.comments.quote = None;
+    });
+    saved(&mut store);
+
+    let threads = vault(&dir).comments(&note).unwrap();
+    let thread = threads.iter().find(|t| t.quote == "every edit is in history").unwrap();
+    assert_eq!(thread.comments[0].body, "Even a draft?");
+    assert_eq!(thread.comments[0].actor, Actor::Human("jeff".into()));
+    let shown = &store.state().open_detail().unwrap().threads;
+    assert!(shown.iter().any(|t| t.id == thread.id), "the panel lists it");
+}
+
+#[test]
+fn replying_and_resolving_a_thread() {
+    let (dir, mut store) = store();
+    let detail = store.state().open_detail().unwrap();
+    let open = detail.threads.iter().filter(|t| t.state == ThreadState::Open).count();
+    assert_eq!(open, 2);
+    let thread = detail
+        .threads
+        .iter()
+        .find(|t| t.comments.len() == 1 && t.state == ThreadState::Open)
+        .unwrap()
+        .id
+        .clone();
+
+    store.send(Action::PickThread(Some(thread.clone())), |state| {
+        state.comments.open = true;
+        state.comments.picked = Some(thread.clone());
+    });
+    store.send(
+        Action::ReplyTo {
+            thread: thread.clone(),
+            body: "The newer one wins.".into(),
+        },
+        |_| {},
+    );
+    saved(&mut store);
+    let (stored, _) = vault(&dir).thread(&thread).unwrap();
+    assert_eq!(stored.comments.last().unwrap().body, "The newer one wins.");
+
+    store.send(
+        Action::ResolveThread {
+            thread: thread.clone(),
+            resolved: true,
+        },
+        |state| state.comments.picked = None,
+    );
+    saved(&mut store);
+    assert_eq!(vault(&dir).thread(&thread).unwrap().0.state, ThreadState::Resolved);
+
+    // Picking a resolved thread shows the resolved list.
+    store.send(Action::PickThread(Some(thread.clone())), |state| {
+        state.comments.resolved = true;
+        state.comments.picked = Some(thread.clone());
+    });
+    // Another note drops the pick.
+    let other = id(&store, "Git primer");
+    store.send(Action::Select(other.clone()), |state| {
+        state.selected = Some(other.clone());
+        state.comments.picked = None;
+    });
+}

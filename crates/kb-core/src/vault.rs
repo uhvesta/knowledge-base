@@ -19,6 +19,7 @@ use crate::history::{Commit, History, unified_diff};
 use crate::note::{Note, NoteSummary, RESERVED_FIELDS};
 use crate::search::{SearchHit, search};
 use crate::status::Status;
+use crate::view::NoteView;
 
 /// The section `kb shelve` appends handoffs to.
 pub const HANDOFF_SECTION: &str = "Where I left off";
@@ -251,10 +252,23 @@ impl Vault {
     /// Every note in the vault, sorted by path. Hidden folders such as
     /// `.git` and `.kb` are skipped.
     pub fn notes(&self) -> Result<Vec<StoredNote>, Error> {
+        self.note_paths()?.iter().map(|path| self.read(path)).collect()
+    }
+
+    /// The paths of every note, relative to the root, with `/` separators,
+    /// sorted. Hidden folders such as `.kb/` and `.git/` are skipped.
+    pub fn note_paths(&self) -> Result<Vec<String>, Error> {
         let mut paths = Vec::new();
         collect_markdown(&self.root, &self.root, &mut paths)?;
         paths.sort();
-        paths.iter().map(|path| self.read(path)).collect()
+        Ok(paths)
+    }
+
+    /// A note with everything a reader needs: its frontmatter, body, place
+    /// in the tree, links and backlinks.
+    pub fn view(&self, query: &str) -> Result<NoteView, Error> {
+        let stored = self.resolve(query)?;
+        Ok(NoteView::build(&stored, &self.graph()?))
     }
 
     /// Reads one note by its path relative to the root.
@@ -306,6 +320,16 @@ impl Vault {
     /// Commits newest first, for the whole vault or one note.
     pub fn log(&self, note: Option<&StoredNote>, limit: usize) -> Result<Vec<Commit>, Error> {
         self.history.log(note.map(|n| n.summary.path.as_str()), limit)
+    }
+
+    /// The checked-out git branch, if HEAD is on one.
+    pub fn branch(&self) -> Option<String> {
+        self.history.branch()
+    }
+
+    /// How many files have changes that aren't committed yet.
+    pub fn uncommitted(&self) -> Result<usize, Error> {
+        self.history.uncommitted()
     }
 
     /// The note's text at a commit.
@@ -597,6 +621,25 @@ impl Vault {
         self.save(stored, None, vec![event], &message)
     }
 
+    /// Replaces a note's body and keeps its frontmatter, as the app saves a
+    /// ticked task.
+    pub fn write_body(&self, query: &str, body: &str) -> Result<Change, Error> {
+        let mut stored = self.resolve(query)?;
+        self.check_write(&stored)?;
+        if stored.note.body() == body {
+            return Ok(Change::unchanged(stored));
+        }
+        let message = edit_message(&stored.summary.title, stored.note.body(), body);
+        stored.note.set_body(body);
+        let event = self.event(
+            &stored,
+            EventKind::Edited {
+                title: stored.summary.title.clone(),
+            },
+        );
+        self.save(stored, None, vec![event], &message)
+    }
+
     /// Replaces a note's whole text, as an editor saves it. The id stays
     /// the same even if the new text drops it.
     pub fn write(&self, query: &str, text: &str) -> Result<Change, Error> {
@@ -617,6 +660,7 @@ impl Vault {
             path: stored.summary.path.clone(),
             source,
         })?;
+        let message = edit_message(&stored.summary.title, stored.note.body(), note.body());
         let updated = summarize(&stored.summary.path, note)?;
         let mut events = vec![self.event(
             &updated,
@@ -634,8 +678,7 @@ impl Vault {
                 },
             ));
         }
-        let title = updated.summary.title.clone();
-        self.save(updated, None, events, &format!("edit: {title}"))
+        self.save(updated, None, events, &message)
     }
 
     /// Renames or moves a note's file on disk. Links by title and id keep
@@ -1101,6 +1144,24 @@ impl Vault {
         Ok(self.history.log(None, 1)?.remove(0))
     }
 
+    /// Reverts one commit, whoever made it, as a new commit. Fails if
+    /// later changes touch the same lines.
+    pub fn revert(&self, rev: &str) -> Result<Commit, Error> {
+        let full = self.history.resolve(rev)?;
+        let commit = self
+            .history
+            .log(None, usize::MAX)?
+            .into_iter()
+            .find(|c| c.id == full)
+            .ok_or_else(|| Error::NotFound { query: rev.to_string() })?;
+        if self.dry_run {
+            return Ok(commit);
+        }
+        self.history
+            .revert(&commit.id, &format!("undo: {}", commit.summary), &self.actor)?;
+        Ok(self.history.log(None, 1)?.remove(0))
+    }
+
     /// Commits whatever changed in the folder outside kb, such as edits made
     /// in another editor.
     pub fn commit_outside_changes(&self, message: &str) -> Result<Option<String>, Error> {
@@ -1177,8 +1238,44 @@ fn scalar(text: &str) -> Option<Value> {
     }
 }
 
-/// The newest entry in the "Where I left off" section.
-fn latest_handoff(body: &str) -> Option<String> {
+/// `edit: Title (Section)` when the change is under one heading,
+/// otherwise `edit: Title`.
+fn edit_message(title: &str, old: &str, new: &str) -> String {
+    match changed_section(old, new) {
+        Some(section) => format!("edit: {title} ({section})"),
+        None => format!("edit: {title}"),
+    }
+}
+
+/// The `##` (or deeper) heading the changed lines sit under, if they all sit
+/// under the same one.
+fn changed_section(old: &str, new: &str) -> Option<String> {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let heading = |line: &&str| {
+        let text = line.trim_start();
+        let hashes = text.chars().take_while(|c| *c == '#').count();
+        (hashes >= 2 && text[hashes..].starts_with(' ')).then(|| text[hashes..].trim().to_string())
+    };
+    // A heading among the changed lines means more than one section changed.
+    let changed = |lines: &[&str]| lines[prefix..lines.len() - suffix].iter().any(|l| heading(l).is_some());
+    if changed(&old) || changed(&new) {
+        return None;
+    }
+    new[..prefix].iter().rev().find_map(heading)
+}
+
+/// The newest entry in the "Where I left off" section of a note's body.
+pub fn latest_handoff(body: &str) -> Option<String> {
     let marker = format!("## {HANDOFF_SECTION}");
     let start = body.lines().position(|l| l.trim() == marker)?;
     let lines: Vec<&str> = body
@@ -1315,9 +1412,26 @@ fn collect_markdown(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()
 }
 
 fn write(path: &Path, text: &str) -> Result<(), Error> {
-    fs::write(path, text).map_err(|source| Error::Io {
+    write_file(path, text.as_bytes())
+}
+
+/// Writes a file whole or not at all: the bytes go to a hidden file beside
+/// it, which then takes its place. The app, the CLI and the server read
+/// the same folder, and none of them should see half a note.
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let io = |source| Error::Io {
         path: path.to_path_buf(),
         source,
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temporary = path.with_file_name(format!(".{name}.kb-writing"));
+    fs::write(&temporary, bytes).map_err(io)?;
+    fs::rename(&temporary, path).map_err(|source| {
+        let _ = fs::remove_file(&temporary);
+        io(source)
     })
 }
 

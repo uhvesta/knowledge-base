@@ -360,6 +360,21 @@ fn history_diff_restore_and_undo() {
             .unwrap()
             .contains("second")
     );
+
+    // Undoing a named commit reverts just that one.
+    let tagged = ok(d, &["tag", "add", "Doc", "sync", "--json"]);
+    let tagged = tagged["commit"].as_str().unwrap().to_string();
+    ok(d, &["status", "set", "Doc", "active", "--json"]);
+    let undo = ok(d, &["undo", &tagged, "--json"]);
+    assert!(
+        undo["commit"]["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("undo: tag: Doc")
+    );
+    let doc = ok(d, &["show", "Doc", "--json"]);
+    assert_eq!(doc["note"]["tags"], serde_json::json!([]));
+    assert_eq!(doc["note"]["status"], "active");
 }
 
 #[test]
