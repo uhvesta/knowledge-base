@@ -1,0 +1,633 @@
+//! The window: the title bar, the sidebar, the open note or the board, the
+//! inspector, and the palette over them.
+//!
+//! The app's state lives in a tca-rust store on GPUI's thread. Views read it
+//! and send actions; the store reduces each action at once, and actions its
+//! effects send later are reduced by a task on GPUI's foreground executor.
+//! Either way the window redraws once for the change.
+
+mod board;
+mod inspector;
+mod note;
+mod palette;
+mod sidebar;
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use kb_core::TreeNode;
+use tca::{Effect, LocalStore, Reducer};
+use tokio::runtime::Handle;
+use tokio::sync::Notify;
+
+use crate::assets::icon;
+use crate::backend::Backend;
+use crate::markdown::{self, Block};
+use crate::model::{Action, App as Model, Route, State};
+use crate::theme::*;
+
+actions!(kb, [OpenPalette, ToggleSidebar, ToggleInspector, ShowBoard, ShowNote]);
+actions!(kb_palette, [SelectUp, SelectDown, RunSelected, ClosePalette]);
+
+const WORKSPACE: &str = "Workspace";
+const PALETTE: &str = "Palette";
+
+/// The window's sizes, from the mockups.
+pub const TITLEBAR: f32 = 52.;
+pub const SIDEBAR_WIDTH: f32 = 232.;
+pub const INSPECTOR_WIDTH: f32 = 272.;
+pub const FOOTER: f32 = 28.;
+
+/// A key with `cmd-` on macOS, `ctrl-` elsewhere.
+macro_rules! primary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
+/// A shortcut as the window prints it.
+pub fn shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘{key}")
+    } else {
+        format!("Ctrl {key}")
+    }
+}
+
+pub fn bind_keys(cx: &mut gpui_kit::App) {
+    cx.bind_keys([
+        KeyBinding::new(primary!("k"), OpenPalette, Some(WORKSPACE)),
+        KeyBinding::new(primary!("\\"), ToggleSidebar, Some(WORKSPACE)),
+        KeyBinding::new(primary!("i"), ToggleInspector, Some(WORKSPACE)),
+        KeyBinding::new(primary!("b"), ShowBoard, Some(WORKSPACE)),
+        KeyBinding::new("up", SelectUp, Some(PALETTE)),
+        KeyBinding::new("down", SelectDown, Some(PALETTE)),
+        KeyBinding::new("enter", RunSelected, Some(PALETTE)),
+        KeyBinding::new("escape", ClosePalette, Some(PALETTE)),
+    ]);
+}
+
+/// The reducer, with a nudge to redraw after every change.
+struct Watched {
+    model: Model,
+    wake: Arc<Notify>,
+}
+
+impl Reducer for Watched {
+    type State = State;
+    type Action = Action;
+
+    fn reduce(&self, state: &mut State, action: Action) -> Effect<Action> {
+        let effect = self.model.reduce(state, action);
+        self.wake.notify_one();
+        effect
+    }
+}
+
+/// The open note's body, parsed once per change.
+struct Parsed {
+    id: String,
+    body: String,
+    blocks: Rc<Vec<Block>>,
+}
+
+pub struct Workspace {
+    store: LocalStore<Watched>,
+    focus: FocusHandle,
+    /// The palette's text field.
+    query: Entity<InputState>,
+    /// The palette took a `>`: it lists commands, and shows the `>` beside
+    /// the field.
+    commands: bool,
+    parsed: Option<Parsed>,
+    /// The inspector's status menu is open.
+    status_menu: bool,
+    /// The inspector's field for a new tag, while it's open.
+    tag_input: Option<Entity<InputState>>,
+    tag_subscription: Option<Subscription>,
+    /// The title bar was pressed somewhere other than a control, so moving
+    /// the pointer moves the window.
+    titlebar_press: bool,
+    watch: Option<crate::watch::Watch>,
+    _tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(backend: Arc<dyn Backend>, runtime: &Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let wake = Arc::new(Notify::new());
+        let model = Watched {
+            model: Model::new(backend),
+            wake: wake.clone(),
+        };
+        let store = LocalStore::on(runtime, State::default(), model);
+        let reduce = store.run();
+        let tasks = vec![
+            cx.spawn(async move |_, _| reduce.await),
+            cx.spawn(async move |this, cx| {
+                loop {
+                    wake.notified().await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }),
+        ];
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes"));
+        let subscriptions = vec![cx.subscribe_in(&query, window, Self::on_query)];
+        store.send(Action::Load);
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Workspace {
+            store,
+            focus,
+            query,
+            commands: false,
+            parsed: None,
+            status_menu: false,
+            tag_input: None,
+            tag_subscription: None,
+            titlebar_press: false,
+            watch: None,
+            _tasks: tasks,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Opens the inspector's field for a new tag on the open note.
+    pub fn start_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.read(|s| s.selected.clone()) else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Tag"));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        let tags: Vec<String> = input
+                            .read(cx)
+                            .value()
+                            .split([',', ' '])
+                            .map(|t| t.trim().trim_start_matches('#').to_string())
+                            .filter(|t| !t.is_empty())
+                            .collect();
+                        if !tags.is_empty() {
+                            this.send(
+                                Action::Apply(kb_core::ops::Op::AddTags {
+                                    note: note.clone(),
+                                    tags,
+                                }),
+                                cx,
+                            );
+                        }
+                        this.end_tag(window, cx);
+                    }
+                    InputEvent::Blur => this.end_tag(window, cx),
+                    _ => {}
+                },
+            );
+        self.tag_subscription = Some(subscription);
+        self.tag_input = Some(input);
+        cx.notify();
+    }
+
+    fn end_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tag_input.take().is_some() {
+            self.tag_subscription = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Reloads the vault each time the watch sees a change, for as long as
+    /// the window is open.
+    pub fn listen(
+        &mut self,
+        watch: crate::watch::Watch,
+        mut changes: tokio::sync::mpsc::UnboundedReceiver<()>,
+        cx: &mut Context<Self>,
+    ) {
+        self.watch = Some(watch);
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            while changes.recv().await.is_some() {
+                if this.update(cx, |this, cx| this.send(Action::VaultChanged, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Sends an action to the store, and redraws.
+    pub fn send(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.store.send(action);
+        cx.notify();
+    }
+
+    /// Reads the state.
+    pub fn read<T>(&self, read: impl FnOnce(&State) -> T) -> T {
+        self.store.with_state(read)
+    }
+
+    /// The open note's blocks, parsed again only when its body changed.
+    fn blocks(&mut self) -> Option<Rc<Vec<Block>>> {
+        let (id, body) = self
+            .store
+            .with_state(|s| s.open_detail().map(|d| (d.view.note.id.clone(), d.view.body.clone())))?;
+        if let Some(parsed) = &self.parsed
+            && parsed.id == id
+            && parsed.body == body
+        {
+            return Some(parsed.blocks.clone());
+        }
+        let blocks = Rc::new(markdown::parse(&body));
+        self.parsed = Some(Parsed {
+            id,
+            body,
+            blocks: blocks.clone(),
+        });
+        Some(blocks)
+    }
+
+    fn on_query(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let value = input.read(cx).value().to_string();
+                if !self.commands && value.starts_with('>') {
+                    self.commands = true;
+                    let rest = value[1..].trim_start().to_string();
+                    input.update(cx, |input, cx| input.set_value(rest, window, cx));
+                    return;
+                }
+                let query = if self.commands { format!(">{value}") } else { value };
+                self.send(Action::PaletteQuery(query), cx);
+            }
+            InputEvent::PressEnter { .. } => self.run_selected(&RunSelected, window, cx),
+            _ => {}
+        }
+    }
+
+    fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette_with("", window, cx);
+    }
+
+    pub fn open_palette_with(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commands = text.starts_with('>');
+        let value = text.trim_start_matches('>').to_string();
+        self.send(Action::OpenPalette, cx);
+        self.query.update(cx, |input, cx| {
+            input.set_value(value.clone(), window, cx);
+            input.focus(window, cx);
+        });
+        if !text.is_empty() {
+            self.send(Action::PaletteQuery(text.to_string()), cx);
+        }
+    }
+
+    fn close_palette(&mut self, _: &ClosePalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(Action::ClosePalette, cx);
+        self.commands = false;
+        self.focus.focus(window, cx);
+    }
+
+    fn run_selected(&mut self, _: &RunSelected, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(Action::PaletteRun, cx);
+        self.after_palette(window, cx);
+    }
+
+    pub fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(Action::PalettePick(index), cx);
+        self.after_palette(window, cx);
+    }
+
+    /// Gives the keyboard back to the window once the palette closed.
+    fn after_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read(|s| s.palette.is_none()) {
+            self.commands = false;
+            self.focus.focus(window, cx);
+        }
+    }
+
+    /// Backspace in an empty field leaves command mode.
+    fn on_palette_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.commands && event.keystroke.key == "backspace" && self.query.read(cx).value().is_empty() {
+            self.commands = false;
+            self.send(Action::PaletteQuery(String::new()), cx);
+            cx.stop_propagation();
+            window.refresh();
+        }
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let blocks = self.blocks();
+        let state = self.store.with_state(|s| s.clone());
+        let main = match state.route {
+            Route::Note => note::view(&state, blocks, cx).into_any_element(),
+            Route::Board => board::view(&state, cx).into_any_element(),
+        };
+        div()
+            .id("workspace")
+            .key_context(WORKSPACE)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.send(Action::ToggleSidebar, cx)))
+            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.send(Action::ToggleInspector, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowBoard, _, cx| this.send(Action::ShowScope(crate::model::Scope::All), cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowNote, _, cx| this.send(Action::ShowNote, cx)))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color(WHITE))
+            .font_family(sans())
+            .text_size(px(13.))
+            .line_height(relative(1.25))
+            .text_color(color(TEXT))
+            .child(titlebar(&state, window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(state.sidebar, |d| d.child(sidebar::view(&state, cx)))
+                    .child(main)
+                    .when(state.inspector && state.route == Route::Note, |d| {
+                        d.when_some(state.open_detail(), |d, detail| {
+                            d.child(inspector::view(
+                                &state,
+                                detail,
+                                self.status_menu,
+                                self.tag_input.as_ref(),
+                                cx,
+                            ))
+                        })
+                    }),
+            )
+            .when_some(state.error.clone(), |d, error| d.child(error_banner(error, cx)))
+            .when(state.palette.is_some(), |d| {
+                d.child(palette::view(&state, &self.query, self.commands, cx))
+            })
+    }
+}
+
+/// The titles above a note: its parents, outermost first.
+pub fn ancestors(tree: &[TreeNode], id: &str) -> Vec<String> {
+    fn walk(nodes: &[TreeNode], id: &str, trail: &mut Vec<String>) -> bool {
+        for node in nodes {
+            if node.note.id == id {
+                return true;
+            }
+            trail.push(node.note.title.clone());
+            if walk(&node.children, id, trail) {
+                return true;
+            }
+            trail.pop();
+        }
+        false
+    }
+    let mut trail = Vec::new();
+    walk(tree, id, &mut trail);
+    trail
+}
+
+fn toolbar_button(
+    id: &'static str,
+    name: &'static str,
+    label: &'static str,
+    pressed: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .size(px(28.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .when(pressed, |d| d.bg(color(PRESSED)))
+        .hover(|s| s.bg(color(PRESSED)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(on_click)
+        .child(
+            svg()
+                .path(icon(name))
+                .size(px(18.))
+                .text_color(color(if pressed { TEXT } else { MUTED })),
+        )
+}
+
+fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let (title, crumbs) = match state.route {
+        Route::Board => (
+            state.scope.title(),
+            state.library.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
+        ),
+        Route::Note => match (state.selected_row(), &state.library) {
+            (Some(row), Some(library)) => {
+                let trail = ancestors(&library.tree, &row.summary.id);
+                let crumbs = if trail.is_empty() {
+                    library.name.clone()
+                } else {
+                    trail.join(" / ")
+                };
+                (row.summary.title.clone(), crumbs)
+            }
+            _ => ("Knowledge Base".into(), String::new()),
+        },
+    };
+    let workspace = cx.entity().downgrade();
+    let open = move |_: &ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
+        if let Some(workspace) = workspace.upgrade() {
+            workspace.update(cx, |this, cx| this.open_palette_with("", window, cx));
+        }
+    };
+    div()
+        .id("titlebar")
+        .h(px(TITLEBAR))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(16.))
+        .pl(px(20.))
+        .pr(px(16.))
+        .bg(color(CHROME))
+        .border_b_1()
+        .border_color(color(HAIRLINE))
+        // On macOS the app draws the title bar, so it moves the window and
+        // zooms it on a double click, as the system's would.
+        // A press on a control prevents the default, so its click never
+        // turns into a window move.
+        .when(cfg!(target_os = "macos"), |d| {
+            d.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, _| {
+                    this.titlebar_press = false;
+                    if window.default_prevented() {
+                        return;
+                    }
+                    match event.click_count {
+                        1 => this.titlebar_press = true,
+                        2 => window.titlebar_double_click(),
+                        _ => {}
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.titlebar_press = false),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
+                if std::mem::take(&mut this.titlebar_press) && event.pressed_button == Some(MouseButton::Left) {
+                    window.start_window_move();
+                }
+            }))
+        })
+        // Room for the window's own buttons.
+        .child(div().w(px(52.)).h(px(12.)).flex_none())
+        .child(div().ml(px(132.)).child(toolbar_button(
+            "toggle-sidebar",
+            "sidebar",
+            "Toggle sidebar",
+            false,
+            cx.listener(|this, _, _, cx| this.send(Action::ToggleSidebar, cx)),
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .line_height(relative(1.2))
+                .child(
+                    div()
+                        .id("title")
+                        .test_support()
+                        .aria_label(title.clone())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(title),
+                )
+                .when(!crumbs.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(color(MUTED))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(crumbs),
+                    )
+                }),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("search")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Search notes")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .w(px(220.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(7.))
+                .bg(color(SEARCH_FIELD))
+                .text_color(color(MUTED))
+                .cursor_text()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(open)
+                .child(svg().path(icon("search")).size(px(14.)).text_color(color(MUTED)))
+                .child("Search notes")
+                .child(div().ml_auto().child(shortcut("K"))),
+        )
+        .child(toolbar_button(
+            "toggle-inspector",
+            "inspector",
+            "Inspector",
+            state.inspector && state.route == Route::Note,
+            cx.listener(|this, _, _, cx| {
+                if this.read(|s| s.route) == Route::Note {
+                    this.send(Action::ToggleInspector, cx)
+                } else {
+                    this.send(Action::ShowNote, cx)
+                }
+            }),
+        ))
+}
+
+fn error_banner(error: String, cx: &mut Context<Workspace>) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom(px(FOOTER + 12.))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .id("error")
+                .test_support()
+                .role(Role::Alert)
+                .aria_label(error.clone())
+                .max_w(px(560.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(9.))
+                .bg(color(WHITE))
+                .border_1()
+                .border_color(color(CONTROL))
+                .shadow(vec![BoxShadow {
+                    color: shadow(0.12),
+                    offset: point(px(0.), px(8.)),
+                    blur_radius: px(24.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                .child(div().size(px(8.)).flex_none().rounded_full().bg(color(DANGER)))
+                .child(div().flex_1().child(error))
+                .child(
+                    div()
+                        .id("dismiss-error")
+                        .text_color(color(LINK))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.send(Action::DismissError, cx)))
+                        .child("Dismiss"),
+                ),
+        )
+}

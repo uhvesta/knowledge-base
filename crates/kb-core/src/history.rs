@@ -141,6 +141,26 @@ impl History {
     }
 
     /// Commits newest first; with a path, only those that changed it.
+    /// The checked-out branch, if HEAD is on one.
+    pub(crate) fn branch(&self) -> Option<String> {
+        let head = self.repo.head().ok()?;
+        head.is_branch().then(|| head.shorthand().map(str::to_string)).flatten()
+    }
+
+    /// How many files differ from the last commit, ignored ones aside.
+    pub(crate) fn uncommitted(&self) -> Result<usize, Error> {
+        let mut options = git2::StatusOptions::new();
+        options
+            .include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .include_ignored(false);
+        let statuses = self
+            .repo
+            .statuses(Some(&mut options))
+            .map_err(Error::git("read the working tree status"))?;
+        Ok(statuses.len())
+    }
+
     pub(crate) fn log(&self, path: Option<&str>, limit: usize) -> Result<Vec<Commit>, Error> {
         if self.head_commit()?.is_none() {
             return Ok(Vec::new());

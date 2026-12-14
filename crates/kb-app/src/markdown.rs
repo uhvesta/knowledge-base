@@ -1,0 +1,578 @@
+//! A note's body as blocks the views draw: headings, paragraphs, tasks,
+//! lists, code, quotes, and Mermaid flowcharts drawn natively.
+
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Style {
+    pub bold: bool,
+    pub italic: bool,
+    pub code: bool,
+    pub strike: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    /// A `[[wikilink]]` or a link to a `.md` file: a note, by title.
+    Note(String),
+    Url(String),
+}
+
+/// A run of text with one style.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    pub text: String,
+    pub style: Style,
+    pub link: Option<Link>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    Heading {
+        level: u8,
+        spans: Vec<Span>,
+    },
+    Paragraph(Vec<Span>),
+    /// A `- [ ]` item; `line` is its line in the body, for ticking it.
+    Task {
+        line: usize,
+        done: bool,
+        depth: usize,
+        spans: Vec<Span>,
+    },
+    Item {
+        number: Option<u64>,
+        depth: usize,
+        spans: Vec<Span>,
+    },
+    Code {
+        lang: String,
+        text: String,
+    },
+    Flowchart {
+        chart: Flowchart,
+        source: String,
+    },
+    Quote(Vec<Span>),
+    Rule,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Across,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Box,
+    Round,
+    Decision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowNode {
+    pub id: String,
+    pub label: String,
+    pub shape: Shape,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowEdge {
+    pub from: usize,
+    pub to: usize,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flowchart {
+    pub direction: Direction,
+    pub nodes: Vec<FlowNode>,
+    pub edges: Vec<FlowEdge>,
+}
+
+impl Flowchart {
+    /// The nodes in drawing order: each after the ones that lead to it, so
+    /// a chain reads in the direction of its arrows. Cycles keep the order
+    /// the nodes were written in.
+    pub fn ordered(&self) -> Vec<usize> {
+        let count = self.nodes.len();
+        let mut incoming = vec![0usize; count];
+        for edge in &self.edges {
+            incoming[edge.to] += 1;
+        }
+        let mut placed = vec![false; count];
+        let mut order = Vec::with_capacity(count);
+        while order.len() < count {
+            let next = (0..count)
+                .find(|&i| !placed[i] && incoming[i] == 0)
+                .or_else(|| (0..count).find(|&i| !placed[i]));
+            let Some(node) = next else { break };
+            placed[node] = true;
+            order.push(node);
+            for edge in self.edges.iter().filter(|e| e.from == node) {
+                incoming[edge.to] = incoming[edge.to].saturating_sub(1);
+            }
+        }
+        order
+    }
+
+    /// The nodes in columns (or rows, drawn down): each node one step
+    /// after the furthest node that leads to it.
+    pub fn layers(&self) -> Vec<Vec<usize>> {
+        let order = self.ordered();
+        let mut position = vec![0usize; self.nodes.len()];
+        for (at, &node) in order.iter().enumerate() {
+            position[node] = at;
+        }
+        let mut layer = vec![0usize; self.nodes.len()];
+        for &node in &order {
+            for edge in &self.edges {
+                // Arrows back to an earlier node don't push it on.
+                if edge.from == node && position[edge.to] > position[node] {
+                    layer[edge.to] = layer[edge.to].max(layer[node] + 1);
+                }
+            }
+        }
+        let depth = layer.iter().max().map_or(0, |d| d + 1);
+        let mut layers = vec![Vec::new(); depth];
+        for &node in &order {
+            layers[layer[node]].push(node);
+        }
+        layers
+    }
+
+    /// The labels on the arrows from one layer to the next.
+    pub fn labels_between(&self, from: &[usize], to: &[usize]) -> Vec<&str> {
+        self.edges
+            .iter()
+            .filter(|e| from.contains(&e.from) && to.contains(&e.to))
+            .filter_map(|e| e.label.as_deref())
+            .collect()
+    }
+
+    /// The label on the arrow from `from` to `to`, if there's an arrow.
+    pub fn edge(&self, from: usize, to: usize) -> Option<&FlowEdge> {
+        self.edges.iter().find(|e| e.from == from && e.to == to)
+    }
+}
+
+const ARROWS: [&str; 4] = ["-.->", "-->", "==>", "---"];
+
+/// Parses the flowcharts Mermaid writes as `flowchart LR` or `graph TD`:
+/// nodes as `A[box]`, `A(round)` or `A{decision}`, chained with `-->` and
+/// an optional `|label|`. Anything else returns `None`, and the block shows
+/// as code instead.
+pub fn parse_flowchart(source: &str) -> Option<Flowchart> {
+    let mut lines = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("%%"));
+    let mut header = lines.next()?.split_whitespace();
+    if !matches!(header.next()?, "flowchart" | "graph") {
+        return None;
+    }
+    let direction = match header.next().unwrap_or("TD") {
+        "LR" | "RL" => Direction::Across,
+        _ => Direction::Down,
+    };
+    let mut chart = Flowchart {
+        direction,
+        nodes: Vec::new(),
+        edges: Vec::new(),
+    };
+    for line in lines {
+        let mut rest = line.trim_end_matches(';');
+        let mut previous: Option<usize> = None;
+        let mut label: Option<String> = None;
+        loop {
+            let (node, after) = node(rest)?;
+            let index = add(&mut chart, node);
+            if let Some(from) = previous {
+                chart.edges.push(FlowEdge {
+                    from,
+                    to: index,
+                    label: label.take(),
+                });
+            }
+            previous = Some(index);
+            let after = after.trim_start();
+            if after.is_empty() {
+                break;
+            }
+            let arrow = ARROWS.into_iter().find(|arrow| after.starts_with(arrow))?;
+            let mut after = after[arrow.len()..].trim_start();
+            if let Some(text) = after.strip_prefix('|') {
+                let end = text.find('|')?;
+                label = Some(text[..end].trim().to_string());
+                after = text[end + 1..].trim_start();
+            }
+            rest = after;
+        }
+    }
+    (!chart.nodes.is_empty()).then_some(chart)
+}
+
+fn node(text: &str) -> Option<(FlowNode, &str)> {
+    let end = text
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(text.len());
+    let id = &text[..end];
+    if id.is_empty() {
+        return None;
+    }
+    let rest = &text[end..];
+    for (open, close, shape) in [
+        ("[", ']', Shape::Box),
+        ("(", ')', Shape::Round),
+        ("{", '}', Shape::Decision),
+    ] {
+        if let Some(inner) = rest.strip_prefix(open) {
+            let stop = inner.find(close)?;
+            let label = inner[..stop].trim_matches(['(', ')', '[', ']', '"', ' ']).to_string();
+            // `A((circle))` and `A[[sub]]` close with a doubled bracket.
+            let after = inner[stop..].trim_start_matches(close);
+            return Some((
+                FlowNode {
+                    id: id.into(),
+                    label,
+                    shape,
+                },
+                after,
+            ));
+        }
+    }
+    Some((
+        FlowNode {
+            id: id.into(),
+            label: String::new(),
+            shape: Shape::Box,
+        },
+        rest,
+    ))
+}
+
+/// Adds a node, or fills in the label of one already seen by its id.
+fn add(chart: &mut Flowchart, node: FlowNode) -> usize {
+    if let Some(index) = chart.nodes.iter().position(|n| n.id == node.id) {
+        if !node.label.is_empty() {
+            chart.nodes[index].label = node.label;
+            chart.nodes[index].shape = node.shape;
+        }
+        return index;
+    }
+    let label = if node.label.is_empty() {
+        node.id.clone()
+    } else {
+        node.label
+    };
+    chart.nodes.push(FlowNode { label, ..node });
+    chart.nodes.len() - 1
+}
+
+/// Where the parser is while it walks the events.
+#[derive(Default)]
+struct Builder {
+    blocks: Vec<Block>,
+    spans: Vec<Span>,
+    style: Style,
+    link: Option<Link>,
+    /// The start number of each open list, `None` for bullets.
+    lists: Vec<Option<u64>>,
+    /// The next number of each open numbered list.
+    counters: Vec<u64>,
+    task: Option<(bool, usize)>,
+    in_item: bool,
+    heading: Option<u8>,
+    quote: usize,
+    code: Option<(String, String)>,
+}
+
+impl Builder {
+    fn push(&mut self, text: &str, code: bool) {
+        let style = Style {
+            code: code || self.style.code,
+            ..self.style.clone()
+        };
+        match self.spans.last_mut() {
+            Some(last) if last.style == style && last.link == self.link => last.text.push_str(text),
+            _ => self.spans.push(Span {
+                text: text.to_string(),
+                style,
+                link: self.link.clone(),
+            }),
+        }
+    }
+
+    fn flush(&mut self) {
+        let spans = std::mem::take(&mut self.spans);
+        if spans.iter().all(|span| span.text.trim().is_empty()) {
+            return;
+        }
+        let depth = self.lists.len().saturating_sub(1);
+        let block = if let Some(level) = self.heading {
+            Block::Heading { level, spans }
+        } else if self.in_item {
+            match self.task.take() {
+                Some((done, line)) => Block::Task {
+                    line,
+                    done,
+                    depth,
+                    spans,
+                },
+                None => {
+                    let number = match (self.lists.last(), self.counters.last_mut()) {
+                        (Some(Some(_)), Some(next)) => {
+                            let number = *next;
+                            *next += 1;
+                            Some(number)
+                        }
+                        _ => None,
+                    };
+                    Block::Item { number, depth, spans }
+                }
+            }
+        } else if self.quote > 0 {
+            Block::Quote(spans)
+        } else {
+            Block::Paragraph(spans)
+        };
+        self.blocks.push(block);
+    }
+}
+
+/// The body as blocks.
+pub fn parse(body: &str) -> Vec<Block> {
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(body.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let line_of = |offset: usize| line_starts.partition_point(|&start| start <= offset) - 1;
+    let options =
+        Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_WIKILINKS | Options::ENABLE_TABLES;
+    let mut b = Builder::default();
+    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                b.flush();
+                b.heading = Some(match level {
+                    HeadingLevel::H1 => 1,
+                    HeadingLevel::H2 => 2,
+                    HeadingLevel::H3 => 3,
+                    HeadingLevel::H4 => 4,
+                    HeadingLevel::H5 => 5,
+                    HeadingLevel::H6 => 6,
+                });
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                b.flush();
+                b.heading = None;
+            }
+            Event::End(TagEnd::Paragraph) => b.flush(),
+            Event::Start(Tag::List(start)) => {
+                b.flush();
+                b.lists.push(start);
+                b.counters.push(start.unwrap_or(1));
+            }
+            Event::End(TagEnd::List(_)) => {
+                b.flush();
+                b.lists.pop();
+                b.counters.pop();
+                b.in_item = !b.lists.is_empty();
+            }
+            Event::Start(Tag::Item) => {
+                b.flush();
+                b.in_item = true;
+                b.task = None;
+            }
+            Event::End(TagEnd::Item) => b.flush(),
+            Event::TaskListMarker(done) => b.task = Some((done, line_of(range.start))),
+            Event::Start(Tag::BlockQuote(_)) => {
+                b.flush();
+                b.quote += 1;
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                b.flush();
+                b.quote -= 1;
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                b.flush();
+                let lang = match kind {
+                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                b.code = Some((lang, String::new()));
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some((lang, text)) = b.code.take() {
+                    let text = text.trim_end_matches('\n').to_string();
+                    let chart = (lang == "mermaid").then(|| parse_flowchart(&text)).flatten();
+                    b.blocks.push(match chart {
+                        Some(chart) => Block::Flowchart { chart, source: text },
+                        None => Block::Code { lang, text },
+                    });
+                }
+            }
+            Event::Start(Tag::Strong) => b.style.bold = true,
+            Event::End(TagEnd::Strong) => b.style.bold = false,
+            Event::Start(Tag::Emphasis) => b.style.italic = true,
+            Event::End(TagEnd::Emphasis) => b.style.italic = false,
+            Event::Start(Tag::Strikethrough) => b.style.strike = true,
+            Event::End(TagEnd::Strikethrough) => b.style.strike = false,
+            Event::Start(Tag::Link {
+                link_type, dest_url, ..
+            }) => {
+                b.link = Some(match link_type {
+                    LinkType::WikiLink { .. } => Link::Note(dest_url.to_string()),
+                    _ if !dest_url.contains("://") && dest_url.ends_with(".md") => {
+                        let stem = dest_url.trim_end_matches(".md");
+                        Link::Note(stem.rsplit('/').next().unwrap_or(stem).replace('-', " "))
+                    }
+                    _ => Link::Url(dest_url.to_string()),
+                });
+            }
+            Event::End(TagEnd::Link) => b.link = None,
+            Event::Text(text) => match &mut b.code {
+                Some((_, buffer)) => buffer.push_str(&text),
+                None => b.push(&text, false),
+            },
+            Event::Code(text) => b.push(&text, true),
+            Event::SoftBreak => b.push(" ", false),
+            Event::HardBreak => b.push("\n", false),
+            Event::Rule => {
+                b.flush();
+                b.blocks.push(Block::Rule);
+            }
+            Event::End(TagEnd::TableCell) => b.push("   ", false),
+            Event::End(TagEnd::TableHead | TagEnd::TableRow) => b.flush(),
+            _ => {}
+        }
+    }
+    b.flush();
+    b.blocks
+}
+
+/// The plain text of some spans.
+pub fn plain(spans: &[Span]) -> String {
+    spans.iter().map(|span| span.text.as_str()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headings_paragraphs_and_links() {
+        let blocks = parse("# Title\n\nSee [[Git primer]] and **bold** text, or [docs](https://x.dev).\n\n## Next\n");
+        assert!(matches!(&blocks[0], Block::Heading { level: 1, spans } if plain(spans) == "Title"));
+        let Block::Paragraph(spans) = &blocks[1] else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(plain(spans), "See Git primer and bold text, or docs.");
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.link == Some(Link::Note("Git primer".into())) && s.text == "Git primer")
+        );
+        assert!(spans.iter().any(|s| s.style.bold && s.text == "bold"));
+        assert!(spans.iter().any(|s| s.link == Some(Link::Url("https://x.dev".into()))));
+        assert!(matches!(&blocks[2], Block::Heading { level: 2, .. }));
+    }
+
+    #[test]
+    fn relative_markdown_links_point_at_notes() {
+        let Block::Paragraph(spans) = &parse("Read [this](notes/sync-design.md).")[0] else {
+            panic!()
+        };
+        assert_eq!(spans[1].link, Some(Link::Note("sync design".into())));
+    }
+
+    #[test]
+    fn tasks_know_their_line_and_depth() {
+        let body = "Intro\n\n- [x] Done thing\n- [ ] Open thing\n  - [ ] Nested\n";
+        let tasks: Vec<_> = parse(body)
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::Task {
+                    line,
+                    done,
+                    depth,
+                    spans,
+                } => Some((line, done, depth, plain(&spans))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tasks,
+            [
+                (2, true, 0, "Done thing".to_string()),
+                (3, false, 0, "Open thing".to_string()),
+                (4, false, 1, "Nested".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn numbered_lists_count_up_from_their_start() {
+        let numbers: Vec<_> = parse("3. one\n4. two\n5. three\n\n- bullet\n")
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::Item { number, .. } => Some(number),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(numbers, [Some(3), Some(4), Some(5), None]);
+    }
+
+    #[test]
+    fn mermaid_flowcharts_are_parsed() {
+        let body = "```mermaid\nflowchart LR\n  A[File changed] --> B{Idle for 3 s?}\n  B -->|yes| C[Commit with message] --> D(Push to remote)\n```\n";
+        let Block::Flowchart { chart, .. } = &parse(body)[0] else {
+            panic!()
+        };
+        assert_eq!(chart.direction, Direction::Across);
+        let labels: Vec<_> = chart.ordered().iter().map(|&i| chart.nodes[i].label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["File changed", "Idle for 3 s?", "Commit with message", "Push to remote"]
+        );
+        assert_eq!(chart.nodes[1].shape, Shape::Decision);
+        assert_eq!(chart.nodes[3].shape, Shape::Round);
+        assert_eq!(chart.edge(1, 2).and_then(|e| e.label.as_deref()), Some("yes"));
+    }
+
+    #[test]
+    fn branches_share_a_layer() {
+        let chart =
+            parse_flowchart("flowchart LR\nA[Start] --> B{Ok?}\nB -->|yes| C[Ship]\nB -->|no| D[Fix]\nD --> B\n")
+                .unwrap();
+        let layers: Vec<Vec<&str>> = chart
+            .layers()
+            .iter()
+            .map(|l| l.iter().map(|&i| chart.nodes[i].label.as_str()).collect())
+            .collect();
+        assert_eq!(layers, [vec!["Start"], vec!["Ok?"], vec!["Ship", "Fix"]]);
+        assert_eq!(chart.labels_between(&[1], &[2, 3]), ["yes", "no"]);
+    }
+
+    #[test]
+    fn cycles_still_place_every_node() {
+        let chart = parse_flowchart("graph TD\nA --> B\nB --> A\n").unwrap();
+        assert_eq!(chart.ordered().len(), 2);
+        assert_eq!(chart.direction, Direction::Down);
+    }
+
+    #[test]
+    fn other_code_stays_code() {
+        let blocks = parse("```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```rust\nfn main() {}\n```\n");
+        assert!(matches!(&blocks[0], Block::Code { lang, .. } if lang == "mermaid"));
+        assert!(matches!(&blocks[1], Block::Code { lang, text } if lang == "rust" && text == "fn main() {}"));
+    }
+
+    #[test]
+    fn quotes_and_rules() {
+        let blocks = parse("> quoted *words*\n\n---\n\nafter\n");
+        assert!(matches!(&blocks[0], Block::Quote(spans) if plain(spans) == "quoted words"));
+        assert_eq!(blocks[1], Block::Rule);
+        assert!(matches!(&blocks[2], Block::Paragraph(_)));
+    }
+}

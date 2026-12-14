@@ -25,6 +25,7 @@ Knowledge Base is a structured markdown store, kept simple on purpose.
 
 - `crates/kb-core`: the vault itself (`knowledge-base-core`). Notes with frontmatter, statuses, links and backlinks, the parent tree, comments, handoffs, the git history and the event log.
 - `crates/kb`: the `kb` command line tool, published as the `knowledge-base` crate (`cargo install knowledge-base` installs the `kb` binary).
+- `crates/kb-app`: the desktop app (`knowledge-base-app`), built with GPUI on tca-rust.
 
 ## How a vault works
 
@@ -104,6 +105,23 @@ The API, for scripts that prefer HTTP to the CLI:
 
 Errors use the same JSON shape and codes as `kb --json`, with HTTP statuses 404, 409, 422, 403 and 400.
 
+## The desktop app
+
+```sh
+cargo run --release -p knowledge-base-app -- ~/notes            # open a vault
+cargo run --release -p knowledge-base-app -- ~/notes "Sync"     # and a note in it
+```
+
+The window has the library and the note tree on the left, the note in the middle (headings, lists, ticking tasks, code, links you can follow, and mermaid flowcharts drawn natively), and its status, tags, links, backlinks and latest history on the right. Edits are saved and committed as you, `human:<login>`, and changes made outside the app (another editor, `kb`, a `git pull`) show up on their own.
+
+- **⌘K** (Ctrl K elsewhere): the palette. Type to jump to a note, `#` for tags, `>` for commands, or a new title to make a note.
+- **⌘B**: the board, a column per status. Drag a card to change its status, or press **+** on a column to make a note in it. The same notes show as a table.
+- **⌘I** and `⌘\`: hide the inspector or the sidebar.
+
+`scripts/demo-vault.sh <folder>` makes a small vault to try it with, and `cargo run -p knowledge-base-app --example screenshots -- <folder>` renders the main screens offscreen.
+
+On Linux, building needs `libxkbcommon-dev` and `libxkbcommon-x11-dev`.
+
 ## Building
 
 ```sh
@@ -115,7 +133,7 @@ Rust 1.100 or newer.
 
 ## Status
 
-The vault, the `kb` CLI, the skill installer and the web server work. The desktop and web screens are next.
+The vault, the `kb` CLI, the skill installer, the web server and the desktop app's main screens work. History, the graph, comments and editing a note's source in the app are next, then the same screens in the browser.
 
 ## Contributing
 
