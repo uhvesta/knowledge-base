@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kb-core", "crates/kb-server", "crates/kb"]
+members = ["crates/kb-core", "crates/kb-server", "crates/kb", "crates/kb-app"]
 
 [workspace.package]
 version = "0.0.1"
@@ -17,6 +17,8 @@ notify = "9"
 rusqlite = { version = "0.44", features = ["bundled"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+tca-rust = { git = "https://github.com/uhvesta/tca-rs", rev = "1db42e0" }
+pulldown-cmark = { version = "0.13", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 getrandom = "0.3"

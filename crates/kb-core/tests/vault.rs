@@ -405,3 +405,28 @@ fn edits_made_outside_kb_are_read_and_can_be_committed() {
     assert_eq!(note.summary.status, Status::Active);
     assert!(vault.commit_outside_changes("sync: outside edits").unwrap().is_some());
 }
+
+#[test]
+fn writing_a_body_keeps_the_frontmatter() {
+    let (_dir, vault) = vault();
+    vault
+        .create(NewNote {
+            title: "Plan".into(),
+            status: Some(Status::Active),
+            tags: vec!["sync".into()],
+            body: Some("- [ ] first".into()),
+            ..NewNote::default()
+        })
+        .unwrap();
+    let body = vault.resolve("Plan").unwrap().note.body().replace("- [ ]", "- [x]");
+    let change = vault.write_body("Plan", &body).unwrap();
+    assert!(change.commit.is_some());
+    let stored = vault.resolve("Plan").unwrap();
+    assert!(stored.note.body().contains("- [x] first"));
+    assert_eq!(stored.summary.status, Status::Active);
+    assert_eq!(stored.summary.tags, vec!["sync".to_string()]);
+    assert!(
+        vault.write_body("Plan", &body).unwrap().commit.is_none(),
+        "the same body makes no commit"
+    );
+}

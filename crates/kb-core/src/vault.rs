@@ -322,6 +322,16 @@ impl Vault {
         self.history.log(note.map(|n| n.summary.path.as_str()), limit)
     }
 
+    /// The checked-out git branch, if HEAD is on one.
+    pub fn branch(&self) -> Option<String> {
+        self.history.branch()
+    }
+
+    /// How many files have changes that aren't committed yet.
+    pub fn uncommitted(&self) -> Result<usize, Error> {
+        self.history.uncommitted()
+    }
+
     /// The note's text at a commit.
     pub fn note_at(&self, note: &StoredNote, rev: &str) -> Result<Option<String>, Error> {
         self.history.file_at(rev, &note.summary.path)
@@ -608,6 +618,25 @@ impl Vault {
             },
         );
         let message = format!("edit: {} ({heading})", stored.summary.title);
+        self.save(stored, None, vec![event], &message)
+    }
+
+    /// Replaces a note's body and keeps its frontmatter, as the app saves a
+    /// ticked task.
+    pub fn write_body(&self, query: &str, body: &str) -> Result<Change, Error> {
+        let mut stored = self.resolve(query)?;
+        self.check_write(&stored)?;
+        if stored.note.body() == body {
+            return Ok(Change::unchanged(stored));
+        }
+        stored.note.set_body(body);
+        let event = self.event(
+            &stored,
+            EventKind::Edited {
+                title: stored.summary.title.clone(),
+            },
+        );
+        let message = format!("edit: {}", stored.summary.title);
         self.save(stored, None, vec![event], &message)
     }
 
@@ -1191,8 +1220,8 @@ fn scalar(text: &str) -> Option<Value> {
     }
 }
 
-/// The newest entry in the "Where I left off" section.
-fn latest_handoff(body: &str) -> Option<String> {
+/// The newest entry in the "Where I left off" section of a note's body.
+pub fn latest_handoff(body: &str) -> Option<String> {
     let marker = format!("## {HANDOFF_SECTION}");
     let start = body.lines().position(|l| l.trim() == marker)?;
     let lines: Vec<&str> = body

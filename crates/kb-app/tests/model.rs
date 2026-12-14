@@ -1,0 +1,173 @@
+//! The app's reducer on a real vault, step by step, with tca-rust's
+//! TestStore: what each action changes, and what its effects send back.
+
+use std::sync::Arc;
+
+use kb_app::local::LocalBackend;
+use kb_app::model::{Action, App, ItemKind, Route, Scope, State, palette_items};
+use kb_core::{Actor, Status, Vault};
+use tca::TestStore;
+
+fn store() -> (tempfile::TempDir, TestStore<App>) {
+    let dir = tempfile::tempdir().unwrap();
+    kb_app::fixture::fill(dir.path());
+    let backend = Arc::new(LocalBackend::new(dir.path().to_path_buf(), Actor::Human("jeff".into())));
+    let mut store = TestStore::new(State::default(), App::new(backend)).non_exhaustive();
+    store.send(Action::Load, |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    (dir, store)
+}
+
+fn id(store: &TestStore<App>, title: &str) -> String {
+    store
+        .state()
+        .library
+        .as_ref()
+        .unwrap()
+        .by_title(title)
+        .unwrap()
+        .summary
+        .id
+        .clone()
+}
+
+fn vault(dir: &tempfile::TempDir) -> Vault {
+    Vault::open(dir.path(), Actor::Cli { machine: "test".into() }).unwrap()
+}
+
+#[test]
+fn loading_opens_the_latest_active_note() {
+    let (_dir, store) = store();
+    let state = store.state();
+    let open = state.selected_row().unwrap();
+    assert_eq!(open.summary.title, "Sync engine design");
+    assert_eq!(state.open_detail().unwrap().view.note.title, "Sync engine design");
+    // Its place in the tree is shown.
+    let parent = id(&store, "Knowledge base app");
+    assert!(state.expanded.contains(&parent), "{:?}", state.expanded);
+}
+
+#[test]
+fn a_shelved_note_carries_its_handoff() {
+    let (_dir, store) = store();
+    let library = store.state().library.as_ref().unwrap();
+    let handoff = library.by_title("Conflict resolver").unwrap().handoff.clone().unwrap();
+    assert_eq!(handoff.by, "Claude Code via cli");
+    assert_eq!(handoff.resume, "wire the merge driver into the commit loop.");
+    assert!(library.by_title("Sync engine design").unwrap().handoff.is_none());
+}
+
+#[test]
+fn setting_a_status_shows_at_once_and_is_saved() {
+    let (dir, mut store) = store();
+    let note = id(&store, "Read the Logseq DB post");
+    store.send(Action::SetStatus(note.clone(), Status::Active), |state| {
+        let library = state.library.as_mut().unwrap();
+        let row = library.notes.iter_mut().find(|n| n.summary.id == note).unwrap();
+        row.summary.status = Status::Active;
+    });
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    assert_eq!(vault(&dir).resolve(&note).unwrap().summary.status, Status::Active);
+}
+
+#[test]
+fn a_failed_write_shows_why_and_puts_the_status_back() {
+    let (dir, mut store) = store();
+    let note = id(&store, "GPUI notes");
+    vault(&dir).delete(&note).unwrap();
+    store.send(Action::SetStatus(note.clone(), Status::Active), |_| {});
+    store.receive_matching(
+        "Applied",
+        |a| matches!(a, Action::Applied(Err(_))),
+        |state| {
+            assert!(state.error.as_deref().is_some_and(|e| !e.is_empty()));
+        },
+    );
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    let state = store.state();
+    assert!(state.error.is_some(), "the reload keeps the write's error");
+    let row = state
+        .library
+        .as_ref()
+        .unwrap()
+        .notes
+        .iter()
+        .find(|n| n.summary.id == note);
+    assert!(row.is_none_or(|row| row.summary.status == Status::Done), "{row:?}");
+}
+
+#[test]
+fn the_palette_lists_matches_then_a_new_note() {
+    let (_dir, mut store) = store();
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery("sync".into()), |state| {
+        state.palette.as_mut().unwrap().query = "sync".into()
+    });
+    let items = palette_items(store.state());
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"Sync engine design"), "{labels:?}");
+    assert_eq!(labels.last().copied(), Some("New note: sync"), "{labels:?}");
+}
+
+#[test]
+fn a_new_note_from_a_board_column_starts_in_its_status() {
+    let (dir, mut store) = store();
+    store.send(Action::NewNote(Status::Blocked), |state| {
+        assert_eq!(state.palette.as_ref().unwrap().status, Some(Status::Blocked));
+    });
+    store.send(Action::PaletteQuery("Waiting on review".into()), |_| {});
+    let first = palette_items(store.state()).into_iter().next().unwrap();
+    assert_eq!(first.label, "New note: Waiting on review");
+    store.send(Action::PaletteRun, |state| {
+        state.palette = None;
+        state.opening = Some("Waiting on review".into());
+    });
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    store.receive_matching(
+        "Loaded",
+        |a| matches!(a, Action::Loaded(Ok(_))),
+        |state| state.opening = None,
+    );
+    assert_eq!(
+        vault(&dir).resolve("Waiting on review").unwrap().summary.status,
+        Status::Blocked
+    );
+    assert_eq!(store.state().selected_row().unwrap().summary.title, "Waiting on review");
+}
+
+#[test]
+fn commands_open_scopes_and_the_board() {
+    let (_dir, mut store) = store();
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">board".into()), |_| {});
+    let items = palette_items(store.state());
+    let board = items
+        .iter()
+        .position(|i| matches!(i.kind, ItemKind::Command(_)) && i.label.contains("board"))
+        .unwrap();
+    store.send(Action::PalettePick(board), |state| {
+        state.route = Route::Board;
+        state.palette = None;
+    });
+    store.send(Action::ShowScope(Scope::Tag("sync".into())), |state| {
+        state.scope = Scope::Tag("sync".into())
+    });
+}
+
+#[test]
+fn ticking_a_task_rewrites_only_that_line() {
+    let (dir, mut store) = store();
+    let note = id(&store, "Sync engine design");
+    let body = store.state().open_detail().unwrap().view.body.clone();
+    let line = body.lines().position(|l| l.contains("push interval")).unwrap();
+    store.send(Action::ToggleTask(note.clone(), line), |state| {
+        let body = &mut state.detail.as_mut().unwrap().view.body;
+        *body = body.replace("- [ ] Decide the push", "- [x] Decide the push");
+    });
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    let saved = vault(&dir).resolve(&note).unwrap();
+    assert!(saved.note.body().contains("- [x] Decide the push interval on iOS"));
+    assert!(saved.note.body().contains("- [ ] Merge frontmatter lists"));
+    assert_eq!(saved.summary.status, Status::Active);
+}

@@ -1,0 +1,31 @@
+[package]
+name = "knowledge-base-app"
+description = "Knowledge Base's desktop and web app, built with GPUI on tca-rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "kb_app"
+
+[[bin]]
+name = "knowledge-base"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+jiff.workspace = true
+kb-core.workspace = true
+notify.workspace = true
+pulldown-cmark.workspace = true
+tca-rust.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "test-support"] }
+tempfile.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }

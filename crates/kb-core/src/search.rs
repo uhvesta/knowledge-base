@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::note::NoteSummary;
 use crate::vault::StoredNote;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SearchHit {
     #[serde(flatten)]
     pub note: NoteSummary,
