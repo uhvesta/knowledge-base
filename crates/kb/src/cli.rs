@@ -89,6 +89,34 @@ pub(crate) enum Command {
         #[arg(long)]
         label: Option<String>,
     },
+    /// Attach files to a note, such as a diff, a screenshot or a log. The
+    /// note shows each one: a preview for a diff or an image, a chip for
+    /// anything else.
+    Attach {
+        note: String,
+        /// The files, or `-` to read one from stdin (with --name).
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Attach it under this name instead of the file's own.
+        #[arg(long)]
+        name: Option<String>,
+        /// Mention it in the note as a chip, `[[name]]`, instead of a preview.
+        #[arg(long, conflicts_with = "no_mention")]
+        link: bool,
+        /// Leave the note's text as it is; only list the file with the note.
+        #[arg(long)]
+        no_mention: bool,
+    },
+    /// Remove an attached file, and the note's mentions of it.
+    Detach { note: String, name: String },
+    /// List a note's attached files, or write one out with its name.
+    Attachments {
+        note: String,
+        /// The file to write out, to stdout or --out.
+        name: Option<String>,
+        #[arg(long, short, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     /// Put a note under a parent in the tree.
     Move {
         note: String,

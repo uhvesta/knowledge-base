@@ -24,6 +24,7 @@ pub fn view(
     blocks: Option<Rc<Vec<Block>>>,
     marks: &HashMap<usize, Vec<Mark>>,
     source: Option<&Entity<TextareaState>>,
+    pictures: &HashMap<String, std::sync::Arc<Image>>,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     if let (Some(detail), Some(input), true) = (state.open_detail(), source, state.source) {
@@ -82,6 +83,17 @@ pub fn view(
                     && let Block::Heading { level: 1, spans } = block
                     && plain(spans).trim().eq_ignore_ascii_case(note.title.trim())
                 {
+                    continue;
+                }
+                if let Block::Attachment { name, caption } = block {
+                    body.push(super::attachments::figure(
+                        state,
+                        detail,
+                        name,
+                        caption.as_deref(),
+                        pictures,
+                        cx,
+                    ));
                     continue;
                 }
                 let marks = marks.get(&index).map_or(&[][..], Vec::as_slice);
@@ -428,13 +440,35 @@ fn text(
             font.style = FontStyle::Italic;
         }
         let link = span.link.clone();
+        let file = matches!(link, Some(Link::File(_)));
         let base = if muted { MUTED } else { TEXT };
+        if span.style.badge {
+            font.weight = FontWeight::BOLD;
+        }
+        let ink = match &link {
+            Some(Link::File(_)) if span.style.badge => WHITE,
+            Some(Link::File(_)) => base,
+            Some(_) => LINK,
+            None => base,
+        };
+        let fill = if let Some(Link::File(name)) = &link {
+            Some(
+                color(if span.style.badge {
+                    super::attachments::badge_fill(kb_core::AttachmentKind::of(name))
+                } else {
+                    0xF0F0F3
+                })
+                .into(),
+            )
+        } else {
+            span.style.code.then(|| color(CODE_FILL).into())
+        };
         runs.push(TextRun {
             len: span.text.len(),
             font,
-            color: color(if link.is_some() { LINK } else { base }).into(),
-            background_color: span.style.code.then(|| color(CODE_FILL).into()),
-            underline: link.is_some().then(|| UnderlineStyle {
+            color: color(ink).into(),
+            background_color: fill,
+            underline: (link.is_some() && !file).then(|| UnderlineStyle {
                 thickness: px(1.),
                 color: Some(rgba(0x0066CC66).into()),
                 wavy: false,
@@ -475,6 +509,11 @@ fn text(
             };
             match target {
                 Target::Link(Link::Url(url)) => cx.open_url(url),
+                Target::Link(Link::File(name)) => {
+                    if let Some(workspace) = workspace.upgrade() {
+                        workspace.update(cx, |this, cx| this.send(Action::PickAttachment(Some(name.clone())), cx));
+                    }
+                }
                 Target::Link(Link::Note(title)) => {
                     if let Some(workspace) = workspace.upgrade() {
                         workspace.update(cx, |this, cx| this.send(Action::Follow(title.clone()), cx));
@@ -824,6 +863,23 @@ pub(super) fn block(
             .into_any_element(),
         Block::Flowchart { chart, .. } => figure(index, chart, note.is_some(), cx).into_any_element(),
         Block::Rule => div().h(px(1.)).my(px(6.)).bg(color(HAIRLINE)).into_any_element(),
+        Block::Attachment { name, caption } => div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(color(FIGURE_BORDER))
+            .bg(color(FIGURE))
+            .text_size(px(12.5))
+            .child(super::attachments::badge(name, None))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+            .when_some(caption.clone(), |d, caption| {
+                d.child(div().text_size(px(12.)).text_color(color(MUTED)).child(caption))
+            })
+            .into_any_element(),
     }
 }
 

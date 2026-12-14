@@ -18,6 +18,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "chevron-down",
     "chevron-right",
     "clock",
+    "close",
     "comment",
     "copy",
     "graph",

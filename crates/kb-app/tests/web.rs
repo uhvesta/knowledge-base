@@ -41,7 +41,7 @@ impl Fetch {
             let body = response.into_body().collect().await.map_err(|e| e.to_string())?;
             Ok(Response {
                 status,
-                body: String::from_utf8_lossy(&body.to_bytes()).into_owned(),
+                body: body.to_bytes().to_vec(),
             })
         })
     }
@@ -52,9 +52,9 @@ impl Transport for Fetch {
         self.send(Request::get(path), Body::empty())
     }
 
-    fn post(&self, path: String, body: String) -> Reply<Response> {
+    fn post(&self, path: String, body: Vec<u8>, content_type: &'static str) -> Reply<Response> {
         self.send(
-            Request::post(path).header(header::CONTENT_TYPE, "application/json"),
+            Request::post(path).header(header::CONTENT_TYPE, content_type),
             Body::from(body),
         )
     }

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use kb_core::{Actor, Handoff, NewNote, Status, Vault};
+use kb_core::{Actor, Handoff, NewNote, Place, Status, Vault};
 
 fn note(title: &str) -> NewNote {
     NewNote {
@@ -30,6 +30,51 @@ flowchart LR
 - [ ] Merge frontmatter lists field by field, see [[Conflict resolution spike]]
 - [ ] Decide the push interval on iOS
 ";
+
+/// The body of "Conflict resolution spike": the files attached to it, shown
+/// in the note.
+pub const CONFLICT_SPIKE: &str = "Frontmatter merge dropped list fields when both sides added tags. The fix \
+merges lists item by item:
+
+![[frontmatter-merge.diff]]
+
+## What failed
+
+![[conflict-banner.png|The banner the app showed when the merge failed.]]
+
+The full trace from the failing sync is in [[sync-trace.log]].
+";
+
+/// The fix for the frontmatter merge, as the agent attached it.
+pub const MERGE_DIFF: &str = "diff --git a/src/merge.rs b/src/merge.rs
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -41,9 +41,12 @@ fn merge_frontmatter(…) -> Map {
+     for key in keys(base, ours, theirs) {
+-        let v = pick(ours.get(key), theirs.get(key));
++        let v = match (base.get(key), ours.get(key), theirs.get(key)) {
++            (Some(List(b)), Some(List(o)), Some(List(t))) => merge(b, o, t),
++            (_, o, t) => pick(o, t),
++        };
+";
+
+/// A screenshot of the banner the merge failure showed.
+pub const CONFLICT_BANNER: &[u8] = include_bytes!("../fixtures/conflict-banner.png");
+
+/// A long trace from the failing sync.
+pub fn sync_trace() -> Vec<u8> {
+    let mut trace = String::new();
+    let mut n = 0;
+    while trace.len() < 880 * 1024 {
+        trace.push_str(&format!(
+            "13:41:{:02}.{:03} sync  merge frontmatter key=tags ours=3 theirs=4 base=2 step={n}\n",
+            (n / 1000) % 60,
+            n % 1000
+        ));
+        n += 1;
+    }
+    trace.into_bytes()
+}
 
 /// An agent's later edit of the "Commit flow" section of "Sync engine
 /// design": the idle time becomes a setting.
@@ -233,4 +278,31 @@ pub fn fill(root: &Path) {
         .add_comment("Sync engine design", "Open questions", "Typo in this heading, fixed.")
         .expect("comment");
     me.resolve_thread(&typo.id, true, None).expect("resolve");
+
+    // Files on the spike: the agent's fix, and the screenshot and trace.
+    agent
+        .write_body("Conflict resolution spike", CONFLICT_SPIKE)
+        .expect("edit");
+    agent
+        .attach(
+            "Conflict resolution spike",
+            "frontmatter-merge.diff",
+            MERGE_DIFF.as_bytes(),
+            Place::None,
+        )
+        .expect("attach");
+    me.attach(
+        "Conflict resolution spike",
+        "conflict-banner.png",
+        CONFLICT_BANNER,
+        Place::None,
+    )
+    .expect("attach");
+    me.attach(
+        "Conflict resolution spike",
+        "sync-trace.log",
+        &sync_trace(),
+        Place::None,
+    )
+    .expect("attach");
 }

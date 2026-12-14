@@ -34,6 +34,9 @@ You work with it only through the `kb` CLI. Never edit files in the vault direct
 | Link two notes (an edge in the graph) | `kb link <a> <b> [--label "<text>"] --agent <name>` |
 | Put a note under a parent (the sidebar tree) | `kb move <note> --parent <note> --agent <name>` (`--parent none` for the top level) |
 | Set metadata | `kb meta set <note> key=value [key=value ...] --agent <name>` |
+| Attach a file (a diff, a screenshot, a log) | `kb attach <note> <file> [<file> ...] --agent <name>` (`-` reads stdin, with `--name`; `--link` or `--no-mention` instead of showing it in the note) |
+| List or fetch attachments | `kb attachments <note> --json`, `kb attachments <note> <name> -o <path>` |
+| Remove an attachment | `kb detach <note> <name> --agent <name>` |
 | History of a note | `kb log <note> --json`, `kb diff <note>` |
 
 `<note>` can be a title, a path such as `work/sync-engine.md`, or a note id. If a title matches more than one note, the CLI refuses and lists the matches; pick by id.
@@ -47,6 +50,10 @@ You work with it only through the `kb` CLI. Never edit files in the vault direct
 - **Tree and links:** notes relate in two ways. Give the note one parent, the note it belongs under, so it shows in the right place in the sidebar tree. Then add links to any other notes it touches; links are free edges in the graph, and a short label such as "blocked by" or "replaces" helps when the relation isn't obvious. Add a parent whenever there is an obvious home, and at least one link when the note clearly relates to others.
 - **Metadata:** facts a person would filter on, such as `repo=kb`, `branch=fix/merge`, `pr=142`, `due=2027-01-10`. Keep values short.
 - **Body:** markdown. Lead with what the note is for in one or two sentences. Prefer short sections with headings over one long block. Mermaid diagrams in ```mermaid blocks render in the app.
+
+## Attaching files
+
+Attach the artifacts a note is about rather than pasting them into the body: the diff of a fix (`git diff | kb attach <note> - --name fix.diff --agent <name>`), a screenshot of a bug, a failing log. Diffs and pictures show in the note as a preview; other files are linked. Files over 25 MB are refused.
 
 ## Pushing a document
 

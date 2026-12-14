@@ -209,6 +209,12 @@ impl History {
     }
 
     pub(crate) fn log(&self, path: Option<&str>, limit: usize) -> Result<Vec<Commit>, Error> {
+        self.log_any(path.as_slice(), limit)
+    }
+
+    /// Commits newest first that changed any of `paths` (files or
+    /// folders), or every commit if `paths` is empty.
+    pub(crate) fn log_any(&self, paths: &[&str], limit: usize) -> Result<Vec<Commit>, Error> {
         if self.head_commit()?.is_none() {
             return Ok(Vec::new());
         }
@@ -223,10 +229,12 @@ impl History {
             }
             let oid = oid.map_err(Error::git("walk history"))?;
             let commit = self.repo.find_commit(oid).map_err(Error::git("read a commit"))?;
-            if let Some(path) = path {
-                let here = blob_id(&commit, path);
-                let before = commit.parent(0).ok().and_then(|p| blob_id(&p, path));
-                if here == before {
+            if !paths.is_empty() {
+                let parent = commit.parent(0).ok();
+                let changed = paths
+                    .iter()
+                    .any(|path| blob_id(&commit, path) != parent.as_ref().and_then(|p| blob_id(p, path)));
+                if !changed {
                     continue;
                 }
             }
@@ -402,6 +410,10 @@ impl History {
     }
 
     pub(crate) fn log(&self, _path: Option<&str>, _limit: usize) -> Result<Vec<Commit>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn log_any(&self, _paths: &[&str], _limit: usize) -> Result<Vec<Commit>, Error> {
         Err(Error::NoGit)
     }
 

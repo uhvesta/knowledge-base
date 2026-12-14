@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_yaml_ng::Mapping;
 
 use crate::actor::Actor;
+use crate::attachments::{self, Attachment, Place};
 use crate::comments::{self, CommentEvent, CommentEventKind, Comments, Thread, ThreadState};
 use crate::error::Error;
 use crate::events::{Event, EventKind, EventLog};
@@ -316,9 +317,16 @@ impl Vault {
         })
     }
 
-    /// Commits newest first, for the whole vault or one note.
+    /// Commits newest first, for the whole vault or one note. A note's
+    /// commits include the ones that changed its attachments.
     pub fn log(&self, note: Option<&StoredNote>, limit: usize) -> Result<Vec<Commit>, Error> {
-        self.history.log(note.map(|n| n.summary.path.as_str()), limit)
+        match note {
+            Some(n) => {
+                let files = attachments_dir(&n.summary.id);
+                self.history.log_any(&[n.summary.path.as_str(), files.as_str()], limit)
+            }
+            None => self.history.log(None, limit),
+        }
     }
 
     /// The checked-out git branch, if HEAD is on one.
@@ -1108,6 +1116,127 @@ impl Vault {
         Ok(self.thread(&id)?.0)
     }
 
+    /// The files attached to a note, by name.
+    pub fn attachments(&self, query: &str) -> Result<Vec<Attachment>, Error> {
+        let stored = self.resolve(query)?;
+        self.attachments_of(&stored)
+    }
+
+    pub fn attachments_of(&self, stored: &StoredNote) -> Result<Vec<Attachment>, Error> {
+        let folder = attachments_dir(&stored.summary.id);
+        let dir = self.root.join(&folder);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(Error::Io { path: dir, source }),
+        };
+        let mut files = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !meta.is_file() || name.starts_with('.') {
+                continue;
+            }
+            let size = meta.len();
+            let kind = attachments::Kind::of(&name);
+            let read = match kind {
+                attachments::Kind::Image => size <= attachments::MAX_SIZE,
+                attachments::Kind::Diff | attachments::Kind::Text => size <= attachments::PREVIEW_LIMIT,
+                attachments::Kind::File => false,
+            };
+            let bytes = if read { fs::read(entry.path()).ok() } else { None };
+            files.push(attachments::describe(
+                &name,
+                format!("{folder}/{name}"),
+                size,
+                bytes.as_deref(),
+                stored.note.body(),
+            ));
+        }
+        // In the order the body mentions them, then by name.
+        let body = stored.note.body();
+        files.sort_by_key(|a| {
+            (
+                attachments::first_mention(body, &a.name).unwrap_or(usize::MAX),
+                a.name.clone(),
+            )
+        });
+        Ok(files)
+    }
+
+    /// The bytes of a file attached to a note.
+    pub fn read_attachment(&self, query: &str, name: &str) -> Result<Vec<u8>, Error> {
+        let stored = self.resolve(query)?;
+        let name = attachments::check_name(name).map_err(Error::Invalid)?;
+        let path = self.root.join(attachments_dir(&stored.summary.id)).join(name);
+        fs::read(&path).map_err(|source| match source.kind() {
+            std::io::ErrorKind::NotFound => Error::NotFound {
+                query: format!("{name} on {}", stored.summary.title),
+            },
+            _ => Error::Io { path, source },
+        })
+    }
+
+    /// Attaches a file to a note, replacing one with the same name, and
+    /// mentions it in the body as `place` says.
+    pub fn attach(&self, query: &str, name: &str, bytes: &[u8], place: Place) -> Result<Change, Error> {
+        let mut stored = self.resolve(query)?;
+        self.check_write(&stored)?;
+        let name = attachments::check_name(name).map_err(Error::Invalid)?.to_string();
+        let size = bytes.len() as u64;
+        if size > attachments::MAX_SIZE {
+            return Err(Error::Invalid(format!(
+                "{name} is {}, and a note takes files up to {}.",
+                attachments::human_size(size),
+                attachments::human_size(attachments::MAX_SIZE)
+            )));
+        }
+        let body = attachments::with_reference(stored.note.body(), &name, place);
+        stored.note.set_body(body);
+        let relative = format!("{}/{name}", attachments_dir(&stored.summary.id));
+        if !self.dry_run {
+            let full = self.root.join(&relative);
+            if let Some(dir) = full.parent() {
+                fs::create_dir_all(dir).map_err(|source| Error::Io {
+                    path: dir.to_path_buf(),
+                    source,
+                })?;
+            }
+            write_file(&full, bytes)?;
+        }
+        let event = self.event(
+            &stored,
+            EventKind::Attached {
+                name: name.clone(),
+                size,
+            },
+        );
+        let message = format!("attach: {} {name}", stored.summary.title);
+        self.save_with(stored, None, vec![event], &message, vec![relative])
+    }
+
+    /// Removes an attached file, and the body's mentions of it.
+    pub fn detach(&self, query: &str, name: &str) -> Result<Change, Error> {
+        let mut stored = self.resolve(query)?;
+        self.check_write(&stored)?;
+        let name = attachments::check_name(name).map_err(Error::Invalid)?.to_string();
+        let relative = format!("{}/{name}", attachments_dir(&stored.summary.id));
+        let full = self.root.join(&relative);
+        if !full.is_file() {
+            return Err(Error::NotFound {
+                query: format!("{name} on {}", stored.summary.title),
+            });
+        }
+        let body = attachments::without_reference(stored.note.body(), &name);
+        stored.note.set_body(body);
+        if !self.dry_run {
+            fs::remove_file(&full).map_err(|source| Error::Io { path: full, source })?;
+        }
+        let event = self.event(&stored, EventKind::Detached { name: name.clone() });
+        let message = format!("detach: {} {name}", stored.summary.title);
+        self.save_with(stored, None, vec![event], &message, vec![relative])
+    }
+
     fn comment(
         &self,
         note: &str,
@@ -1188,6 +1317,18 @@ impl Vault {
         events: Vec<Event>,
         message: &str,
     ) -> Result<Change, Error> {
+        self.save_with(stored, old_path, events, message, Vec::new())
+    }
+
+    /// Saves a note, and commits `extra` files with it.
+    fn save_with(
+        &self,
+        stored: StoredNote,
+        old_path: Option<&str>,
+        events: Vec<Event>,
+        message: &str,
+        extra: Vec<String>,
+    ) -> Result<Change, Error> {
         let text = stored.note.to_markdown();
         if self.dry_run {
             let before =
@@ -1219,6 +1360,7 @@ impl Vault {
             fs::remove_file(&old_full).map_err(|source| Error::Io { path: old_full, source })?;
             paths.push(old.to_string());
         }
+        paths.extend(extra);
         paths.extend(self.events.append(&events)?);
         let commit = self.history.commit(&paths, message, &self.actor)?;
         Ok(Change {
@@ -1227,6 +1369,11 @@ impl Vault {
             diff: None,
         })
     }
+}
+
+/// The folder of a note's attachments, relative to the vault root.
+fn attachments_dir(id: &str) -> String {
+    format!("{}/{id}", attachments::ATTACHMENTS_DIR)
 }
 
 /// A frontmatter value from `key=value` text: numbers and true/false keep

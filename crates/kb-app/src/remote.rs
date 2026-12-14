@@ -7,12 +7,16 @@ use kb_core::SearchHit;
 use kb_core::ops::Op;
 use serde::de::DeserializeOwned;
 
+use kb_core::Place;
+
 use crate::backend::{Backend, Detail, Library, Reply, Revision, Version};
+
+const JSON: &str = "application/json";
 
 /// What came back from the server: its status and body.
 pub struct Response {
     pub status: u16,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 /// Sends requests to `kb serve`: `fetch` in the browser, the server's own
@@ -20,7 +24,8 @@ pub struct Response {
 /// the token.
 pub trait Transport: Send + Sync + 'static {
     fn get(&self, path: String) -> Reply<Response>;
-    fn post(&self, path: String, body: String) -> Reply<Response>;
+    /// Posts `body`, JSON or a file's bytes, as `content_type`.
+    fn post(&self, path: String, body: Vec<u8>, content_type: &'static str) -> Reply<Response>;
 }
 
 #[derive(Clone)]
@@ -44,11 +49,11 @@ impl RemoteBackend {
 /// The body as `T`, or the server's message when it refused.
 fn read<T: DeserializeOwned>(response: Response) -> Result<T, String> {
     if (200..300).contains(&response.status) {
-        return serde_json::from_str(&response.body).map_err(|e| {
+        return serde_json::from_slice(&response.body).map_err(|e| {
             format!("the server's answer didn't read as expected: {e}. Is kb serve the same version as this page?")
         });
     }
-    let message = serde_json::from_str::<serde_json::Value>(&response.body)
+    let message = serde_json::from_slice::<serde_json::Value>(&response.body)
         .ok()
         .and_then(|v| v["error"]["message"].as_str().map(str::to_string));
     Err(match (response.status, message) {
@@ -88,7 +93,36 @@ impl Backend for RemoteBackend {
         let transport = self.transport.clone();
         Box::pin(async move {
             let body = body.map_err(|e| format!("couldn't write the change: {e}"))?;
-            read::<serde_json::Value>(transport.post("/api/op".into(), body).await?).map(|_| ())
+            read::<serde_json::Value>(transport.post("/api/op".into(), body.into_bytes(), JSON).await?).map(|_| ())
+        })
+    }
+
+    fn attach(&self, note: String, name: String, bytes: Vec<u8>, place: Place) -> Reply<()> {
+        let place = match place {
+            Place::Embed => "embed",
+            Place::Link => "link",
+            Place::None => "none",
+        };
+        let path = format!(
+            "/api/attach?note={}&name={}&place={place}",
+            encode(&note),
+            encode(&name)
+        );
+        let reply = self.transport.post(path, bytes, "application/octet-stream");
+        Box::pin(async move { read::<serde_json::Value>(reply.await?).map(|_| ()) })
+    }
+
+    fn attachment(&self, note: String, name: String) -> Reply<Vec<u8>> {
+        let reply = self
+            .transport
+            .get(format!("/api/attachment?note={}&name={}", encode(&note), encode(&name)));
+        Box::pin(async move {
+            let response = reply.await?;
+            if (200..300).contains(&response.status) {
+                Ok(response.body)
+            } else {
+                read::<()>(response).map(|_| Vec::new())
+            }
         })
     }
 
@@ -119,12 +153,12 @@ mod tests {
     fn a_refusal_reads_as_the_servers_message() {
         let refused = Response {
             status: 404,
-            body: r#"{"error":{"code":"not_found","message":"no note matches `x`."}}"#.into(),
+            body: br#"{"error":{"code":"not_found","message":"no note matches `x`."}}"#.to_vec(),
         };
         assert_eq!(read::<()>(refused).unwrap_err(), "no note matches `x`.");
         let bare = Response {
             status: 401,
-            body: String::new(),
+            body: Vec::new(),
         };
         assert!(read::<()>(bare).unwrap_err().contains("token"));
     }

@@ -16,12 +16,14 @@ mod status;
 mod vault;
 mod view;
 
+pub mod attachments;
 pub mod clock;
 pub mod ops;
 pub mod screens;
 pub mod share;
 
 pub use actor::Actor;
+pub use attachments::{Attachment, Kind as AttachmentKind, Place, Placement};
 pub use comments::{Comment, CommentEvent, CommentEventKind, Thread, ThreadState};
 pub use error::Error;
 pub use events::{Event, EventKind};

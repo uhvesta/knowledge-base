@@ -124,6 +124,9 @@ pub struct Detail {
     pub threads: Vec<Thread>,
     /// The note's whole file, frontmatter and all, as the vault writes it.
     pub source: String,
+    /// The files attached to the note.
+    #[serde(default)]
+    pub attachments: Vec<crate::Attachment>,
 }
 
 /// One commit of a note, with how many of its lines it changed.
@@ -253,6 +256,7 @@ pub fn detail(vault: &Vault, note: &str) -> Result<Detail, Error> {
         snippets,
         threads,
         source: stored.note.to_markdown(),
+        attachments: vault.attachments_of(&stored)?,
     })
 }
 

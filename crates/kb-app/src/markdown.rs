@@ -9,12 +9,16 @@ pub struct Style {
     pub italic: bool,
     pub code: bool,
     pub strike: bool,
+    /// The type label in front of a link to an attached file.
+    pub badge: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
     /// A `[[wikilink]]` or a link to a `.md` file: a note, by title.
     Note(String),
+    /// A `[[name.ext]]`: a file attached to the note.
+    File(String),
     Url(String),
 }
 
@@ -55,6 +59,12 @@ pub enum Block {
     },
     Quote(Vec<Span>),
     Rule,
+    /// `![[name]]` or `![[name|caption]]`: an attached file shown in the
+    /// note, as a diff, a picture or a chip.
+    Attachment {
+        name: String,
+        caption: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,6 +296,8 @@ struct Builder {
     heading: Option<u8>,
     quote: usize,
     code: Option<(String, String)>,
+    /// An `![[embed]]` being read: its target and the text after its `|`.
+    embed: Option<(String, String)>,
 }
 
 impl Builder {
@@ -422,6 +434,17 @@ pub fn parse(body: &str) -> Vec<Block> {
                 link_type, dest_url, ..
             }) => {
                 b.link = Some(match link_type {
+                    LinkType::WikiLink { .. } if kb_core::attachments::is_file_name(&dest_url) => {
+                        let name = dest_url.to_string();
+                        b.link = Some(Link::File(name.clone()));
+                        b.style.badge = true;
+                        b.push(
+                            &format!("\u{2009}{}\u{2009}", kb_core::attachments::badge(&name)),
+                            false,
+                        );
+                        b.style.badge = false;
+                        Link::File(name)
+                    }
                     LinkType::WikiLink { .. } => Link::Note(dest_url.to_string()),
                     _ if !dest_url.contains("://") && dest_url.ends_with(".md") => {
                         let stem = dest_url.trim_end_matches(".md");
@@ -431,9 +454,25 @@ pub fn parse(body: &str) -> Vec<Block> {
                 });
             }
             Event::End(TagEnd::Link) => b.link = None,
-            Event::Text(text) => match &mut b.code {
-                Some((_, buffer)) => buffer.push_str(&text),
-                None => b.push(&text, false),
+            Event::Start(Tag::Image {
+                link_type: LinkType::WikiLink { .. },
+                dest_url,
+                ..
+            }) => {
+                b.flush();
+                b.embed = Some((dest_url.to_string(), String::new()));
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some((name, caption)) = b.embed.take() {
+                    let caption = caption.trim();
+                    let caption = (!caption.is_empty() && caption != name).then(|| caption.to_string());
+                    b.blocks.push(Block::Attachment { name, caption });
+                }
+            }
+            Event::Text(text) => match (&mut b.code, &mut b.embed) {
+                (Some((_, buffer)), _) => buffer.push_str(&text),
+                (None, Some((_, caption))) => caption.push_str(&text),
+                (None, None) => b.push(&text, false),
             },
             Event::Code(text) => b.push(&text, true),
             Event::SoftBreak => b.push(" ", false),
@@ -566,6 +605,31 @@ mod tests {
         let blocks = parse("```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```rust\nfn main() {}\n```\n");
         assert!(matches!(&blocks[0], Block::Code { lang, .. } if lang == "mermaid"));
         assert!(matches!(&blocks[1], Block::Code { lang, text } if lang == "rust" && text == "fn main() {}"));
+    }
+
+    #[test]
+    fn embeds_become_attachments() {
+        let blocks = parse("Before.\n\n![[fix.diff]]\n\n![[shot.png|The banner]]\n\nSee [[trace.log]].\n");
+        assert!(matches!(&blocks[0], Block::Paragraph(_)));
+        assert_eq!(
+            blocks[1],
+            Block::Attachment {
+                name: "fix.diff".into(),
+                caption: None
+            }
+        );
+        assert_eq!(
+            blocks[2],
+            Block::Attachment {
+                name: "shot.png".into(),
+                caption: Some("The banner".into())
+            }
+        );
+        let Block::Paragraph(spans) = &blocks[3] else { panic!() };
+        assert!(spans[1].style.badge);
+        assert_eq!(spans[1].text, "\u{2009}LOG\u{2009}");
+        assert_eq!(spans[2].link, Some(Link::File("trace.log".into())));
+        assert_eq!(spans[2].text, "trace.log");
     }
 
     #[test]

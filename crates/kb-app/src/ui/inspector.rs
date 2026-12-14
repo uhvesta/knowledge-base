@@ -11,7 +11,7 @@ use super::{INSPECTOR_WIDTH, Workspace};
 use crate::assets::icon;
 use crate::backend::Detail;
 use crate::format::{self, count};
-use crate::model::{Action, State, status_label};
+use crate::model::{Action, Pick, State, status_label};
 use crate::theme::*;
 
 /// How many commits the inspector lists before "Open full history".
@@ -26,6 +26,42 @@ fn section(title: String, gap: f32) -> Div {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(color(MUTED))
             .child(title),
+    )
+}
+
+/// A section whose title has an action at its right end.
+fn titled(
+    title: &'static str,
+    gap: f32,
+    id: &'static str,
+    action: &'static str,
+    run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    div().flex().flex_col().gap(px(gap)).child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(MUTED))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(action)
+                    .text_size(px(12.))
+                    .text_color(color(LINK))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| run(this, window, cx)))
+                    .child(action),
+            ),
     )
 }
 
@@ -187,24 +223,67 @@ pub fn view(
             .on_click(cx.listener(move |this, _, _, cx| this.send(Action::Select(target.clone()), cx)))
             .child(text)
     };
-    let mut links: Vec<AnyElement> = Vec::new();
-    if let Some(parent) = &view.parent {
-        links.push(
-            link_row(
-                "link-parent".into(),
-                format!("parent · {}", parent.title),
-                parent.id.clone(),
-                cx,
-            )
+    let parent_row: AnyElement = match &view.parent {
+        Some(parent) => link_row("link-parent".into(), parent.title.clone(), parent.id.clone(), cx).into_any_element(),
+        None => div()
+            .id("no-parent")
+            .test_support()
+            .aria_label("Top level")
+            .text_color(color(MUTED))
+            .child("Top level")
             .into_any_element(),
-        );
-    }
+    };
+    let mut links: Vec<AnyElement> = Vec::new();
     for (n, link) in view.links.iter().filter(|l| l.source != EdgeSource::Body).enumerate() {
         let text = match &link.label {
             Some(label) => format!("{label} · {}", link.note.title),
             None => link.note.title.clone(),
         };
-        links.push(link_row(format!("link-{n}"), text, link.note.id.clone(), cx).into_any_element());
+        let unlink = {
+            let from = id.clone();
+            let to = link.note.id.clone();
+            let label = link.label.clone();
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.send(
+                    Action::Apply(kb_core::ops::Op::Unlink {
+                        from: from.clone(),
+                        to: to.clone(),
+                        label: label.clone(),
+                    }),
+                    cx,
+                )
+            })
+        };
+        let row = link_row(format!("link-{n}"), text.clone(), link.note.id.clone(), cx);
+        links.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .group("link")
+                .child(div().flex_1().min_w_0().child(row))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("unlink-{n}")))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(format!("Remove link: {text}"))
+                        .flex_none()
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .opacity(0.)
+                        .group_hover("link", |s| s.opacity(1.))
+                        .hover(|s| s.bg(color(PRESSED)))
+                        .on_click(unlink)
+                        .child(svg().path(icon("close")).size(px(9.)).text_color(color(MUTED))),
+                )
+                .into_any_element(),
+        );
     }
     for (n, child) in view.children.iter().enumerate() {
         links.push(
@@ -218,7 +297,52 @@ pub fn view(
         );
     }
 
-    let backlinks = view.backlinks.iter().take(BACKLINKS).enumerate().map(|(n, link)| {
+    // Files show first once there are some; until then, "Add file…" waits
+    // at the end.
+    let has_files = !detail.attachments.is_empty() || !state.attaching.is_empty();
+    let drop_note = id.clone();
+    let files = super::attachments::section(state, detail, cx).into_any_element();
+    let (files_top, files_end) = if has_files {
+        (Some(files), None)
+    } else {
+        (None, Some(files))
+    };
+
+    let parent_section = titled(
+        "Parent",
+        6.,
+        "change-parent",
+        "Change…",
+        |this, window, cx| this.pick_note(Pick::Parent, window, cx),
+        cx,
+    )
+    .child(parent_row);
+    let no_links = links.is_empty();
+    let links_section = titled(
+        "Links",
+        6.,
+        "add-link",
+        "Add link…",
+        |this, window, cx| this.pick_note(Pick::Link, window, cx),
+        cx,
+    )
+    .when(no_links, |d| {
+        d.child(div().text_size(px(12.)).text_color(color(MUTED)).child("No links yet"))
+    })
+    .children(links);
+
+    // A note that links here twice, in its text and as a labelled link,
+    // shows once, with the label.
+    let mut unique: Vec<&kb_core::LinkView> = Vec::new();
+    for link in &view.backlinks {
+        match unique.iter_mut().find(|l| l.note.id == link.note.id) {
+            Some(seen) if seen.label.is_none() && link.label.is_some() => *seen = link,
+            Some(_) => {}
+            None => unique.push(link),
+        }
+    }
+    let backlink_count = unique.len();
+    let backlinks = unique.into_iter().take(BACKLINKS).enumerate().map(|(n, link)| {
         let target = link.note.id.clone();
         div()
             .id(SharedString::from(format!("backlink-{n}")))
@@ -230,7 +354,15 @@ pub fn view(
             .gap(px(2.))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.send(Action::Select(target.clone()), cx)))
-            .child(div().font_weight(FontWeight::MEDIUM).child(link.note.title.clone()))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(link.note.title.clone()))
+                    .when_some(link.label.clone(), |d, label| {
+                        d.child(div().text_size(px(12.)).text_color(color(MUTED)).child(label))
+                    }),
+            )
             .when_some(detail.snippets.get(&link.note.id), |d, snippet| {
                 d.child(
                     div()
@@ -273,7 +405,6 @@ pub fn view(
             )
     });
 
-    let _ = state;
     div()
         .id("inspector")
         .test_support()
@@ -291,6 +422,10 @@ pub fn view(
         .border_color(color(HAIRLINE))
         .bg(color(INSPECTOR))
         .overflow_y_scroll()
+        .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+            this.attach_paths(drop_note.clone(), paths.paths().to_vec(), cx)
+        }))
+        .children(files_top)
         .child(section("Status".into(), 6.).child(status_button))
         .child(
             section("Type and tags".into(), 6.).child(
@@ -324,14 +459,13 @@ pub fn view(
                     .child(add_tag),
             ),
         )
-        .when(!links.is_empty(), |d| {
-            d.child(section("Links".into(), 6.).children(links))
-        })
-        .when(!view.backlinks.is_empty(), |d| {
-            let more = view.backlinks.len().saturating_sub(BACKLINKS);
+        .child(parent_section)
+        .child(links_section)
+        .when(backlink_count > 0, |d| {
+            let more = backlink_count.saturating_sub(BACKLINKS);
             let around = id.clone();
             d.child(
-                section(format!("Backlinks · {}", count(view.backlinks.len())), 8.)
+                section(format!("Backlinks · {}", count(backlink_count)), 8.)
                     .children(backlinks)
                     .when(more > 0, |d| {
                         d.child(
@@ -355,6 +489,7 @@ pub fn view(
         .when(!detail.history.is_empty(), |d| {
             d.child(section("History".into(), 6.).children(history))
         })
+        .children(files_end)
         .child(
             div()
                 .id("open-history")

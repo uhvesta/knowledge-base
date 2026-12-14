@@ -134,6 +134,14 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/thread", get(thread))
         .route("/changes", get(changes))
         .route("/op", post(op))
+        .route("/attachments", get(attachments))
+        .route("/attachment", get(attachment))
+        .route(
+            "/attach",
+            post(attach).layer(axum::extract::DefaultBodyLimit::max(
+                kb_core::attachments::MAX_SIZE as usize + 64 * 1024,
+            )),
+        )
         .route("/screens/library", get(screen_library))
         .route("/screens/detail", get(screen_detail))
         .route("/screens/search", get(screen_search))
@@ -587,6 +595,55 @@ async fn screen_version(State(state): State<Arc<AppState>>, Query(q): Query<Note
 }
 
 // Writes
+
+#[derive(Deserialize)]
+struct FileQuery {
+    note: String,
+    name: String,
+    #[serde(default)]
+    place: kb_core::Place,
+}
+
+async fn attachments(State(state): State<Arc<AppState>>, Query(q): Query<NoteQuery>) -> ApiResult {
+    blocking(&state, move |s| Ok(Json(to_json(s.vault()?.attachments(&q.note)?)))).await
+}
+
+/// One attached file's bytes. Only images keep their own type; anything
+/// else comes as plain text or a download, so a page can't run from it.
+async fn attachment(State(state): State<Arc<AppState>>, Query(q): Query<FileQuery>) -> Result<Response, ApiError> {
+    let name = q.name.clone();
+    let bytes = blocking(&state, move |s| Ok(s.vault()?.read_attachment(&q.note, &q.name)?)).await?;
+    let kind = kb_core::AttachmentKind::of(&name);
+    let lower = name.to_ascii_lowercase();
+    let content_type = match kind {
+        kb_core::AttachmentKind::Image if lower.ends_with(".png") => "image/png",
+        kb_core::AttachmentKind::Image if lower.ends_with(".gif") => "image/gif",
+        kb_core::AttachmentKind::Image if lower.ends_with(".webp") => "image/webp",
+        kb_core::AttachmentKind::Image if lower.ends_with(".bmp") => "image/bmp",
+        kb_core::AttachmentKind::Image => "image/jpeg",
+        kb_core::AttachmentKind::Diff | kb_core::AttachmentKind::Text => "text/plain; charset=utf-8",
+        kb_core::AttachmentKind::File => "application/octet-stream",
+    };
+    let mut response = bytes.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    if kind == kb_core::AttachmentKind::File {
+        headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
+    }
+    Ok(response)
+}
+
+/// Attaches the request's body, as it is, to a note.
+async fn attach(State(state): State<Arc<AppState>>, Query(q): Query<FileQuery>, body: axum::body::Bytes) -> ApiResult {
+    blocking(&state, move |s| {
+        let change = s.vault()?.attach(&q.note, &q.name, &body, q.place)?;
+        s.refresh()?;
+        Ok(Json(json!({ "note": change.note.summary, "commit": change.commit })))
+    })
+    .await
+}
 
 async fn op(State(state): State<Arc<AppState>>, body: axum::body::Bytes) -> ApiResult {
     let op: Op = serde_json::from_slice(&body)

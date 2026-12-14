@@ -93,6 +93,15 @@ pub enum EventKind {
     Undone {
         commit: String,
     },
+    /// A file was attached to the note.
+    Attached {
+        name: String,
+        size: u64,
+    },
+    /// An attached file was removed.
+    Detached {
+        name: String,
+    },
 }
 
 pub(crate) const EVENTS_DIR: &str = ".kb/events";

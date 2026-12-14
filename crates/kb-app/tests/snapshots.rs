@@ -132,7 +132,7 @@ impl Fetch {
             let body = response.into_body().collect().await.map_err(|e| e.to_string())?;
             Ok(Response {
                 status,
-                body: String::from_utf8_lossy(&body.to_bytes()).into_owned(),
+                body: body.to_bytes().to_vec(),
             })
         })
     }
@@ -143,9 +143,9 @@ impl Transport for Fetch {
         self.send(Request::get(path), Body::empty())
     }
 
-    fn post(&self, path: String, body: String) -> Reply<Response> {
+    fn post(&self, path: String, body: Vec<u8>, content_type: &'static str) -> Reply<Response> {
         self.send(
-            Request::post(path).header(header::CONTENT_TYPE, "application/json"),
+            Request::post(path).header(header::CONTENT_TYPE, content_type),
             Body::from(body),
         )
     }
@@ -343,6 +343,97 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     screen.click("layout-table");
     screen.until("the table", |window, _| window.try_find("board-table").is_some());
     screen.shoot(snapshots, "table");
+
+    // A note with files attached: a diff, a screenshot and a log.
+    screen.click("search");
+    screen.act(|window, cx| window.input("Conflict resolution", cx));
+    screen.until("the spike", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l.contains("Conflict resolution spike")))
+            .unwrap_or(false)
+    });
+    screen.act(|window, cx| window.press("enter", cx));
+    screen.until("the attachments", |window, _| {
+        window.try_find("figure-frontmatter-merge.diff").is_some()
+            && window.try_find("picture-conflict-banner.png").is_some()
+            && window.try_find("attachment-2").is_some()
+    });
+    screen.shoot(snapshots, "attachments");
+    if full {
+        screen.click("diff-split-frontmatter-merge.diff");
+        screen.click("attachment-1");
+        screen.until("the split diff", |window, _| {
+            window
+                .try_find("attachment-1")
+                .is_some_and(|row| row.selected() == Some(true))
+                && window.try_find("remove-attachment-1").is_some()
+        });
+        screen.shoot(snapshots, "attachments-split");
+    }
+
+    // The tree and free links: the parent and a labelled link, picked from
+    // the inspector.
+    screen.click("change-parent");
+    screen.until("the parent picker", |window, _| {
+        window.try_find("palette-pick").is_some()
+    });
+    screen.act(|window, cx| window.input("proj", cx));
+    screen.until("Projects", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .is_some_and(|r| r.label() == Some("Projects"))
+    });
+    screen.shoot(snapshots, "pick-parent");
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.until("the picker to close", |window, _| {
+        window.try_find("palette-pick").is_none()
+    });
+    if full {
+        screen.click("add-link");
+        screen.until("the link picker", |window, _| window.try_find("palette-pick").is_some());
+        screen.act(|window, cx| window.input("depends on: git", cx));
+        screen.until("Git primer", |window, _| {
+            window
+                .try_find(("palette-row", 0usize))
+                .is_some_and(|r| r.label() == Some("Git primer"))
+        });
+        screen.shoot(snapshots, "pick-link");
+        screen.act(|window, cx| window.press("enter", cx));
+        screen.until("the new link", |window, _| {
+            window.try_find("palette-pick").is_none()
+                && (0..6usize).any(|n| {
+                    window
+                        .try_find(gpui_kit::SharedString::from(format!("link-{n}")))
+                        .is_some_and(|l| l.label() == Some("depends on · Git primer"))
+                })
+        });
+        screen.click("show-graph");
+        screen.until("the graph", |window, _| window.try_find("graph-card").is_some());
+        // Every tag again, around the spike.
+        screen.click("filter-tag");
+        screen.until("the tags", |window, _| window.try_find("filter-tag-menu").is_some());
+        screen.act(|window, cx| {
+            let any = (0..20usize)
+                .find(|i| {
+                    window
+                        .try_find(("filter-tag-choice", *i))
+                        .is_some_and(|c| c.label().is_some_and(|l| !l.starts_with('#')))
+                })
+                .expect("a choice for every tag");
+            window.click(("filter-tag-choice", any), cx)
+        });
+        screen.until("the menu to close", |window, _| {
+            window.try_find("filter-tag-menu").is_none()
+        });
+        screen.click("graph-local");
+        screen.until("the local graph", |window, _| {
+            window
+                .try_find("graph-count")
+                .is_some_and(|c| c.label().is_some_and(|l| !l.starts_with("15 of")))
+        });
+        screen.shoot(snapshots, "graph-labelled-links");
+    }
 }
 
 /// Gives the notes fixed file times a second apart, in the order they were

@@ -22,4 +22,8 @@ pub trait Backend: Send + Sync + 'static {
     fn revisions(&self, note: String) -> Reply<Vec<Revision>>;
     /// A note at one of its commits, beside the version before it.
     fn version(&self, note: String, commit: String) -> Reply<Version>;
+    /// Attaches a file to a note.
+    fn attach(&self, note: String, name: String, bytes: Vec<u8>, place: kb_core::Place) -> Reply<()>;
+    /// The bytes of a file attached to a note.
+    fn attachment(&self, note: String, name: String) -> Reply<Vec<u8>>;
 }

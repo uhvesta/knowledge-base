@@ -22,7 +22,17 @@ tokio = { version = "1", default-features = false, features = ["sync"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = { version = "0.3.107", features = [
+    "Blob",
+    "CssStyleDeclaration",
+    "DataTransfer",
+    "Document",
+    "DragEvent",
+    "Element",
     "EventSource",
+    "File",
+    "FileList",
+    "HtmlElement",
+    "HtmlInputElement",
     "Headers",
     "Location",
     "MessageEvent",

@@ -130,6 +130,8 @@ impl Graph {
                             });
                         }
                     }
+                    // `[[trace.log]]` names an attached file, not a note.
+                    None if crate::attachments::is_file_name(&target) => {}
                     None => graph.broken.push(BrokenLink {
                         from: from.clone(),
                         target,

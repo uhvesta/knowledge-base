@@ -6,6 +6,7 @@
 //! effects send later are reduced by a task on GPUI's foreground executor.
 //! Either way the window redraws once for the change.
 
+mod attachments;
 mod board;
 mod comments;
 mod copy;
@@ -173,6 +174,11 @@ pub struct Workspace {
     /// What tells the window the vault changed (a file watch, a live
     /// connection to the server), kept for as long as the window is open.
     watch: Option<Box<dyn std::any::Any>>,
+    /// Pictures of the open note's attached images, made once each.
+    pictures: std::collections::HashMap<String, Arc<Image>>,
+    /// Opens the browser's file chooser, on the web, where GPUI has none;
+    /// the files come back through `take_files`.
+    picker: Option<Rc<dyn Fn()>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -224,6 +230,8 @@ impl Workspace {
             tag_subscription: None,
             titlebar_press: false,
             watch: None,
+            pictures: Default::default(),
+            picker: None,
             _tasks: tasks,
             _subscriptions: subscriptions,
         }
@@ -293,6 +301,79 @@ impl Workspace {
                 }
             }
         }));
+    }
+
+    /// Has "Add file…" open the browser's chooser, and attaches the files
+    /// that `files` gets, from it or dropped on the page, to the open note.
+    pub fn take_files(
+        &mut self,
+        picker: Rc<dyn Fn()>,
+        mut files: tokio::sync::mpsc::UnboundedReceiver<Vec<(String, Vec<u8>)>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker = Some(picker);
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            while let Some(files) = files.recv().await {
+                if this.update(cx, |this, cx| this.attach_files(files, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Attaches files to the open note.
+    pub fn attach_files(&mut self, files: Vec<(String, Vec<u8>)>, cx: &mut Context<Self>) {
+        let Some(note) = self.read(|s| s.open_detail().map(|d| d.view.note.id.clone())) else {
+            return;
+        };
+        if !files.is_empty() {
+            self.send(Action::Attach { note, files }, cx);
+        }
+    }
+
+    /// "Add file…": the system's file chooser, then the files it picked.
+    pub fn add_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        if let Some(picker) = self.picker.clone() {
+            picker();
+            return;
+        }
+        let Some(note) = self.read(|s| s.open_detail().map(|d| d.view.note.id.clone())) else {
+            return;
+        };
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            this.update(cx, |this, cx| this.attach_paths(note, paths, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Reads files from disk and attaches them to `note`.
+    pub fn attach_paths(&mut self, note: String, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let read = cx.background_executor().spawn(async move {
+            paths
+                .into_iter()
+                .filter(|path| path.is_file())
+                .filter_map(|path| {
+                    let name = path.file_name()?.to_string_lossy().into_owned();
+                    Some((name, std::fs::read(&path).ok()?))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let files = read.await;
+            if !files.is_empty() {
+                this.update(cx, |this, cx| this.send(Action::Attach { note, files }, cx))
+                    .ok();
+            }
+        })
+        .detach();
     }
 
     /// Sends an action to the store, and redraws.
@@ -447,10 +528,31 @@ impl Workspace {
 
     /// Gives the keyboard back to the window once the palette closed.
     fn after_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read(|s| s.palette.is_none()) {
-            self.commands = false;
-            self.focus.focus(window, cx);
+        match self.read(|s| s.palette.as_ref().map(|p| (p.pick.is_some(), p.query.is_empty()))) {
+            None => {
+                self.commands = false;
+                self.focus.focus(window, cx);
+            }
+            // A command opened the note picker: start it empty.
+            Some((true, true)) if self.commands || !self.query.read(cx).value().is_empty() => {
+                self.commands = false;
+                self.query.update(cx, |input, cx| {
+                    input.set_value(String::new(), window, cx);
+                    input.focus(window, cx);
+                });
+            }
+            Some(_) => {}
         }
+    }
+
+    /// Opens the palette to pick the open note's parent or a note to link to.
+    pub fn pick_note(&mut self, pick: crate::model::Pick, window: &mut Window, cx: &mut Context<Self>) {
+        self.commands = false;
+        self.send(Action::PickNote(pick), cx);
+        self.query.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+            input.focus(window, cx);
+        });
     }
 
     /// Backspace in an empty field leaves command mode.
@@ -738,7 +840,8 @@ impl Render for Workspace {
                     _ => Default::default(),
                 };
                 let source = self.source.as_ref().map(|e| &e.input);
-                note::view(&state, blocks, &marks, source, cx).into_any_element()
+                attachments::pictures(&state, &mut self.pictures);
+                note::view(&state, blocks, &marks, source, &self.pictures, cx).into_any_element()
             }
         };
         div()
@@ -946,6 +1049,10 @@ fn titlebar(
                 });
                 if open > 0 {
                     crumbs.push_str(&format!(" · {}", plural(open, "open comment", "open comments")));
+                }
+                let files = state.open_detail().map_or(0, |d| d.attachments.len());
+                if files > 0 {
+                    crumbs.push_str(&format!(" · {}", plural(files, "attachment", "attachments")));
                 }
                 (row.summary.title.clone(), crumbs)
             }

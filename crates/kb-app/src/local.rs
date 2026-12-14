@@ -66,4 +66,12 @@ impl Backend for LocalBackend {
     fn version(&self, note: String, commit: String) -> Reply<Version> {
         self.run(move |vault| screens::version(vault, &note, &commit))
     }
+
+    fn attach(&self, note: String, name: String, bytes: Vec<u8>, place: kb_core::Place) -> Reply<()> {
+        self.run(move |vault| vault.attach(&note, &name, &bytes, place).map(|_| ()))
+    }
+
+    fn attachment(&self, note: String, name: String) -> Reply<Vec<u8>> {
+        self.run(move |vault| vault.read_attachment(&note, &name))
+    }
 }

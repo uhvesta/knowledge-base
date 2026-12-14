@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use super::{ClosePalette, PALETTE, SelectDown, SelectUp, Workspace};
 use crate::assets::icon;
-use crate::model::{Action, Command, ItemKind, PALETTE_ROWS, Scope, State, palette_items};
+use crate::model::{Action, Command, ItemKind, PALETTE_ROWS, Pick, Scope, State, palette_items};
 use crate::theme::*;
 
 pub fn view(
@@ -17,6 +17,7 @@ pub fn view(
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let selected = state.palette.as_ref().map_or(0, |p| p.selected);
+    let pick = state.palette.as_ref().and_then(|p| p.pick);
     let items = palette_items(state);
     let rows = items.into_iter().take(PALETTE_ROWS).enumerate().map(|(index, item)| {
         let chosen = index == selected;
@@ -27,6 +28,11 @@ pub fn view(
                 .bg(color(crate::theme::status(*status).dot))
                 .into_any_element(),
             ItemKind::Command(Command::Open(Scope::Tag(_))) => div().child("#").into_any_element(),
+            ItemKind::Command(Command::MoveUnder(Some(_)) | Command::LinkTo { .. }) => svg()
+                .path(icon("note"))
+                .size(px(14.))
+                .text_color(color(if chosen { WHITE } else { MUTED }))
+                .into_any_element(),
             ItemKind::Command(_) => div().child("›").into_any_element(),
             ItemKind::Note(_) => svg()
                 .path(icon("note"))
@@ -123,6 +129,25 @@ pub fn view(
                         .border_b_1()
                         .border_color(color(PALETTE_LINE))
                         .child(svg().path(icon("search")).size(px(16.)).text_color(color(MUTED)))
+                        .when_some(pick, |d, pick| {
+                            d.child(
+                                div()
+                                    .id("palette-pick")
+                                    .test_support()
+                                    .flex_none()
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded(px(5.))
+                                    .bg(color(NODE_FIRST))
+                                    .text_color(color(ACCENT))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(match pick {
+                                        Pick::Parent => "Move under",
+                                        Pick::Link => "Link to",
+                                    }),
+                            )
+                        })
                         .when(commands, |d| {
                             d.child(
                                 div()
@@ -192,7 +217,11 @@ pub fn view(
                         .text_color(color(MUTED))
                         .child("↑ ↓ to move")
                         .child("⏎ to run")
-                        .child("Type a note name to jump, > for commands, # for tags"),
+                        .child(match pick {
+                            Some(Pick::Parent) => "Pick the note to put this one under",
+                            Some(Pick::Link) => "Type label: note for a labelled link, like blocked by: Sync",
+                            None => "Type a note name to jump, > for commands, # for tags",
+                        }),
                 ),
         )
 }

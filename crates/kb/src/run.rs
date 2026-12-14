@@ -2,7 +2,10 @@
 
 use std::io::Read;
 
-use kb_core::{Actor, Change, Commit, Error, Filter, Graph, Handoff, NewNote, Thread, ThreadState, TreeNode, Vault};
+use kb_core::{
+    Actor, Change, Commit, Error, Filter, Graph, Handoff, NewNote, Place, Placement, Thread, ThreadState, TreeNode,
+    Vault,
+};
 use serde_json::{Value, json};
 
 use crate::cli::{
@@ -35,6 +38,9 @@ pub(crate) enum CliError {
 
     #[error("couldn't find the current folder: {0}")]
     CurrentDir(#[source] std::io::Error),
+
+    #[error("{0}")]
+    Attach(String),
 }
 
 impl CliError {
@@ -225,6 +231,89 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
         Command::Tag(TagCommand::Add { note, tags }) => change(vault.add_tags(note, tags)?, json, "Updated"),
         Command::Tag(TagCommand::Rm { note, tags }) => change(vault.remove_tags(note, tags)?, json, "Updated"),
         Command::Link { from, to, label } => change(vault.link(from, to, label.as_deref())?, json, "Linked"),
+        Command::Attach {
+            note,
+            files,
+            name,
+            link,
+            no_mention,
+        } => {
+            let place = if *no_mention {
+                Place::None
+            } else if *link {
+                Place::Link
+            } else {
+                Place::Embed
+            };
+            if name.is_some() && files.len() > 1 {
+                return Err(CliError::Attach("--name works with one file at a time.".into()));
+            }
+            for file in files {
+                let (bytes, own) = if file.as_os_str() == "-" {
+                    let mut bytes = Vec::new();
+                    std::io::stdin().read_to_end(&mut bytes).map_err(CliError::Stdin)?;
+                    (bytes, None)
+                } else {
+                    let bytes = std::fs::read(file)
+                        .map_err(|e| CliError::Attach(format!("couldn't read {}: {e}", file.display())))?;
+                    (bytes, file.file_name().map(|n| n.to_string_lossy().into_owned()))
+                };
+                let name = name.clone().or(own).ok_or_else(|| {
+                    CliError::Attach("a file from stdin needs a name. Add --name, such as --name fix.diff.".into())
+                })?;
+                let done = vault.attach(note, &name, &bytes, place)?;
+                change(done, json, &format!("Attached {name} to"));
+            }
+        }
+        Command::Detach { note, name } => change(vault.detach(note, name)?, json, &format!("Removed {name} from")),
+        Command::Attachments { note, name: None, .. } => {
+            let files = vault.attachments(note)?;
+            if json {
+                output::json(&files);
+            } else if files.is_empty() {
+                output::line("No files attached.");
+            } else {
+                for file in &files {
+                    let shown = match file.placement {
+                        Placement::Embedded => "in the note",
+                        Placement::Linked => "linked",
+                        Placement::Listed => "listed",
+                    };
+                    output::line(format_args!(
+                        "{:<5} {}  {}  {}  ({})",
+                        file.badge(),
+                        file.name,
+                        kb_core::attachments::human_size(file.size),
+                        shown,
+                        file.path
+                    ));
+                }
+            }
+        }
+        Command::Attachments {
+            note,
+            name: Some(name),
+            out,
+        } => {
+            let bytes = vault.read_attachment(note, name)?;
+            match out {
+                Some(path) => {
+                    std::fs::write(path, &bytes)
+                        .map_err(|e| CliError::Attach(format!("couldn't write {}: {e}", path.display())))?;
+                    if json {
+                        output::json(&json!({ "name": name, "size": bytes.len(), "out": path }));
+                    } else {
+                        output::line(format_args!("Wrote {name} to {}.", path.display()));
+                    }
+                }
+                None => {
+                    use std::io::Write;
+                    std::io::stdout()
+                        .write_all(&bytes)
+                        .map_err(|e| CliError::Attach(format!("couldn't write to stdout: {e}")))?;
+                }
+            }
+        }
         Command::Unlink { from, to, label } => change(vault.unlink(from, to, label.as_deref())?, json, "Unlinked"),
         Command::Move { note, parent } => {
             let parent = (!parent.eq_ignore_ascii_case("none")).then_some(parent.as_str());
@@ -420,7 +509,13 @@ fn show(vault: &Vault, query: &str, at: Option<&str>, json: bool) -> Result<(), 
             print!("{text}");
         }
     } else if json {
-        output::json(&vault.view(query)?);
+        let view = vault.view(query)?;
+        let files = vault.attachments(&view.note.id)?;
+        let mut value = serde_json::to_value(&view).unwrap_or_default();
+        if let Some(map) = value.as_object_mut() {
+            map.insert("attachments".into(), serde_json::to_value(&files).unwrap_or_default());
+        }
+        output::json(&value);
     } else {
         print!("{}", vault.resolve(query)?.note.to_markdown());
     }

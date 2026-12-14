@@ -1,7 +1,7 @@
 //! The app's state and everything that changes it. Views read the state and
 //! send actions; nothing here knows about GPUI, so it's tested on its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kb_core::ops::Op;
@@ -225,6 +225,18 @@ pub struct Palette {
     /// The status a note made from here starts in: the board column the
     /// palette was opened from.
     pub status: Option<Status>,
+    /// The palette picks a note for the open one, rather than opening it.
+    pub pick: Option<Pick>,
+}
+
+/// What the palette picks a note for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// The open note's parent, which places it in the tree.
+    Parent,
+    /// A note for the open one to link to, with an optional label typed
+    /// before a colon: `blocked by: Sync engine`.
+    Link,
 }
 
 /// The comments panel beside a note.
@@ -268,6 +280,20 @@ pub struct State {
     /// The open note shows as its markdown source, to edit, rather than
     /// rendered.
     pub source: bool,
+    /// The attached file picked in the inspector or the note.
+    pub attachment: Option<String>,
+    /// Attached diffs shown side by side rather than unified, by name.
+    pub split: BTreeSet<String>,
+    /// Attached images' bytes, by [`image_key`].
+    pub images: BTreeMap<String, Arc<Vec<u8>>>,
+    /// Files being attached, by name, to show while they upload.
+    pub attaching: Vec<String>,
+}
+
+/// Where an attached image's bytes are kept: the note, the name and the
+/// size, so a replaced file is read again.
+pub fn image_key(note: &str, file: &kb_core::Attachment) -> String {
+    format!("{note}/{}/{}", file.name, file.size)
 }
 
 impl Default for State {
@@ -290,6 +316,10 @@ impl Default for State {
             graph: GraphView::default(),
             comments: CommentsView::default(),
             source: false,
+            attachment: None,
+            split: BTreeSet::new(),
+            images: BTreeMap::new(),
+            attaching: Vec::new(),
         }
     }
 }
@@ -369,6 +399,8 @@ pub enum Action {
     OpenPalette,
     /// Opens the palette to make a note in a status.
     NewNote(Status),
+    /// Opens the palette to pick the open note's parent or a note to link to.
+    PickNote(Pick),
     ClosePalette,
     SetTable(bool),
     PaletteQuery(String),
@@ -407,6 +439,21 @@ pub enum Action {
     PanGraph(f32, f32),
     /// Zooms the graph by this factor.
     ZoomGraph(f32),
+    /// Picks an attached file of the open note, or none.
+    PickAttachment(Option<String>),
+    /// Shows an attached diff side by side (true) or unified.
+    SplitDiff(String, bool),
+    /// Attaches files, by name and bytes, to a note.
+    Attach {
+        note: String,
+        files: Vec<(String, Vec<u8>)>,
+    },
+    /// Removes an attached file from a note.
+    Detach {
+        note: String,
+        name: String,
+    },
+    ImageLoaded(String, Result<Vec<u8>, String>),
 }
 
 /// What the palette can do besides opening a note.
@@ -423,6 +470,15 @@ pub enum Command {
     ToggleSource,
     ToggleSidebar,
     ToggleInspector,
+    /// Opens the palette's note picker.
+    Pick(Pick),
+    /// Puts the open note under this one, or at the top level.
+    MoveUnder(Option<String>),
+    /// Links the open note to this one.
+    LinkTo {
+        to: String,
+        label: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -460,6 +516,9 @@ pub fn palette_items(state: &State) -> Vec<Item> {
         return Vec::new();
     };
     let query = palette.query.trim_start();
+    if let Some(pick) = palette.pick {
+        return picks(state, pick, query);
+    }
     if let Some(rest) = query.strip_prefix('>') {
         return commands(state, rest);
     }
@@ -576,6 +635,24 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
         ));
         all.push((
             Item {
+                kind: ItemKind::Command(Command::Pick(Pick::Parent)),
+                label: "Move under…".into(),
+                detail: "this note".into(),
+                shortcut: "",
+            },
+            "parent tree folder move nest",
+        ));
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::Pick(Pick::Link)),
+                label: "Link to…".into(),
+                detail: "this note".into(),
+                shortcut: "",
+            },
+            "link connect relate edge blocked depends label graph",
+        ));
+        all.push((
+            Item {
                 kind: ItemKind::Command(Command::ToggleSource),
                 label: if state.source { "Show rendered" } else { "Edit source" }.into(),
                 detail: "this note".into(),
@@ -614,6 +691,100 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored.into_iter().map(|(_, _, item)| item).collect()
+}
+
+/// A typed link's label and the note it names: `blocked by: Sync` is
+/// the label "blocked by" and the query "Sync".
+pub fn split_label(query: &str) -> (Option<String>, &str) {
+    match query.split_once(':') {
+        Some((label, rest)) if !label.trim().is_empty() => (Some(label.trim().to_string()), rest.trim_start()),
+        _ => (None, query.trim_start()),
+    }
+}
+
+/// The notes under `id` in the tree, at any depth.
+fn descendants(tree: &[TreeNode], id: &str) -> Vec<String> {
+    fn all(nodes: &[TreeNode], out: &mut Vec<String>) {
+        for node in nodes {
+            out.push(node.note.id.clone());
+            all(&node.children, out);
+        }
+    }
+    fn find<'a>(nodes: &'a [TreeNode], id: &str) -> Option<&'a TreeNode> {
+        nodes.iter().find_map(|n| {
+            if n.note.id == id {
+                Some(n)
+            } else {
+                find(&n.children, id)
+            }
+        })
+    }
+    let mut out = Vec::new();
+    if let Some(node) = find(tree, id) {
+        all(&node.children, &mut out);
+    }
+    out
+}
+
+/// The palette's rows while it picks a note for the open one.
+fn picks(state: &State, pick: Pick, query: &str) -> Vec<Item> {
+    let (Some(library), Some(open)) = (&state.library, state.selected.as_deref()) else {
+        return Vec::new();
+    };
+    let (label, query) = match pick {
+        Pick::Parent => (None, query),
+        Pick::Link => split_label(query),
+    };
+    let hits = state.palette.as_ref().map_or(&[][..], |p| &p.hits[..]);
+    let hits: Vec<SearchHit> = if label.is_some() { Vec::new() } else { hits.to_vec() };
+    let mut skip = descendants(&library.tree, open);
+    skip.push(open.to_string());
+    let parent = library.parents.get(open);
+    let mut items: Vec<Item> = notes(library, query, &hits)
+        .into_iter()
+        .filter_map(|item| {
+            let ItemKind::Note(id) = &item.kind else { return None };
+            match pick {
+                Pick::Parent if skip.contains(id) => None,
+                Pick::Parent => Some(Item {
+                    detail: if parent == Some(id) {
+                        "its parent now".into()
+                    } else {
+                        item.detail.clone()
+                    },
+                    kind: ItemKind::Command(Command::MoveUnder(Some(id.clone()))),
+                    ..item
+                }),
+                Pick::Link if id == open => None,
+                Pick::Link => Some(Item {
+                    detail: match &label {
+                        Some(label) => format!("as “{label}”"),
+                        None => item.detail.clone(),
+                    },
+                    kind: ItemKind::Command(Command::LinkTo {
+                        to: id.clone(),
+                        label: label.clone(),
+                    }),
+                    ..item
+                }),
+            }
+        })
+        .collect();
+    if pick == Pick::Parent
+        && parent.is_some()
+        && score(&words(query), "top level no parent none") == words(query).len()
+    {
+        items.insert(
+            0,
+            Item {
+                kind: ItemKind::Command(Command::MoveUnder(None)),
+                label: "Top level".into(),
+                detail: "no parent".into(),
+                shortcut: "",
+            },
+        );
+    }
+    items
 }
 
 fn tags(library: &Library, query: &str) -> Vec<Item> {
@@ -796,6 +967,15 @@ impl App {
             }
             ItemKind::Command(Command::ToggleSidebar) => self.reduce(state, Action::ToggleSidebar),
             ItemKind::Command(Command::ToggleInspector) => self.reduce(state, Action::ToggleInspector),
+            ItemKind::Command(Command::Pick(pick)) => self.reduce(state, Action::PickNote(pick)),
+            ItemKind::Command(Command::MoveUnder(parent)) => match state.selected.clone() {
+                Some(note) => self.reduce(state, Action::Apply(Op::Move { note, parent })),
+                None => Effect::none(),
+            },
+            ItemKind::Command(Command::LinkTo { to, label }) => match state.selected.clone() {
+                Some(from) => self.reduce(state, Action::Apply(Op::Link { from, to, label })),
+                None => Effect::none(),
+            },
         }
     }
 
@@ -959,10 +1139,29 @@ impl Reducer for App {
                 }
             }
             Action::DetailLoaded(id, Ok(detail)) => {
-                if state.selected.as_ref() == Some(&id) {
-                    state.detail = Some(detail);
+                if state.selected.as_ref() != Some(&id) {
+                    return Effect::none();
                 }
-                Effect::none()
+                if state.detail.as_ref().map(|d| &d.view.note.id) != Some(&id) {
+                    state.attachment = None;
+                }
+                let images: Vec<Effect<Action>> = detail
+                    .attachments
+                    .iter()
+                    .filter(|file| file.kind == kb_core::AttachmentKind::Image)
+                    .map(|file| (image_key(&id, file), file.name.clone()))
+                    .filter(|(key, _)| !state.images.contains_key(key))
+                    .map(|(key, name)| {
+                        let backend = self.backend.clone();
+                        let note = id.clone();
+                        Effect::future(async move {
+                            let bytes = backend.attachment(note, name).await;
+                            Action::ImageLoaded(key, bytes)
+                        })
+                    })
+                    .collect();
+                state.detail = Some(detail);
+                Effect::merge(images)
             }
             Action::DetailLoaded(id, Err(error)) => {
                 if state.selected.as_ref() == Some(&id) {
@@ -1117,13 +1316,59 @@ impl Reducer for App {
                 let backend = self.backend.clone();
                 Effect::future(async move { Action::Applied(backend.apply(op).await) })
             }
+            Action::PickAttachment(name) => {
+                state.attachment = name;
+                Effect::none()
+            }
+            Action::SplitDiff(name, split) => {
+                if split {
+                    state.split.insert(name);
+                } else {
+                    state.split.remove(&name);
+                }
+                Effect::none()
+            }
+            Action::Attach { note, files } => {
+                if files.is_empty() {
+                    return Effect::none();
+                }
+                state.attaching = files.iter().map(|(name, _)| name.clone()).collect();
+                state.attachment = files.last().map(|(name, _)| name.clone());
+                let backend = self.backend.clone();
+                Effect::future(async move {
+                    for (name, bytes) in files {
+                        let place = match kb_core::AttachmentKind::of(&name) {
+                            kb_core::AttachmentKind::Diff | kb_core::AttachmentKind::Image => kb_core::Place::Embed,
+                            _ => kb_core::Place::Link,
+                        };
+                        if let Err(error) = backend.attach(note.clone(), name, bytes, place).await {
+                            return Action::Applied(Err(error));
+                        }
+                    }
+                    Action::Applied(Ok(()))
+                })
+            }
+            Action::Detach { note, name } => {
+                if state.attachment.as_ref() == Some(&name) {
+                    state.attachment = None;
+                }
+                self.reduce(state, Action::Apply(Op::Detach { note, name }))
+            }
+            Action::ImageLoaded(key, Ok(bytes)) => {
+                state.images.insert(key, Arc::new(bytes));
+                Effect::none()
+            }
+            // The figure says the picture couldn't be read.
+            Action::ImageLoaded(_, Err(_)) => Effect::none(),
             Action::Applied(Ok(())) => {
+                state.attaching.clear();
                 if !state.load_failed {
                     state.error = None;
                 }
                 self.reduce(state, Action::VaultChanged)
             }
             Action::Applied(Err(error)) => {
+                state.attaching.clear();
                 state.error = Some(error);
                 state.opening = None;
                 // Put back what was shown ahead of the write.
@@ -1136,6 +1381,16 @@ impl Reducer for App {
             Action::NewNote(status) => {
                 state.palette = Some(Palette {
                     status: Some(status),
+                    ..Palette::default()
+                });
+                Effect::none()
+            }
+            Action::PickNote(pick) => {
+                if state.selected.is_none() {
+                    return Effect::none();
+                }
+                state.palette = Some(Palette {
+                    pick: Some(pick),
                     ..Palette::default()
                 });
                 Effect::none()
@@ -1307,7 +1562,8 @@ impl Reducer for App {
             Action::ShowGraph => {
                 state.route = Route::Graph;
                 let graph = &mut state.graph;
-                if graph.selected.is_none() {
+                // The graph opens on the note that's open.
+                if state.selected.is_some() {
                     graph.selected = state.selected.clone();
                 }
                 if graph.focus.is_none() {

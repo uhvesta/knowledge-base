@@ -6,6 +6,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
@@ -52,6 +53,9 @@ pub fn start() {
                     if let Some((changes, receiver)) = changes() {
                         workspace.listen(Box::new(changes), receiver, cx);
                     }
+                    if let Some((picker, receiver)) = files() {
+                        workspace.take_files(picker, receiver, cx);
+                    }
                     if let Some(title) = open {
                         workspace.send(kb_app::model::Action::Open(title), cx);
                     }
@@ -78,12 +82,12 @@ impl Transport for Fetch {
         request("GET", path, None)
     }
 
-    fn post(&self, path: String, body: String) -> Reply<Response> {
-        request("POST", path, Some(body))
+    fn post(&self, path: String, body: Vec<u8>, content_type: &'static str) -> Reply<Response> {
+        request("POST", path, Some((body, content_type)))
     }
 }
 
-fn request(method: &'static str, path: String, body: Option<String>) -> Reply<Response> {
+fn request(method: &'static str, path: String, body: Option<(Vec<u8>, &'static str)>) -> Reply<Response> {
     Box::pin(OneThread(async move {
         let failed = |error: JsValue| {
             let detail = error.as_string().unwrap_or_else(|| format!("{error:?}"));
@@ -92,11 +96,11 @@ fn request(method: &'static str, path: String, body: Option<String>) -> Reply<Re
         let init = web_sys::RequestInit::new();
         init.set_method(method);
         init.set_credentials(web_sys::RequestCredentials::SameOrigin);
-        if let Some(body) = body {
+        if let Some((body, content_type)) = body {
             let headers = web_sys::Headers::new().map_err(failed)?;
-            headers.set("Content-Type", "application/json").map_err(failed)?;
+            headers.set("Content-Type", content_type).map_err(failed)?;
             init.set_headers(&headers);
-            init.set_body(&JsValue::from_str(&body));
+            init.set_body(&js_sys::Uint8Array::from(body.as_slice()));
         }
         let window = web_sys::window().ok_or("no browser window")?;
         let response: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(&path, &init))
@@ -104,10 +108,12 @@ fn request(method: &'static str, path: String, body: Option<String>) -> Reply<Re
             .map_err(failed)?
             .dyn_into()
             .map_err(failed)?;
-        let text = JsFuture::from(response.text().map_err(failed)?).await.map_err(failed)?;
+        let buffer = JsFuture::from(response.array_buffer().map_err(failed)?)
+            .await
+            .map_err(failed)?;
         Ok(Response {
             status: response.status(),
-            body: text.as_string().unwrap_or_default(),
+            body: js_sys::Uint8Array::new(&buffer).to_vec(),
         })
     }))
 }
@@ -146,6 +152,79 @@ fn changes() -> Option<(Changes, tokio::sync::mpsc::UnboundedReceiver<()>)> {
         },
         receiver,
     ))
+}
+
+/// Files by name, with their bytes.
+type Picked = Vec<(String, Vec<u8>)>;
+type Files = tokio::sync::mpsc::UnboundedSender<Picked>;
+/// Opens the file chooser; what it picks comes on the receiver.
+type Chooser = (Rc<dyn Fn()>, tokio::sync::mpsc::UnboundedReceiver<Picked>);
+
+/// The page's way in for files: a hidden file chooser that "Add file…"
+/// opens, and files dropped anywhere on the page. Both go to the open note.
+fn files() -> Option<Chooser> {
+    let window = web_sys::window()?;
+    let document = window.document()?;
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+
+    let input: web_sys::HtmlInputElement = document.create_element("input").ok()?.dyn_into().ok()?;
+    input.set_type("file");
+    input.set_multiple(true);
+    input.style().set_property("display", "none").ok()?;
+    document.body()?.append_child(&input).ok()?;
+    let chosen = {
+        let input = input.clone();
+        let sender = sender.clone();
+        Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            if let Some(list) = input.files() {
+                read(list, sender.clone());
+            }
+            input.set_value("");
+        })
+    };
+    input
+        .add_event_listener_with_callback("change", chosen.as_ref().unchecked_ref())
+        .ok()?;
+    chosen.forget();
+
+    // Dropping a file on the page attaches it, rather than opening it.
+    let over = Closure::<dyn FnMut(web_sys::DragEvent)>::new(|event: web_sys::DragEvent| event.prevent_default());
+    document
+        .add_event_listener_with_callback("dragover", over.as_ref().unchecked_ref())
+        .ok()?;
+    over.forget();
+    let dropped = Closure::<dyn FnMut(web_sys::DragEvent)>::new(move |event: web_sys::DragEvent| {
+        event.prevent_default();
+        if let Some(list) = event.data_transfer().and_then(|t| t.files()) {
+            read(list, sender.clone());
+        }
+    });
+    document
+        .add_event_listener_with_callback("drop", dropped.as_ref().unchecked_ref())
+        .ok()?;
+    dropped.forget();
+
+    let picker: Rc<dyn Fn()> = Rc::new(move || input.click());
+    Some((picker, receiver))
+}
+
+/// Reads the files' bytes, then hands them on together.
+fn read(list: web_sys::FileList, sender: Files) {
+    let files: Vec<web_sys::File> = (0..list.length()).filter_map(|i| list.get(i)).collect();
+    if files.is_empty() {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut out = Vec::new();
+        for file in files {
+            if let Ok(buffer) = JsFuture::from(file.array_buffer()).await {
+                out.push((file.name(), js_sys::Uint8Array::new(&buffer).to_vec()));
+            }
+        }
+        if !out.is_empty() {
+            let _ = sender.send(out);
+        }
+    });
 }
 
 /// The store wants `Send` futures; the browser's aren't. This build has one

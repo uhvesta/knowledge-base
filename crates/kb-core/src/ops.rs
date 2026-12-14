@@ -130,6 +130,12 @@ pub enum Op {
         #[serde(default)]
         note: Option<String>,
     },
+    /// Removes an attached file. Files go on with `POST /api/attach`, which
+    /// takes the bytes as they are.
+    Detach {
+        note: String,
+        name: String,
+    },
 }
 
 fn change(change: Change) -> Value {
@@ -204,5 +210,6 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
         Op::ResolveThread { thread, resolved, note } => {
             serde_json::to_value(vault.resolve_thread(&thread, resolved, note.as_deref())?).unwrap_or(Value::Null)
         }
+        Op::Detach { note, name } => change(vault.detach(&note, &name)?),
     })
 }

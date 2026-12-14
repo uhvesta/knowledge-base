@@ -118,6 +118,8 @@ pub fn change(subject: &str, title: &str) -> String {
         "shelve" => "Shelved".into(),
         "resume" => "Resumed".into(),
         "comment" => "Comment".into(),
+        "attach" => format!("Attached {rest}"),
+        "detach" => format!("Removed {rest}"),
         "undo" => {
             let undone = change(rest, title);
             let mut chars = undone.chars();

@@ -538,3 +538,40 @@ fn two_handles_on_one_vault_keep_each_others_commits() {
         assert!(titles.contains(&title.to_string()), "{titles:?}");
     }
 }
+
+#[test]
+fn a_file_attaches_to_a_note_with_a_commit_and_comes_off_again() {
+    let (dir, vault) = vault();
+    let id = new(&vault, "Sync engine design");
+    let diff = b"--- a/merge.rs\n+++ b/merge.rs\n@@ -1 +1,2 @@\n-old\n+new\n+more\n";
+    let change = vault.attach(&id, "merge.diff", diff, kb_core::Place::Embed).unwrap();
+    assert!(change.commit.is_some());
+    assert!(change.note.note.body().contains("![[merge.diff]]"));
+    let path = dir.path().join(format!(".kb/attachments/{id}/merge.diff"));
+    assert_eq!(std::fs::read(&path).unwrap(), diff);
+
+    vault
+        .attach(&id, "trace.log", b"line one\n", kb_core::Place::None)
+        .unwrap();
+    let files = vault.attachments(&id).unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].name, "merge.diff");
+    assert_eq!(files[0].placement, kb_core::Placement::Embedded);
+    assert_eq!((files[0].added, files[0].removed), (Some(2), Some(1)));
+    assert_eq!(files[1].placement, kb_core::Placement::Listed);
+    assert_eq!(vault.read_attachment(&id, "trace.log").unwrap(), b"line one\n");
+
+    // Both show in the note's history, and neither is a broken link.
+    let stored = vault.resolve(&id).unwrap();
+    let log = vault.log(Some(&stored), 10).unwrap();
+    assert!(log[0].summary.starts_with("attach: Sync engine design trace.log"));
+    assert!(log[1].summary.starts_with("attach: Sync engine design merge.diff"));
+    assert!(vault.view(&id).unwrap().broken_links.is_empty());
+
+    let change = vault.detach(&id, "merge.diff").unwrap();
+    assert!(!change.note.note.body().contains("merge.diff"));
+    assert!(!path.exists());
+    assert_eq!(vault.attachments(&id).unwrap().len(), 1);
+    assert!(matches!(vault.detach(&id, "merge.diff"), Err(Error::NotFound { .. })));
+    assert!(vault.attach(&id, "../x", b"", kb_core::Place::None).is_err());
+}

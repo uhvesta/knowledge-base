@@ -1213,3 +1213,162 @@ fn escape_and_a_second_press_close_the_copy_menu(cx: &mut TestAppContext) {
         window.try_find("copy-menu").is_none()
     });
 }
+
+fn open_spike(app: &Harness, cx: &mut TestAppContext) {
+    let id = app.id("Conflict resolution spike");
+    app.act(cx, |window, cx| {
+        window.click(SharedString::from(format!("note-{id}")), cx)
+    });
+    app.until_open(cx, "Conflict resolution spike");
+    app.until(cx, "the attachments", |window, _| {
+        window.try_find("attachment-2").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn attached_files_show_in_the_note_and_the_inspector(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_spike(&app, cx);
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("attachments").label(), Some("Attachments · 3"));
+        // In the order the note mentions them.
+        assert_eq!(window.find("attachment-0").label(), Some("frontmatter-merge.diff"));
+        assert_eq!(window.find("attachment-1").label(), Some("conflict-banner.png"));
+        assert_eq!(window.find("attachment-2").label(), Some("sync-trace.log"));
+        assert!(window.try_find("figure-frontmatter-merge.diff").is_some());
+        assert!(window.try_find("figure-conflict-banner.png").is_some());
+        assert!(window.find("crumbs").label().unwrap().ends_with("· 3 attachments"));
+    });
+    app.until(cx, "the picture", |window, _| {
+        window.try_find("picture-conflict-banner.png").is_some()
+    });
+
+    // The diff side by side, and back.
+    app.act(cx, |window, cx| window.click("diff-split-frontmatter-merge.diff", cx));
+    app.until(cx, "the split diff", |window, _| {
+        window
+            .try_find("diff-split-frontmatter-merge.diff")
+            .is_some_and(|b| b.checked() == Some(true))
+    });
+
+    // Picking a file, then removing it, commits and takes its reference out.
+    app.act(cx, |window, cx| window.click("attachment-0", cx));
+    app.until(cx, "the remove button", |window, _| {
+        window.try_find("remove-attachment-0").is_some()
+    });
+    app.act(cx, |window, cx| window.click("remove-attachment-0", cx));
+    app.until(cx, "the diff to go", |window, _| {
+        window.try_find("figure-frontmatter-merge.diff").is_none()
+            && window.find("attachments").label() == Some("Attachments · 2")
+    });
+    assert!(!app.file("Conflict resolution spike").contains("frontmatter-merge.diff"));
+    let id = app.id("Conflict resolution spike");
+    assert!(
+        !app.root()
+            .join(format!(".kb/attachments/{id}/frontmatter-merge.diff"))
+            .exists()
+    );
+}
+
+#[gpui_kit::test]
+fn files_dropped_or_picked_attach_to_the_open_note(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_spike(&app, cx);
+    let file = app.root().join("..").join("notes-from-call.txt");
+    std::fs::write(&file, "Ship the merge fix first.\n").unwrap();
+    let id = app.id("Conflict resolution spike");
+    let workspace = app.workspace.clone();
+    cx.update(|cx| workspace.update(cx, |this, cx| this.attach_paths(id.clone(), vec![file.clone()], cx)));
+    app.until(cx, "the new file", |window, _| {
+        window
+            .try_find("attachment-3")
+            .is_some_and(|r| r.label() == Some("notes-from-call.txt"))
+    });
+    // A text file is linked, not embedded.
+    app.until_file(cx, "Conflict resolution spike", "[[notes-from-call.txt]]");
+    assert!(
+        !app.file("Conflict resolution spike")
+            .contains("![[notes-from-call.txt]]")
+    );
+    let stored = app.root().join(format!(".kb/attachments/{id}/notes-from-call.txt"));
+    assert_eq!(std::fs::read_to_string(stored).unwrap(), "Ship the merge fix first.\n");
+    std::fs::remove_file(file).ok();
+}
+
+#[gpui_kit::test]
+fn the_inspector_moves_a_note_and_adds_a_labelled_link(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("link-parent").label(), Some("Knowledge base app"));
+    });
+
+    // Move "Sync engine design" under "Projects".
+    app.act(cx, |window, cx| window.click("change-parent", cx));
+    app.until(cx, "the picker", |window, _| window.try_find("palette-pick").is_some());
+    app.act(cx, |window, cx| window.input("Projects", cx));
+    app.until(cx, "Projects in the picker", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .is_some_and(|r| r.label() == Some("Projects"))
+    });
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until(cx, "the new parent", |window, _| {
+        window
+            .try_find("link-parent")
+            .is_some_and(|l| l.label() == Some("Projects"))
+    });
+
+    assert_eq!(
+        app.vault().view("Sync engine design").unwrap().parent.unwrap().title,
+        "Projects"
+    );
+
+    // Its own children can't be its parent.
+    app.act(cx, |window, cx| window.click("change-parent", cx));
+    app.until(cx, "the picker", |window, _| window.try_find("palette-pick").is_some());
+    app.act(cx, |window, cx| window.input("Sync engine", cx));
+    app.until(cx, "the rows", |window, _| {
+        window.try_find(("palette-row", 0usize)).is_some()
+    });
+    app.act(cx, |window, _| {
+        let labels: Vec<String> = (0..8usize)
+            .filter_map(|i| {
+                window
+                    .try_find(("palette-row", i))
+                    .and_then(|r| r.label().map(str::to_string))
+            })
+            .collect();
+        assert!(!labels.contains(&"Sync engine design".to_string()), "{labels:?}");
+    });
+    app.act(cx, |window, cx| window.press("escape", cx));
+    app.until(cx, "the picker to close", |window, _| {
+        window.try_find("palette-pick").is_none()
+    });
+
+    // A labelled link, typed as "label: note".
+    app.act(cx, |window, cx| window.click("add-link", cx));
+    app.until(cx, "the picker", |window, _| window.try_find("palette-pick").is_some());
+    app.act(cx, |window, cx| window.input("depends on: Git primer", cx));
+    app.until(cx, "Git primer in the picker", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .is_some_and(|r| r.label() == Some("Git primer"))
+    });
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until_file(cx, "Sync engine design", "depends on");
+    let view = app.vault().view("Sync engine design").unwrap();
+    assert!(
+        view.links
+            .iter()
+            .any(|l| l.note.title == "Git primer" && l.label.as_deref() == Some("depends on")),
+        "{:?}",
+        view.links
+    );
+    app.until(cx, "the link in the inspector", |window, _| {
+        (0..6usize).any(|n| {
+            window
+                .try_find(SharedString::from(format!("link-{n}")))
+                .is_some_and(|l| l.label() == Some("depends on · Git primer"))
+        })
+    });
+}
