@@ -19,6 +19,7 @@ use crate::history::{Commit, History, unified_diff};
 use crate::note::{Note, NoteSummary, RESERVED_FIELDS};
 use crate::search::{SearchHit, search};
 use crate::status::Status;
+use crate::view::NoteView;
 
 /// The section `kb shelve` appends handoffs to.
 pub const HANDOFF_SECTION: &str = "Where I left off";
@@ -251,10 +252,23 @@ impl Vault {
     /// Every note in the vault, sorted by path. Hidden folders such as
     /// `.git` and `.kb` are skipped.
     pub fn notes(&self) -> Result<Vec<StoredNote>, Error> {
+        self.note_paths()?.iter().map(|path| self.read(path)).collect()
+    }
+
+    /// The paths of every note, relative to the root, with `/` separators,
+    /// sorted. Hidden folders such as `.kb/` and `.git/` are skipped.
+    pub fn note_paths(&self) -> Result<Vec<String>, Error> {
         let mut paths = Vec::new();
         collect_markdown(&self.root, &self.root, &mut paths)?;
         paths.sort();
-        paths.iter().map(|path| self.read(path)).collect()
+        Ok(paths)
+    }
+
+    /// A note with everything a reader needs: its frontmatter, body, place
+    /// in the tree, links and backlinks.
+    pub fn view(&self, query: &str) -> Result<NoteView, Error> {
+        let stored = self.resolve(query)?;
+        Ok(NoteView::build(&stored, &self.graph()?))
     }
 
     /// Reads one note by its path relative to the root.

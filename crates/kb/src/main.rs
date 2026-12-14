@@ -1,6 +1,7 @@
 mod cli;
 mod output;
 mod run;
+mod serve;
 mod skills;
 
 use std::process::ExitCode;

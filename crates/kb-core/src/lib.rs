@@ -14,6 +14,7 @@ mod note;
 mod search;
 mod status;
 mod vault;
+mod view;
 
 pub use actor::Actor;
 pub use comments::{Comment, CommentEvent, CommentEventKind, Thread, ThreadState};
@@ -29,3 +30,4 @@ pub use vault::{
     AGENTS_FILE, Change, Filter, HANDOFF_SECTION, Handoff, KB_DIR, LinkedNote, NewNote, ResumePack, StoredNote, Vault,
     slug,
 };
+pub use view::{LinkView, NoteView};
