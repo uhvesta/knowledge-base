@@ -4204,6 +4204,7 @@ name = "knowledge-base-app"
 version = "0.0.1"
 dependencies = [
  "axum",
+ "embed-resource",
  "gpui-kit",
  "gpui-kit-assets",
  "http-body-util",

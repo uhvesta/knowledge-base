@@ -1,0 +1,147 @@
+name: Release
+
+# A tag like v0.1.0 builds every download and puts them on a draft GitHub
+# Release, which stays private until someone publishes it. Running the
+# workflow by hand, or a pull request that changes how downloads are made,
+# builds the same files as workflow artifacts, with no release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package.sh
+      - scripts/build-web.sh
+      - crates/kb-app/bundle/**
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    name: Web app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: The tag matches the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "The tag is ${GITHUB_REF_NAME}, but Cargo.toml says $version." >&2
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - run: scripts/build-web.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: target/web
+
+  build:
+    name: ${{ matrix.what }} (${{ matrix.target }})
+    needs: web
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, what: kb and app }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, what: kb and app }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, what: kb and app }
+          - { os: macos-latest, target: aarch64-apple-darwin, what: kb }
+          - { os: macos-latest, target: x86_64-apple-darwin, what: kb }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install the desktop app's Linux libraries
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype-dev
+          libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libwayland-dev
+      - uses: actions/download-artifact@v5
+        with:
+          name: web
+          path: target/web
+      - run: scripts/package.sh cli ${{ matrix.target }}
+      - name: kb runs and serves the web app it carries
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: |
+          kb=$PWD/target/${{ matrix.target }}/release/kb
+          "$kb" --version
+          vault=$(mktemp -d)
+          cd "$vault"
+          "$kb" init
+          "$kb" serve --port 47900 --token release-check &
+          server=$!
+          for _ in $(seq 30); do curl -sf -o /dev/null http://127.0.0.1:47900/ && break; sleep 1; done
+          curl -sf -H "Accept-Encoding: gzip" -o /dev/null -w "%{content_type}\n" http://127.0.0.1:47900/kb_bg.wasm \
+            | grep -q application/wasm
+          kill "$server"
+      - if: runner.os != 'macOS'
+        run: scripts/package.sh app ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  macos-app:
+    name: Desktop app (macOS)
+    needs: web
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v5
+        with:
+          name: web
+          path: target/web
+      - run: scripts/package.sh macos-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-app
+          path: dist/*
+
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, macos-app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY" --draft --verify-tag
+          --title "Knowledge Base ${GITHUB_REF_NAME#v}" --generate-notes

@@ -37,6 +37,10 @@ tempfile = "3"
 thiserror = "2"
 ulid = "1"
 
+# Release downloads carry no symbol tables.
+[profile.release]
+strip = "symbols"
+
 # The browser build: one module, optimised for size since every visit
 # downloads it. build-web.sh drops its names.
 [profile.web]
@@ -46,3 +50,5 @@ lto = true
 codegen-units = 1
 panic = "abort"
 debug = false
+# wasm-bindgen needs the module's sections; build-web.sh drops names.
+strip = false
