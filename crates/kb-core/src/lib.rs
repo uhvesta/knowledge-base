@@ -17,6 +17,7 @@ mod vault;
 mod view;
 
 pub mod ops;
+pub mod screens;
 
 pub use actor::Actor;
 pub use comments::{Comment, CommentEvent, CommentEventKind, Thread, ThreadState};

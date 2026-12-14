@@ -593,7 +593,7 @@ fn rendered(blocks: &[Block], cx: &mut Context<Workspace>) -> impl IntoElement {
     let children: Vec<AnyElement> = blocks
         .iter()
         .enumerate()
-        .map(|(index, block)| super::note::block(None, index, block, cx))
+        .map(|(index, block)| super::note::block(None, index, block, &[], cx))
         .collect();
     div()
         .id("rendered")

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, HeadlessAppContext, Window, px, size};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, HeadlessAppContext, Window, point, px, size};
 use kb_app::local::LocalBackend;
 use kb_app::ui::{self, Workspace};
 use kb_core::Actor;
@@ -71,7 +71,7 @@ fn main() {
     let handle = runtime.handle().clone();
     let window: AnyWindowHandle = cx
         .open_window(size(px(1280.), px(800.)), |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(backend, &handle, window, cx));
+            let workspace = cx.new(|cx| Workspace::new(backend, kb_app::spawn_on(&handle), window, cx));
             cx.new(|cx| gpui_kit::base::Root::new(workspace, window, cx))
         })
         .expect("open an offscreen window")
@@ -110,6 +110,42 @@ fn main() {
     });
     shoot(&mut cx, "palette");
     act(&mut cx, window, |window, cx| window.press("escape", cx));
+
+    act(&mut cx, window, |window, cx| window.click("show-comments", cx));
+    until(&mut cx, window, "the comments", |window, _| {
+        window.try_find("comments").is_some() && window.try_find("show-resolved").is_some()
+    });
+    shoot(&mut cx, "comments");
+    act(&mut cx, window, |window, cx| {
+        let text = window.find("text-1").bounds();
+        let line = text.origin.y + px(12.);
+        window.drag(
+            point(text.origin.x + px(4.), line),
+            point(text.origin.x + px(330.), line),
+            cx,
+        )
+    });
+    until(&mut cx, window, "the selection's toolbar", |window, _| {
+        window.try_find("selection-comment").is_some()
+    });
+    shoot(&mut cx, "comment-selection");
+    act(&mut cx, window, |window, cx| window.click("selection-comment", cx));
+    act(&mut cx, window, |window, cx| {
+        window.input("Is this per vault or per note?", cx)
+    });
+    until(&mut cx, window, "a new comment", |window, _| {
+        window.try_find("new-comment").is_some()
+    });
+    shoot(&mut cx, "comment-new");
+    act(&mut cx, window, |window, cx| window.click("cancel-comment", cx));
+    act(&mut cx, window, |window, cx| window.click("show-comments", cx));
+
+    act(&mut cx, window, |window, cx| window.click("view-source", cx));
+    until(&mut cx, window, "the source", |window, _| {
+        window.try_find("source").is_some()
+    });
+    shoot(&mut cx, "source");
+    act(&mut cx, window, |window, cx| window.click("view-rendered", cx));
 
     act(&mut cx, window, |window, cx| window.click("open-history", cx));
     until(&mut cx, window, "the history", |window, _| {
@@ -159,4 +195,18 @@ fn main() {
         window.try_find("board-table").is_some()
     });
     shoot(&mut cx, "table");
+
+    let welcome: AnyWindowHandle = cx
+        .open_window(size(px(560.), px(400.)), |window, cx| {
+            let welcome = cx.new(|_| kb_app::ui::welcome::Welcome::new(Actor::Human("jeff".into()), |_, _, _| {}));
+            cx.new(|cx| gpui_kit::base::Root::new(welcome, window, cx))
+        })
+        .expect("open an offscreen window")
+        .into();
+    cx.update_window(welcome, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let image = cx.capture_screenshot(welcome).expect("offscreen rendering");
+    let path = out.join("welcome.png");
+    image.save(&path).expect("save the screenshot");
+    println!("{}", path.display());
 }

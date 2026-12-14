@@ -108,7 +108,7 @@ fn open(cx: &mut TestAppContext) -> Harness {
     let handle = runtime.handle().clone();
     let mut content = None;
     let window = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(backend, &handle, window, cx));
+        let workspace = cx.new(|cx| Workspace::new(backend, kb_app::spawn_on(&handle), window, cx));
         content = Some(workspace.clone());
         gpui_kit::base::Root::new(workspace, window, cx)
     });
@@ -207,6 +207,17 @@ fn the_inspector_adds_a_tag(cx: &mut TestAppContext) {
         app.act(cx, |window, _| window.try_find("tag-input").is_none()),
         "the field closes"
     );
+}
+
+#[gpui_kit::test]
+fn a_link_in_the_text_opens_its_note(cx: &mut TestAppContext) {
+    let app = open(cx);
+    // "Git primer", at the end of the opening paragraph's second line. A
+    // drag that doesn't move is a click with frames between the press and
+    // the release, as in the app.
+    let at = app.act(cx, |window, _| window.find("text-1").bounds().origin) + gpui_kit::point(px(560.), px(34.));
+    app.act(cx, |window, cx| window.drag(at, at, cx));
+    app.until_open(cx, "Git primer");
 }
 
 #[gpui_kit::test]
@@ -785,4 +796,352 @@ fn the_graph_zooms_and_drags(cx: &mut TestAppContext) {
         window.click_at("graph", gpui_kit::point(px(320.), px(560.)), cx)
     });
     app.until(cx, "no pick", |window, _| window.try_find("graph-card").is_none());
+}
+
+/// The note's threads as the vault has them, open ones first.
+fn threads(app: &Harness, title: &str) -> Vec<kb_core::Thread> {
+    let mut threads = app.vault().comments(&app.id(title)).unwrap();
+    threads.sort_by_key(|t| (t.state == kb_core::ThreadState::Resolved, t.position));
+    threads
+}
+
+fn open_comments(cx: &mut TestAppContext) -> Harness {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("show-comments", cx));
+    app.until(cx, "the comments", |window, _| {
+        window.try_find("comments-open").is_some()
+    });
+    app
+}
+
+fn comments_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-shift-m"
+    } else {
+        "ctrl-shift-m"
+    }
+}
+
+#[gpui_kit::test]
+fn the_comments_panel_lists_the_open_threads(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, _| {
+        let crumbs = label(window, "crumbs").unwrap_or_default();
+        assert!(crumbs.ends_with(" · 2 open comments"), "{crumbs}");
+        assert!(window.try_find("comments-open").is_none());
+        assert!(window.try_find("inspector").is_some());
+    });
+    app.act(cx, |window, cx| window.press(comments_key(), cx));
+    app.until(cx, "the comments", |window, _| {
+        window.try_find("comments-open").is_some()
+    });
+    let threads = threads(&app, "Sync engine design");
+    app.act(cx, |window, _| {
+        assert!(
+            window.try_find("inspector").is_none(),
+            "the panel takes the inspector's place"
+        );
+        assert_eq!(label(window, "comments-open").as_deref(), Some("Open 2"));
+        assert_eq!(label(window, "comments-resolved").as_deref(), Some("Resolved 1"));
+        assert_eq!(window.find("comments-open").selected(), Some(true));
+        assert_eq!(window.find("show-comments").selected(), Some(true));
+        for thread in &threads[..2] {
+            let card = label(window, format!("thread-{}", thread.id));
+            assert_eq!(card.as_deref(), Some(thread.quote.as_str()));
+        }
+        assert!(
+            window
+                .try_find(SharedString::from(format!("thread-{}", threads[2].id)))
+                .is_none()
+        );
+        // The first thread's reply is there, with what the agent said.
+        let reply = label(window, format!("comment-{}-1", threads[0].id)).unwrap();
+        assert!(reply.contains("sync.idle_ms"), "{reply}");
+    });
+    // Resolved threads show behind the other half of the switch.
+    app.act(cx, |window, cx| window.click("show-resolved", cx));
+    app.until(cx, "the resolved thread", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", threads[2].id)))
+            .is_some()
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("comments-resolved").selected(), Some(true));
+        assert!(
+            window
+                .try_find(SharedString::from(format!("thread-{}", threads[0].id)))
+                .is_none()
+        );
+    });
+    app.act(cx, |window, cx| window.click("comments-open", cx));
+    app.until(cx, "the open threads", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", threads[0].id)))
+            .is_some()
+    });
+    // The same key closes it again.
+    app.act(cx, |window, cx| window.press(comments_key(), cx));
+    app.until(cx, "the panel to close", |window, _| {
+        window.try_find("comments-open").is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn a_comment_starts_on_selected_text(cx: &mut TestAppContext) {
+    let app = open_comments(cx);
+    // Drag along the first line of the opening paragraph.
+    let text = app.act(cx, |window, _| window.find("text-1").bounds());
+    let line = text.origin.y + px(12.);
+    app.act(cx, |window, cx| {
+        window.drag(
+            gpui_kit::point(text.origin.x + px(2.), line),
+            gpui_kit::point(text.origin.x + px(160.), line),
+            cx,
+        )
+    });
+    app.until(cx, "the selection's toolbar", |window, _| {
+        window.try_find("selection-comment").is_some()
+    });
+    app.act(cx, |window, cx| window.click("selection-comment", cx));
+    app.until(cx, "the new comment", |window, _| {
+        window.try_find("comment-input").is_some()
+    });
+    let quote = app.act(cx, |window, _| label(window, "new-comment").unwrap());
+    assert!(quote.starts_with("Each vault"), "{quote}");
+    app.act(cx, |window, cx| {
+        window.input("Is this per vault or per note?", cx);
+        window.press("enter", cx);
+    });
+    app.until(cx, "the thread to be saved", |_, _| {
+        threads(&app, "Sync engine design").len() == 4
+    });
+    let thread = threads(&app, "Sync engine design")
+        .into_iter()
+        .find(|t| t.quote == quote)
+        .expect("a thread on the selected text");
+    assert_eq!(thread.comments[0].body, "Is this per vault or per note?");
+    assert_eq!(thread.comments[0].actor.to_string(), "human:jeff");
+    app.until(cx, "its card", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", thread.id)))
+            .is_some()
+            && window.try_find("comment-input").is_none()
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(label(window, "comments-open").as_deref(), Some("Open 3"));
+    });
+    // The comment is committed with the note's history.
+    let log = app.vault().log(None, 1).unwrap();
+    assert!(log[0].summary.starts_with("comment:"), "{}", log[0].summary);
+}
+
+#[gpui_kit::test]
+fn cancelling_a_new_comment_saves_nothing(cx: &mut TestAppContext) {
+    let app = open_comments(cx);
+    let text = app.act(cx, |window, _| window.find("text-1").bounds());
+    let line = text.origin.y + px(12.);
+    app.act(cx, |window, cx| {
+        window.drag(
+            gpui_kit::point(text.origin.x + px(2.), line),
+            gpui_kit::point(text.origin.x + px(80.), line),
+            cx,
+        )
+    });
+    app.until(cx, "the selection's toolbar", |window, _| {
+        window.try_find("selection-comment").is_some()
+    });
+    app.act(cx, |window, cx| window.click("selection-comment", cx));
+    app.until(cx, "the new comment", |window, _| {
+        window.try_find("comment-input").is_some()
+    });
+    app.act(cx, |window, cx| window.click("cancel-comment", cx));
+    app.until(cx, "the field to go", |window, _| {
+        window.try_find("comment-input").is_none()
+    });
+    assert_eq!(threads(&app, "Sync engine design").len(), 3);
+}
+
+#[gpui_kit::test]
+fn replying_to_a_thread_and_resolving_it(cx: &mut TestAppContext) {
+    let app = open_comments(cx);
+    let thread = threads(&app, "Sync engine design").remove(1);
+    app.act(cx, |window, cx| window.click(format!("reply-{}", thread.id), cx));
+    app.until(cx, "the reply field", |window, _| {
+        window.try_find("reply-input").is_some()
+    });
+    app.act(cx, |window, cx| {
+        window.input("A conflict, so neither side wins quietly.", cx);
+        window.press("enter", cx);
+    });
+    app.until(cx, "the reply to be saved", |_, _| {
+        threads(&app, "Sync engine design")[1].comments.len() == 2
+    });
+    app.until(cx, "the reply to show", |window, _| {
+        label(window, format!("comment-{}-1", thread.id)).as_deref()
+            == Some("A conflict, so neither side wins quietly.")
+            && window.try_find("reply-input").is_none()
+    });
+
+    app.act(cx, |window, cx| window.click(format!("resolve-{}", thread.id), cx));
+    app.until(cx, "the thread to be resolved", |_, _| {
+        threads(&app, "Sync engine design")
+            .iter()
+            .any(|t| t.id == thread.id && t.state == kb_core::ThreadState::Resolved)
+    });
+    app.until(cx, "the card to leave the open list", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", thread.id)))
+            .is_none()
+            && label(window, "comments-resolved").as_deref() == Some("Resolved 2")
+    });
+
+    // Reopening brings it back.
+    app.act(cx, |window, cx| window.click("comments-resolved", cx));
+    app.until(cx, "the resolved card", |window, _| {
+        window
+            .try_find(SharedString::from(format!("reopen-{}", thread.id)))
+            .is_some()
+    });
+    app.act(cx, |window, cx| window.click(format!("reopen-{}", thread.id), cx));
+    app.until(cx, "the thread to be open again", |_, _| {
+        threads(&app, "Sync engine design")
+            .iter()
+            .any(|t| t.id == thread.id && t.state == kb_core::ThreadState::Open)
+    });
+}
+
+#[gpui_kit::test]
+fn clicking_a_highlight_picks_its_thread(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let thread = threads(&app, "Sync engine design").remove(0);
+    // The highlight sits in the opening paragraph, past "Each vault is a
+    // git repository. The app ".
+    // A drag that doesn't move is a click with frames between the press and
+    // the release, which is how the text sees a click in the app.
+    let at = app.act(cx, |window, _| window.find("text-1").bounds().origin) + gpui_kit::point(px(420.), px(12.));
+    app.act(cx, |window, cx| window.drag(at, at, cx));
+    app.until(cx, "the panel with the thread picked", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", thread.id)))
+            .and_then(|card| card.selected())
+            == Some(true)
+    });
+}
+
+fn source_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-e" } else { "ctrl-e" }
+}
+
+fn save_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }
+}
+
+fn paste_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }
+}
+
+fn select_all_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }
+}
+
+/// Shows the open note's source, with the field focused.
+fn open_source(app: &Harness, cx: &mut TestAppContext) {
+    app.act(cx, |window, cx| window.press(source_key(), cx));
+    app.until(cx, "the source", |window, _| window.try_find("source").is_some());
+}
+
+#[gpui_kit::test]
+fn the_source_switch_shows_the_whole_file(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("view-rendered").selected(), Some(true));
+        assert!(window.try_find("source").is_none());
+    });
+    app.act(cx, |window, cx| window.click("view-source", cx));
+    app.until(cx, "the source", |window, _| window.try_find("source").is_some());
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("view-source").selected(), Some(true));
+        assert!(window.try_find("note-title").is_none(), "the rendered note goes");
+    });
+    app.act(cx, |window, cx| window.click("view-rendered", cx));
+    app.until_open(cx, "Sync engine design");
+    // The flowchart's caption opens the source too.
+    let edit = app.act(cx, |window, _| {
+        (0..20usize)
+            .map(|i| SharedString::from(format!("edit-source-{i}")))
+            .find(|id| window.try_find(id.clone()).is_some())
+            .expect("an Edit source link under the flowchart")
+    });
+    app.act(cx, |window, cx| window.click(edit, cx));
+    app.until(cx, "the source", |window, _| window.try_find("source").is_some());
+    // The same key goes back.
+    app.act(cx, |window, cx| window.press(source_key(), cx));
+    app.until_open(cx, "Sync engine design");
+}
+
+#[gpui_kit::test]
+fn editing_the_source_saves_the_note(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let before = app.file("Sync engine design");
+    open_source(&app, cx);
+    let after = before
+        .replace("status: active", "status: blocked")
+        .replace("## Commit flow", "## How commits happen");
+    app.act(cx, |window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(after.clone()));
+        window.press(select_all_key(), cx);
+        window.press(paste_key(), cx);
+        window.press(save_key(), cx);
+    });
+    app.until_file(cx, "Sync engine design", "## How commits happen");
+    let file = app.file("Sync engine design");
+    assert!(file.contains("status: blocked"), "{file}");
+    assert!(file.contains("- architecture"), "{file}");
+    // It is one commit.
+    let log = app.vault().log(None, 1).unwrap();
+    assert_eq!(log[0].summary, "edit: Sync engine design");
+
+    // The rendered note shows the change.
+    app.act(cx, |window, cx| window.click("view-rendered", cx));
+    app.until(cx, "the new status", |window, _| {
+        window.find("status-button").label() == Some("Status: Blocked")
+    });
+}
+
+#[gpui_kit::test]
+fn going_back_to_rendered_saves_what_was_typed(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let before = app.file("Sync engine design");
+    open_source(&app, cx);
+    let after = before.replace("Decide the push interval on iOS", "Decide the push interval on Android");
+    app.act(cx, |window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(after.clone()));
+        window.press(select_all_key(), cx);
+        window.press(paste_key(), cx);
+    });
+    app.act(cx, |window, cx| window.click("view-rendered", cx));
+    app.until_file(cx, "Sync engine design", "push interval on Android");
+    app.until_open(cx, "Sync engine design");
+}
+
+#[gpui_kit::test]
+fn the_source_follows_changes_made_outside_the_app(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_source(&app, cx);
+    app.vault()
+        .append(
+            "Sync engine design",
+            "Open questions",
+            "- [ ] Decide what a shelved note syncs",
+        )
+        .unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    app.until(cx, "the new line in the source", |_, cx| {
+        let workspace = app.workspace.read(cx);
+        workspace
+            .source_text(cx)
+            .is_some_and(|t| t.contains("what a shelved note syncs"))
+    });
 }
