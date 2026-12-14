@@ -7,8 +7,8 @@ use serde::Serialize;
 
 /// The skills that ship with kb, as (folder name, SKILL.md text).
 pub(crate) const SKILLS: &[(&str, &str)] = &[
-    ("kb", include_str!("../skills/kb/SKILL.md")),
-    ("kb-handoff", include_str!("../skills/kb-handoff/SKILL.md")),
+    ("kb", include_str!("../../../skills/kb/SKILL.md")),
+    ("kb-handoff", include_str!("../../../skills/kb-handoff/SKILL.md")),
 ];
 
 /// Written beside each installed SKILL.md: a hash of what kb wrote, so a
