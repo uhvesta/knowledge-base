@@ -75,6 +75,35 @@ kb skill uninstall
 
 Installing again updates copies kb wrote and leaves alone any you've edited (`--force` replaces them). The skills' text is in `crates/kb/skills/`.
 
+## The web app
+
+```sh
+kb serve            # prints http://127.0.0.1:7420/?token=…
+kb serve --open     # and opens it in your browser
+```
+
+`kb serve` runs the web app and a JSON API for the vault. Edits from the browser are recorded as `human:<you>`, and edits made anywhere else (another editor, `kb` in a terminal, `git pull`) show up in open tabs straight away.
+
+It listens on this computer only, and every API call needs the token in the printed link. `--host 0.0.0.0` makes it reachable from other computers; `--token` or `KB_SERVE_TOKEN` fixes the token instead of making a new one each time.
+
+The server keeps an index in `.kb/cache/index.sqlite`: note summaries for fast lists, a full-text index for search, and every note's text compressed with zstd, along with versions read from history. The markdown files and git stay the source of truth, and the index can be deleted at any time; it's rebuilt on the next start.
+
+The API, for scripts that prefer HTTP to the CLI:
+
+| Request | Returns |
+|---|---|
+| `GET /api/info` | the vault, status counts and storage sizes |
+| `GET /api/notes?status=&type=&tag=` | note summaries |
+| `GET /api/search?q=` | matches with snippets |
+| `GET /api/note?note=` | a note with its links, backlinks, parent and children |
+| `GET /api/tree`, `/api/graph?note=&depth=` | the parent tree and the link graph |
+| `GET /api/log?note=`, `/api/diff?note=&at=`, `/api/version?note=&at=` | history |
+| `GET /api/events?note=`, `/api/comments?note=`, `/api/thread?thread=` | events and comments |
+| `GET /api/changes` | server-sent events, one `revision` per change |
+| `POST /api/op` | one change, such as `{"op": "set_status", "note": "Sync", "status": "done"}` |
+
+Errors use the same JSON shape and codes as `kb --json`, with HTTP statuses 404, 409, 422, 403 and 400.
+
 ## Building
 
 ```sh
@@ -86,7 +115,7 @@ Rust 1.100 or newer.
 
 ## Status
 
-The vault, the `kb` CLI and the skill installer work. The web server and the desktop app are next.
+The vault, the `kb` CLI, the skill installer and the web server work. The desktop and web screens are next.
 
 ## Contributing
 
