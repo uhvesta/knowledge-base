@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 use kb_core::Status;
 
+use crate::skills::Agent;
+
 /// Knowledge Base: markdown notes with status, links, a tree and full history.
 ///
 /// Every command takes `--json` for output that scripts and agents can parse,
@@ -145,6 +147,42 @@ pub(crate) enum Command {
     Comments(CommentsCommand),
     /// Commit edits made to the vault outside kb.
     Sync,
+    /// Install the kb skills for coding agents.
+    #[command(subcommand)]
+    Skill(SkillCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum SkillCommand {
+    /// Install or update the skills. Without --for, installs for every agent set up on this machine.
+    Install {
+        /// The agents to install for. Repeat for more than one.
+        #[arg(long = "for", value_name = "AGENT")]
+        agents: Vec<Agent>,
+        /// Install into this repository's skill folders instead of your home folder.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        /// Replace copies you've edited.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove the skills kb installed. Without --for, from every agent.
+    Uninstall {
+        #[arg(long = "for", value_name = "AGENT")]
+        agents: Vec<Agent>,
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+    },
+    /// Show where the skills are installed.
+    Status {
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+    },
+    /// Print a skill's SKILL.md.
+    Show {
+        /// `kb` or `kb-handoff`.
+        name: String,
+    },
 }
 
 #[derive(Debug, Args)]
