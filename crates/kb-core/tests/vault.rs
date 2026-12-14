@@ -643,7 +643,7 @@ fn removing_attachments_is_one_change_that_undo_and_restore_bring_back() {
     let log = vault.log(Some(&stored), 1).unwrap();
     assert_eq!(
         log[0].summary,
-        "detach: Sync engine design merge.diff, uhvesta-knowledge-base-pr-7.url"
+        "detach: Sync engine design merge.diff, uhvesta/knowledge-base #7"
     );
     let detached = vault
         .events(Some(&id))

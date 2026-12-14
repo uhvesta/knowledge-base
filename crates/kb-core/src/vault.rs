@@ -1201,6 +1201,19 @@ impl Vault {
     /// Attaches a file to a note, replacing one with the same name, and
     /// mentions it in the body as `place` says.
     pub fn attach(&self, query: &str, name: &str, bytes: &[u8], place: Place) -> Result<Change, Error> {
+        self.attach_as(query, name, bytes, place, None)
+    }
+
+    /// [`Vault::attach`], with what the commit calls the file, if not its
+    /// name: a link goes by what it points at.
+    fn attach_as(
+        &self,
+        query: &str,
+        name: &str,
+        bytes: &[u8],
+        place: Place,
+        shown: Option<&str>,
+    ) -> Result<Change, Error> {
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         let name = attachments::check_name(name).map_err(Error::Invalid)?.to_string();
@@ -1232,7 +1245,7 @@ impl Vault {
                 size,
             },
         );
-        let message = format!("attach: {} {name}", stored.summary.title);
+        let message = format!("attach: {} {}", stored.summary.title, shown.unwrap_or(&name));
         self.save_with(stored, None, vec![event], &message, vec![relative])
     }
 
@@ -1265,7 +1278,9 @@ impl Vault {
                         };
                         return Ok((change, name));
                     }
-                    return Ok((self.attach(query, &name, &attachments::link_file(&url), place)?, name));
+                    let label = attachments::LinkInfo::of(&url).label;
+                    let change = self.attach_as(query, &name, &attachments::link_file(&url), place, Some(&label))?;
+                    return Ok((change, name));
                 }
                 let base = attachments::LinkInfo::of(&url).name;
                 let stem = base.trim_end_matches(".url").to_string();
@@ -1278,7 +1293,8 @@ impl Vault {
                 name
             }
         };
-        let change = self.attach(query, &name, &attachments::link_file(&url), place)?;
+        let label = attachments::LinkInfo::of(&url).label;
+        let change = self.attach_as(query, &name, &attachments::link_file(&url), place, Some(&label))?;
         Ok((change, name))
     }
 
@@ -1300,6 +1316,7 @@ impl Vault {
         }
         let files = self.attachments_of(&stored)?;
         let mut picked: Vec<String> = Vec::new();
+        let mut shown: Vec<String> = Vec::new();
         for wanted in names {
             let wanted = wanted.trim();
             let found = files
@@ -1314,6 +1331,7 @@ impl Vault {
             };
             if !picked.contains(&file.name) {
                 picked.push(file.name.clone());
+                shown.push(file.label());
             }
         }
         let mut body = stored.note.body().to_string();
@@ -1330,7 +1348,7 @@ impl Vault {
             paths.push(relative);
         }
         stored.note.set_body(body);
-        let message = format!("detach: {} {}", stored.summary.title, picked.join(", "));
+        let message = format!("detach: {} {}", stored.summary.title, shown.join(", "));
         Ok((self.save_with(stored, None, events, &message, paths)?, picked))
     }
 

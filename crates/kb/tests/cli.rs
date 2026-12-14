@@ -524,7 +524,7 @@ fn agents_attach_links_and_prune_attachments_without_a_prompt() {
     let log = kb_in(path, &["log", "Merge fix"], None);
     assert!(
         log.stdout
-            .contains("detach: Merge fix uhvesta-knowledge-base-pr-142.url, old.log"),
+            .contains("detach: Merge fix uhvesta/knowledge-base #142, old.log"),
         "{}",
         log.stdout
     );
