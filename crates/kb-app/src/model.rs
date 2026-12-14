@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kb_core::ops::Op;
-use kb_core::{SearchHit, Status, TreeNode};
+use kb_core::{SearchHit, Status, ThreadState, TreeNode};
 use tca::{Effect, Reducer};
 
-use crate::backend::{Backend, Detail, Library, NoteRow};
+use crate::backend::{Backend, Detail, Library, NoteRow, Revision, Version};
 
 /// Which notes the board and the sidebar's filters show.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -45,6 +45,174 @@ pub enum Route {
     #[default]
     Note,
     Board,
+    History,
+    Graph,
+}
+
+/// Whether the graph shows the whole vault or the notes around one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GraphScope {
+    Local,
+    #[default]
+    Global,
+}
+
+/// The most links out the graph reaches from the notes it starts from.
+pub const MAX_DEPTH: usize = 3;
+
+/// What the graph screen shows and where it's looking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphView {
+    pub scope: GraphScope,
+    /// The note a local graph is centred on.
+    pub focus: Option<String>,
+    /// Only notes in this status, or all.
+    pub status: Option<Status>,
+    /// Only notes of these types, or all when empty.
+    pub kinds: BTreeSet<String>,
+    /// Only notes with this tag, and the notes `depth` links from them.
+    pub tag: Option<String>,
+    /// How many links out from the focus, or from the tagged notes.
+    pub depth: usize,
+    /// Draws each note's line to its parent too.
+    pub tree_lines: bool,
+    /// The note whose card shows.
+    pub selected: Option<String>,
+    pub zoom: f32,
+    /// How far the graph is dragged from the centre, in screen pixels.
+    pub pan: (f32, f32),
+}
+
+impl Default for GraphView {
+    fn default() -> GraphView {
+        GraphView {
+            scope: GraphScope::Global,
+            focus: None,
+            status: None,
+            kinds: BTreeSet::new(),
+            tag: None,
+            depth: 2,
+            tree_lines: false,
+            selected: None,
+            zoom: 1.,
+            pan: (0., 0.),
+        }
+    }
+}
+
+impl GraphView {
+    pub const MIN_ZOOM: f32 = 0.2;
+    pub const MAX_ZOOM: f32 = 3.;
+}
+
+/// Which of a note's versions the history screen lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HistoryFilter {
+    #[default]
+    All,
+    /// Changes made from this app's person.
+    Me,
+    Agents,
+    /// Changes to the note's status, tags, links or place rather than its
+    /// text.
+    Events,
+}
+
+impl HistoryFilter {
+    pub const ALL: [HistoryFilter; 4] = [
+        HistoryFilter::All,
+        HistoryFilter::Me,
+        HistoryFilter::Agents,
+        HistoryFilter::Events,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HistoryFilter::All => "All",
+            HistoryFilter::Me => "Me",
+            HistoryFilter::Agents => "Agents",
+            HistoryFilter::Events => "Events",
+        }
+    }
+
+    /// Whether the list shows `revision`, for the app's person `me`.
+    pub fn includes(self, revision: &Revision, me: &str) -> bool {
+        let actor = revision.commit.actor.as_deref();
+        match self {
+            HistoryFilter::All => true,
+            HistoryFilter::Me => actor == Some(me),
+            HistoryFilter::Agents => actor.is_some_and(|a| a.starts_with("agent:")),
+            HistoryFilter::Events => event_word(&revision.commit.summary).is_some(),
+        }
+    }
+}
+
+/// For a commit that changed a note's metadata rather than its text, the
+/// word the history list shows for it: `status`, `tag`, `link`.
+pub fn event_word(subject: &str) -> Option<&'static str> {
+    let verb = subject.split_once(": ")?.0;
+    ["status", "tag", "link", "unlink", "move", "meta", "rename", "comment"]
+        .into_iter()
+        .find(|v| *v == verb)
+}
+
+/// How the history screen shows a version's change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiffMode {
+    #[default]
+    Unified,
+    SideBySide,
+    /// The note as it read at that version.
+    Rendered,
+}
+
+/// The history screen of one note.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct History {
+    pub note: String,
+    /// The note's commits, newest first, once they're read.
+    pub revisions: Option<Vec<Revision>>,
+    pub filter: HistoryFilter,
+    /// The version looked at, by commit id.
+    pub selected: Option<String>,
+    /// The selected version's text, once it's read.
+    pub version: Option<Version>,
+    pub mode: DiffMode,
+    /// A restore or undo is on its way: the newest commit before it, so the
+    /// list moves to the new one once it shows.
+    pub pending: Option<String>,
+}
+
+impl History {
+    /// The listed revisions, for the app's person `me`.
+    pub fn visible<'a>(&'a self, me: &'a str) -> impl Iterator<Item = &'a Revision> + 'a {
+        self.revisions
+            .iter()
+            .flatten()
+            .filter(move |r| self.filter.includes(r, me))
+    }
+
+    pub fn selected_revision(&self) -> Option<&Revision> {
+        let id = self.selected.as_ref()?;
+        self.revisions.as_ref()?.iter().find(|r| &r.commit.id == id)
+    }
+
+    /// The revision just older than the selected one: what it's compared
+    /// with.
+    pub fn previous(&self) -> Option<&Revision> {
+        let id = self.selected.as_ref()?;
+        let revisions = self.revisions.as_ref()?;
+        let at = revisions.iter().position(|r| &r.commit.id == id)?;
+        revisions.get(at + 1)
+    }
+
+    /// Whether the selected version is the note as it is now.
+    pub fn is_newest(&self) -> bool {
+        self.revisions
+            .as_ref()
+            .and_then(|r| r.first())
+            .is_some_and(|r| Some(&r.commit.id) == self.selected.as_ref())
+    }
 }
 
 /// The command palette while it's open.
@@ -57,6 +225,19 @@ pub struct Palette {
     /// The status a note made from here starts in: the board column the
     /// palette was opened from.
     pub status: Option<Status>,
+}
+
+/// The comments panel beside a note.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommentsView {
+    /// The panel shows in place of the inspector.
+    pub open: bool,
+    /// It lists resolved threads rather than open ones.
+    pub resolved: bool,
+    /// The thread picked in the panel or on its passage in the note.
+    pub picked: Option<String>,
+    /// A passage chosen for a new comment, until it's posted or dropped.
+    pub quote: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +262,12 @@ pub struct State {
     pub table: bool,
     /// A note being made, by title, to open once it's read.
     pub opening: Option<String>,
+    pub history: Option<History>,
+    pub graph: GraphView,
+    pub comments: CommentsView,
+    /// The open note shows as its markdown source, to edit, rather than
+    /// rendered.
+    pub source: bool,
 }
 
 impl Default for State {
@@ -99,6 +286,10 @@ impl Default for State {
             load_failed: false,
             table: false,
             opening: None,
+            history: None,
+            graph: GraphView::default(),
+            comments: CommentsView::default(),
+            source: false,
         }
     }
 }
@@ -150,6 +341,31 @@ pub enum Action {
     ToggleTask(String, usize),
     Apply(Op),
     Applied(Result<(), String>),
+    /// Shows or hides the comments panel.
+    ToggleComments,
+    /// Lists resolved threads (true) or open ones.
+    ShowResolved(bool),
+    PickThread(Option<String>),
+    /// Starts a comment on a passage of the open note.
+    StartComment(String),
+    CancelComment,
+    /// Posts the started comment.
+    PostComment(String),
+    ReplyTo {
+        thread: String,
+        body: String,
+    },
+    ResolveThread {
+        thread: String,
+        resolved: bool,
+    },
+    /// Shows the open note as its source, or rendered.
+    ShowSource(bool),
+    /// Saves the source of a note, as the whole file.
+    SaveSource {
+        note: String,
+        text: String,
+    },
     OpenPalette,
     /// Opens the palette to make a note in a status.
     NewNote(Status),
@@ -161,6 +377,36 @@ pub enum Action {
     PalettePick(usize),
     PaletteHits(String, Vec<SearchHit>),
     DismissError,
+    /// Shows the open note's history, at a commit or its newest version.
+    ShowHistory(Option<String>),
+    RevisionsLoaded(String, Result<Vec<Revision>, String>),
+    FilterHistory(HistoryFilter),
+    SelectVersion(String),
+    VersionLoaded(String, Result<Version, String>),
+    SetDiffMode(DiffMode),
+    /// Puts the note back as it was at the selected version.
+    RestoreVersion,
+    /// Reverts the selected version's change, keeping later ones.
+    UndoVersion,
+    /// Shows the graph, with the open note picked.
+    ShowGraph,
+    SetGraphScope(GraphScope),
+    FilterGraphStatus(Option<Status>),
+    /// Adds a type to the graph's filter, or takes it off.
+    ToggleGraphKind(String),
+    /// Shows every type again.
+    ClearGraphKinds,
+    FilterGraphTag(Option<String>),
+    SetGraphDepth(usize),
+    ToggleTreeLines,
+    /// Picks a note on the graph, or none.
+    SelectNode(Option<String>),
+    /// Shows the graph around a note.
+    LocalGraph(String),
+    /// Drags the graph by this many screen pixels.
+    PanGraph(f32, f32),
+    /// Zooms the graph by this factor.
+    ZoomGraph(f32),
 }
 
 /// What the palette can do besides opening a note.
@@ -171,6 +417,10 @@ pub enum Command {
     SetStatus(Status),
     Open(Scope),
     ShowBoard,
+    ShowGraph,
+    ShowHistory,
+    ShowComments,
+    ToggleSource,
     ToggleSidebar,
     ToggleInspector,
 }
@@ -298,6 +548,44 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
     ));
     all.push((
         Item {
+            kind: ItemKind::Command(Command::ShowGraph),
+            label: "Show graph".into(),
+            detail: String::new(),
+            shortcut: "⌘G",
+        },
+        "links map connections network",
+    ));
+    if has_note {
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::ShowHistory),
+                label: "Show history".into(),
+                detail: "this note".into(),
+                shortcut: "⌘Y",
+            },
+            "versions changes diff restore undo",
+        ));
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::ShowComments),
+                label: "Show comments".into(),
+                detail: "this note".into(),
+                shortcut: "⌘⇧M",
+            },
+            "threads replies discuss review resolve",
+        ));
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::ToggleSource),
+                label: if state.source { "Show rendered" } else { "Edit source" }.into(),
+                detail: "this note".into(),
+                shortcut: "⌘E",
+            },
+            "markdown source raw text frontmatter edit write rendered preview",
+        ));
+    }
+    all.push((
+        Item {
             kind: ItemKind::Command(Command::ToggleSidebar),
             label: "Toggle sidebar".into(),
             detail: String::new(),
@@ -406,10 +694,59 @@ impl App {
         .cancellable("detail", true)
     }
 
+    fn revisions(&self, note: String) -> Effect<Action> {
+        let backend = self.backend.clone();
+        Effect::future(async move {
+            let revisions = backend.revisions(note.clone()).await;
+            Action::RevisionsLoaded(note, revisions)
+        })
+        .cancellable("revisions", true)
+    }
+
+    fn version(&self, note: String, commit: String) -> Effect<Action> {
+        let backend = self.backend.clone();
+        Effect::future(async move {
+            let version = backend.version(note.clone(), commit).await;
+            Action::VersionLoaded(note, version)
+        })
+        .cancellable("version", true)
+    }
+
+    /// Selects the newest listed version if the selected one isn't listed.
+    fn keep_listed(&self, state: &mut State) -> Effect<Action> {
+        let me = state.library.as_ref().map(|l| l.actor.clone()).unwrap_or_default();
+        let Some(history) = &mut state.history else {
+            return Effect::none();
+        };
+        let listed = history
+            .selected
+            .as_ref()
+            .is_some_and(|id| history.visible(&me).any(|r| &r.commit.id == id));
+        if listed {
+            return Effect::none();
+        }
+        let first = history.visible(&me).next().map(|r| r.commit.id.clone());
+        match first {
+            Some(id) => {
+                history.selected = Some(id.clone());
+                self.version(history.note.clone(), id)
+            }
+            None => {
+                history.selected = None;
+                history.version = None;
+                Effect::none()
+            }
+        }
+    }
+
     fn select(&self, state: &mut State, id: String) -> Effect<Action> {
         state.route = Route::Note;
         reveal(state, &id);
         let changed = state.selected.as_ref() != Some(&id);
+        if changed {
+            state.comments.picked = None;
+            state.comments.quote = None;
+        }
         state.selected = Some(id.clone());
         if changed || state.open_detail().is_none() {
             self.fetch(id)
@@ -445,6 +782,17 @@ impl App {
             ItemKind::Command(Command::ShowBoard) => {
                 state.route = Route::Board;
                 Effect::none()
+            }
+            ItemKind::Command(Command::ShowGraph) => self.reduce(state, Action::ShowGraph),
+            ItemKind::Command(Command::ShowHistory) => self.reduce(state, Action::ShowHistory(None)),
+            ItemKind::Command(Command::ShowComments) => {
+                state.route = Route::Note;
+                state.comments.open = true;
+                Effect::none()
+            }
+            ItemKind::Command(Command::ToggleSource) => {
+                let source = !state.source;
+                self.reduce(state, Action::ShowSource(source))
             }
             ItemKind::Command(Command::ToggleSidebar) => self.reduce(state, Action::ToggleSidebar),
             ItemKind::Command(Command::ToggleInspector) => self.reduce(state, Action::ToggleInspector),
@@ -516,11 +864,16 @@ impl Reducer for App {
         match action {
             Action::Load => self.load(),
             Action::VaultChanged => {
-                let reload = self.load();
-                match state.selected.clone() {
-                    Some(id) => reload.and(self.fetch(id)),
-                    None => reload,
+                let mut reload = self.load();
+                if let Some(id) = state.selected.clone() {
+                    reload = reload.and(self.fetch(id));
                 }
+                if let Some(history) = &state.history
+                    && state.route == Route::History
+                {
+                    reload = reload.and(self.revisions(history.note.clone()));
+                }
+                reload
             }
             Action::Open(title) => {
                 match state
@@ -544,6 +897,15 @@ impl Reducer for App {
                 {
                     state.selected = None;
                     state.detail = None;
+                }
+                let graph = &mut state.graph;
+                for id in [&mut graph.selected, &mut graph.focus] {
+                    if id.as_ref().is_some_and(|id| library.note(id).is_none()) {
+                        *id = None;
+                    }
+                }
+                if graph.scope == GraphScope::Local && graph.focus.is_none() {
+                    graph.scope = GraphScope::Global;
                 }
                 state.library = Some(library);
                 if state.load_failed {
@@ -617,6 +979,92 @@ impl Reducer for App {
             Action::ToggleSidebar => {
                 state.sidebar = !state.sidebar;
                 Effect::none()
+            }
+            Action::ToggleComments => {
+                state.comments.open = !state.comments.open;
+                if !state.comments.open {
+                    state.comments.quote = None;
+                }
+                Effect::none()
+            }
+            Action::ShowResolved(resolved) => {
+                state.comments.resolved = resolved;
+                Effect::none()
+            }
+            Action::PickThread(thread) => {
+                if let Some(id) = &thread {
+                    state.comments.open = true;
+                    if let Some(found) = state.open_detail().and_then(|d| d.threads.iter().find(|t| &t.id == id)) {
+                        state.comments.resolved = found.state == ThreadState::Resolved;
+                    }
+                }
+                state.comments.picked = thread;
+                Effect::none()
+            }
+            Action::StartComment(quote) => {
+                let quote = quote.trim().to_string();
+                if quote.is_empty() || state.open_detail().is_none() {
+                    return Effect::none();
+                }
+                state.comments.open = true;
+                state.comments.resolved = false;
+                state.comments.picked = None;
+                state.comments.quote = Some(quote);
+                Effect::none()
+            }
+            Action::CancelComment => {
+                state.comments.quote = None;
+                Effect::none()
+            }
+            Action::ShowSource(source) => {
+                state.source = source;
+                if source {
+                    state.route = Route::Note;
+                    state.comments.quote = None;
+                }
+                Effect::none()
+            }
+            Action::SaveSource { note, text } => self.reduce(state, Action::Apply(Op::Write { note, text })),
+            Action::PostComment(body) => {
+                let body = body.trim().to_string();
+                let Some(note) = state.open_detail().map(|d| d.view.note.id.clone()) else {
+                    return Effect::none();
+                };
+                if body.is_empty() {
+                    return Effect::none();
+                }
+                let Some(quote) = state.comments.quote.take() else {
+                    return Effect::none();
+                };
+                self.reduce(state, Action::Apply(Op::Comment { note, quote, body }))
+            }
+            Action::ReplyTo { thread, body } => {
+                let body = body.trim().to_string();
+                if body.is_empty() {
+                    return Effect::none();
+                }
+                state.comments.picked = Some(thread.clone());
+                self.reduce(
+                    state,
+                    Action::Apply(Op::Reply {
+                        thread,
+                        body,
+                        resolve: false,
+                    }),
+                )
+            }
+            Action::ResolveThread { thread, resolved } => {
+                if state.comments.picked.as_ref() == Some(&thread) {
+                    state.comments.picked = None;
+                }
+                self.reduce(
+                    state,
+                    Action::Apply(Op::ResolveThread {
+                        thread,
+                        resolved,
+                        note: None,
+                    }),
+                )
             }
             Action::ToggleInspector => {
                 state.inspector = !state.inspector;
@@ -739,6 +1187,200 @@ impl Reducer for App {
             }
             Action::DismissError => {
                 state.error = None;
+                Effect::none()
+            }
+            Action::ShowHistory(at) => {
+                let Some(note) = state.selected.clone() else {
+                    return Effect::none();
+                };
+                state.route = Route::History;
+                match &mut state.history {
+                    Some(history) if history.note == note => {
+                        if at.is_some() {
+                            history.selected = at.clone();
+                        }
+                    }
+                    _ => {
+                        state.history = Some(History {
+                            note: note.clone(),
+                            selected: at.clone(),
+                            ..History::default()
+                        })
+                    }
+                }
+                let effect = self.revisions(note.clone());
+                match at {
+                    Some(commit) => effect.and(self.version(note, commit)),
+                    None => effect,
+                }
+            }
+            Action::RevisionsLoaded(note, Ok(revisions)) => {
+                let Some(history) = state.history.as_mut().filter(|h| h.note == note) else {
+                    return Effect::none();
+                };
+                let newest = revisions.first().map(|r| r.commit.id.clone());
+                if let Some(before) = history.pending.take()
+                    && newest.is_some()
+                    && newest != Some(before)
+                {
+                    history.selected = newest;
+                    history.filter = HistoryFilter::All;
+                }
+                history.revisions = Some(revisions);
+                let effect = self.keep_listed(state);
+                let Some(history) = &state.history else { return effect };
+                match &history.selected {
+                    Some(id) if history.version.as_ref().map(|v| &v.commit) != Some(id) => {
+                        effect.and(self.version(history.note.clone(), id.clone()))
+                    }
+                    _ => effect,
+                }
+            }
+            Action::RevisionsLoaded(note, Err(error)) => {
+                if state.history.as_ref().is_some_and(|h| h.note == note) {
+                    state.error = Some(error);
+                }
+                Effect::none()
+            }
+            Action::FilterHistory(filter) => {
+                let Some(history) = &mut state.history else {
+                    return Effect::none();
+                };
+                history.filter = filter;
+                self.keep_listed(state)
+            }
+            Action::SelectVersion(commit) => {
+                let Some(history) = &mut state.history else {
+                    return Effect::none();
+                };
+                if history.selected.as_ref() == Some(&commit) {
+                    return Effect::none();
+                }
+                history.selected = Some(commit.clone());
+                self.version(history.note.clone(), commit)
+            }
+            Action::VersionLoaded(note, Ok(version)) => {
+                if let Some(history) = &mut state.history
+                    && history.note == note
+                    && history.selected.as_ref() == Some(&version.commit)
+                {
+                    history.version = Some(version);
+                }
+                Effect::none()
+            }
+            Action::VersionLoaded(note, Err(error)) => {
+                if state.history.as_ref().is_some_and(|h| h.note == note) {
+                    state.error = Some(error);
+                }
+                Effect::none()
+            }
+            Action::SetDiffMode(mode) => {
+                if let Some(history) = &mut state.history {
+                    history.mode = mode;
+                }
+                Effect::none()
+            }
+            Action::RestoreVersion | Action::UndoVersion => {
+                let Some(history) = &mut state.history else {
+                    return Effect::none();
+                };
+                let Some(at) = history.selected.clone() else {
+                    return Effect::none();
+                };
+                if matches!(action, Action::RestoreVersion) && history.is_newest() {
+                    return Effect::none();
+                }
+                history.pending = history
+                    .revisions
+                    .as_ref()
+                    .and_then(|r| r.first())
+                    .map(|r| r.commit.id.clone());
+                let op = match action {
+                    Action::RestoreVersion => Op::Restore {
+                        note: history.note.clone(),
+                        at,
+                    },
+                    _ => Op::Revert { at },
+                };
+                self.reduce(state, Action::Apply(op))
+            }
+            Action::ShowGraph => {
+                state.route = Route::Graph;
+                let graph = &mut state.graph;
+                if graph.selected.is_none() {
+                    graph.selected = state.selected.clone();
+                }
+                if graph.focus.is_none() {
+                    graph.focus = state.selected.clone();
+                }
+                Effect::none()
+            }
+            Action::SetGraphScope(scope) => {
+                let graph = &mut state.graph;
+                if scope == GraphScope::Local {
+                    let Some(focus) = graph.selected.clone().or_else(|| state.selected.clone()) else {
+                        return Effect::none();
+                    };
+                    graph.focus = Some(focus.clone());
+                    graph.selected = Some(focus);
+                }
+                graph.scope = scope;
+                graph.pan = (0., 0.);
+                Effect::none()
+            }
+            Action::FilterGraphStatus(status) => {
+                state.graph.status = status;
+                Effect::none()
+            }
+            Action::ToggleGraphKind(kind) => {
+                let kinds = &mut state.graph.kinds;
+                if !kinds.remove(&kind) {
+                    kinds.insert(kind);
+                }
+                Effect::none()
+            }
+            Action::ClearGraphKinds => {
+                state.graph.kinds.clear();
+                Effect::none()
+            }
+            Action::FilterGraphTag(tag) => {
+                state.graph.tag = tag.map(|t| t.to_lowercase());
+                Effect::none()
+            }
+            Action::SetGraphDepth(depth) => {
+                state.graph.depth = depth.clamp(1, MAX_DEPTH);
+                Effect::none()
+            }
+            Action::ToggleTreeLines => {
+                state.graph.tree_lines = !state.graph.tree_lines;
+                Effect::none()
+            }
+            Action::SelectNode(id) => {
+                state.graph.selected = id;
+                Effect::none()
+            }
+            Action::LocalGraph(id) => {
+                let graph = &mut state.graph;
+                graph.scope = GraphScope::Local;
+                graph.focus = Some(id.clone());
+                graph.selected = Some(id);
+                graph.pan = (0., 0.);
+                state.route = Route::Graph;
+                Effect::none()
+            }
+            Action::PanGraph(dx, dy) => {
+                let pan = &mut state.graph.pan;
+                pan.0 += dx;
+                pan.1 += dy;
+                Effect::none()
+            }
+            Action::ZoomGraph(by) => {
+                let graph = &mut state.graph;
+                let zoom = (graph.zoom * by).clamp(GraphView::MIN_ZOOM, GraphView::MAX_ZOOM);
+                // Keep the point at the centre where it is.
+                let scale = zoom / graph.zoom;
+                graph.pan = (graph.pan.0 * scale, graph.pan.1 * scale);
+                graph.zoom = zoom;
                 Effect::none()
             }
         }

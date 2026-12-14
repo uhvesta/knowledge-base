@@ -16,8 +16,8 @@ use crate::theme::*;
 
 /// How many commits the inspector lists before "Open full history".
 const RECENT: usize = 3;
-/// How many backlinks it lists.
-const BACKLINKS: usize = 6;
+/// How many backlinks it lists; the rest show on the graph.
+const BACKLINKS: usize = 3;
 
 fn section(title: String, gap: f32) -> Div {
     div().flex().flex_col().gap(px(gap)).child(
@@ -244,7 +244,15 @@ pub fn view(
 
     let now = format::now();
     let history = detail.history.iter().take(RECENT).map(|commit| {
+        let at = commit.id.clone();
         div()
+            .id(SharedString::from(format!("recent-{}", commit.short_id)))
+            .test_support()
+            .role(Role::Link)
+            .aria_label(format::change(&commit.summary, &view.note.title))
+            .cursor_pointer()
+            .hover(|s| s.text_color(color(LINK)))
+            .on_click(cx.listener(move |this, _, _, cx| this.send(Action::ShowHistory(Some(at.clone())), cx)))
             .flex()
             .justify_between()
             .gap(px(8.))
@@ -320,10 +328,54 @@ pub fn view(
             d.child(section("Links".into(), 6.).children(links))
         })
         .when(!view.backlinks.is_empty(), |d| {
-            d.child(section(format!("Backlinks · {}", count(view.backlinks.len())), 8.).children(backlinks))
+            let more = view.backlinks.len().saturating_sub(BACKLINKS);
+            let around = id.clone();
+            d.child(
+                section(format!("Backlinks · {}", count(view.backlinks.len())), 8.)
+                    .children(backlinks)
+                    .when(more > 0, |d| {
+                        d.child(
+                            div()
+                                .id("backlinks-graph")
+                                .test_support()
+                                .role(Role::Link)
+                                .aria_label(format!("{} more on the graph", count(more)))
+                                .text_size(px(12.))
+                                .text_color(color(LINK))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.send(Action::LocalGraph(around.clone()), cx);
+                                    this.send(Action::SetGraphDepth(1), cx)
+                                }))
+                                .child(format!("{} more on the graph", count(more))),
+                        )
+                    }),
+            )
         })
         .when(!detail.history.is_empty(), |d| {
             d.child(section("History".into(), 6.).children(history))
         })
+        .child(
+            div()
+                .id("open-history")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Open full history")
+                .mt_auto()
+                .h(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .border_1()
+                .border_color(color(CONTROL))
+                .bg(color(WHITE))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|s| s.bg(color(HOVER)))
+                .on_click(cx.listener(|this, _, _, cx| this.send(Action::ShowHistory(None), cx)))
+                .child("Open full history"),
+        )
         .children(menu)
 }

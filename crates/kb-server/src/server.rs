@@ -13,7 +13,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use kb_core::{Actor, Error, Filter, Vault};
+use kb_core::{Actor, Error, Filter, Vault, screens};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -134,6 +134,11 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/thread", get(thread))
         .route("/changes", get(changes))
         .route("/op", post(op))
+        .route("/screens/library", get(screen_library))
+        .route("/screens/detail", get(screen_detail))
+        .route("/screens/search", get(screen_search))
+        .route("/screens/revisions", get(screen_revisions))
+        .route("/screens/version", get(screen_version))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .nest("/api", api)
@@ -325,6 +330,7 @@ async fn static_file(
     State(state): State<Arc<AppState>>,
     Query(q): Query<TokenQuery>,
     uri: axum::http::Uri,
+    headers: HeaderMap,
 ) -> Response {
     if let Some(token) = q.token {
         if token_matches(&token, &state.token) {
@@ -342,14 +348,43 @@ async fn static_file(
             .into_response();
     }
     let path = uri.path().trim_start_matches('/');
-    match state.web.get(path).or_else(|| state.web.get("index.html")) {
-        Some((bytes, mime)) => {
+    let takes_gzip = headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|coding| {
+            coding
+                .split(';')
+                .next()
+                .is_some_and(|c| c.trim().eq_ignore_ascii_case("gzip"))
+        });
+    match state
+        .web
+        .get(path, takes_gzip)
+        .or_else(|| state.web.get("index.html", takes_gzip))
+    {
+        Some(asset) => {
             let cache = if path.is_empty() || path == "index.html" {
                 "no-cache"
             } else {
                 "public, max-age=300"
             };
-            ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)], bytes).into_response()
+            let mut response = (
+                [
+                    (header::CONTENT_TYPE, asset.mime),
+                    (header::CACHE_CONTROL, cache),
+                    (header::VARY, "Accept-Encoding"),
+                ],
+                asset.bytes,
+            )
+                .into_response();
+            if asset.gzipped {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            }
+            response
         }
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
@@ -515,6 +550,40 @@ async fn changes(State(state): State<Arc<AppState>>) -> Sse<impl Stream<Item = R
         .chain(later)
         .map(|rev| Ok(Event::default().event("revision").data(rev.to_string())));
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+// The app's screens, as the desktop app reads them from the vault, so
+// the browser build shows the same.
+
+async fn screen_library(State(state): State<Arc<AppState>>) -> ApiResult {
+    blocking(&state, |s| Ok(Json(to_json(screens::library(&s.vault()?)?)))).await
+}
+
+async fn screen_detail(State(state): State<Arc<AppState>>, Query(q): Query<NoteQuery>) -> ApiResult {
+    blocking(&state, move |s| {
+        Ok(Json(to_json(screens::detail(&s.vault()?, &q.note)?)))
+    })
+    .await
+}
+
+async fn screen_search(State(state): State<Arc<AppState>>, Query(q): Query<SearchQuery>) -> ApiResult {
+    blocking(&state, move |s| Ok(Json(to_json(s.vault()?.search(&q.q)?)))).await
+}
+
+async fn screen_revisions(State(state): State<Arc<AppState>>, Query(q): Query<NoteQuery>) -> ApiResult {
+    blocking(&state, move |s| {
+        Ok(Json(to_json(screens::revisions(&s.vault()?, &q.note)?)))
+    })
+    .await
+}
+
+async fn screen_version(State(state): State<Arc<AppState>>, Query(q): Query<NoteQuery>) -> ApiResult {
+    blocking(&state, move |s| {
+        let at =
+            q.at.ok_or_else(|| ApiError(ApiErrorKind::BadRequest("pass ?at=<commit>".into())))?;
+        Ok(Json(to_json(screens::version(&s.vault()?, &q.note, &at)?)))
+    })
+    .await
 }
 
 // Writes

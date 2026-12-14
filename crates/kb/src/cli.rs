@@ -125,8 +125,13 @@ pub(crate) enum Command {
         #[arg(long, required = true, value_name = "COMMIT")]
         at: String,
     },
-    /// Revert your most recent change, as a new commit.
-    Undo,
+    /// Revert your most recent change, or the commit you name, as a new
+    /// commit.
+    Undo {
+        /// A commit to revert, whoever made it.
+        #[arg(value_name = "COMMIT")]
+        commit: Option<String>,
+    },
     /// The vault's link graph, or the part around one note.
     Graph {
         note: Option<String>,

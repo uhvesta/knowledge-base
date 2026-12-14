@@ -299,9 +299,78 @@ async fn serves_the_web_app_with_a_fallback_to_index() {
 }
 
 #[tokio::test]
+async fn a_gzipped_file_goes_out_gzipped_or_unpacked() {
+    use std::io::Write;
+    let web = tempfile::tempdir().unwrap();
+    std::fs::write(web.path().join("index.html"), "<html>app</html>").unwrap();
+    let mut packer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    packer.write_all(b"\0asm module").unwrap();
+    std::fs::write(web.path().join("kb_bg.wasm.gz"), packer.finish().unwrap()).unwrap();
+    let s = server_with(WebAssets::Dir(web.path().into()));
+
+    let request = Request::get("/kb_bg.wasm").header(header::ACCEPT_ENCODING, "br, gzip;q=0.9");
+    let (status, headers, body) = s.send(request.body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(headers[header::CONTENT_TYPE], "application/wasm");
+    assert_ne!(body, b"\0asm module");
+
+    let (_, headers, body) = s.send(Request::get("/kb_bg.wasm").body(Body::empty()).unwrap()).await;
+    assert!(headers.get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(body, b"\0asm module");
+}
+
+#[tokio::test]
 async fn without_a_web_build_it_says_how_to_get_one() {
     let s = server();
     let (status, _, body) = s.send(Request::get("/").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(String::from_utf8(body).unwrap().contains("web app"));
+}
+
+#[tokio::test]
+async fn the_apps_screens_read_back_as_the_app_reads_them() {
+    use kb_core::screens::{Detail, Library, Revision, Version};
+
+    let s = server();
+    s.op(json!({ "op": "create", "title": "Plan", "body": "First draft." }))
+        .await;
+    s.op(json!({ "op": "create", "title": "Notes", "body": "See [[Plan]] for the steps." }))
+        .await;
+    s.op(json!({ "op": "write", "note": "Plan", "text": "Second draft." }))
+        .await;
+
+    let (status, library) = s.get("/api/screens/library").await;
+    assert_eq!(status, StatusCode::OK);
+    let library: Library = serde_json::from_value(library).unwrap();
+    assert_eq!(library.notes.len(), 2);
+    assert_eq!(library.actor, "human:jeff");
+    assert_eq!(library.links.len(), 1);
+
+    let (_, detail) = s.get("/api/screens/detail?note=Plan").await;
+    let detail: Detail = serde_json::from_value(detail).unwrap();
+    assert!(detail.view.note.title.eq_ignore_ascii_case("plan"));
+    assert!(detail.source.contains("Second draft."));
+    assert_eq!(detail.history.len(), 2);
+    assert_eq!(
+        detail.snippets.values().next().map(String::as_str),
+        Some("See Plan for the steps")
+    );
+
+    let (_, hits) = s.get("/api/screens/search?q=steps").await;
+    let hits: Vec<kb_core::SearchHit> = serde_json::from_value(hits).unwrap();
+    assert_eq!(hits[0].note.title, "Notes");
+
+    let (_, revisions) = s.get("/api/screens/revisions?note=Plan").await;
+    let revisions: Vec<Revision> = serde_json::from_value(revisions).unwrap();
+    assert_eq!(revisions.len(), 2);
+    assert!(revisions[0].added > 0 && revisions[0].removed > 0);
+
+    let at = &revisions[0].commit.id;
+    let (_, version) = s.get(&format!("/api/screens/version?note=Plan&at={at}")).await;
+    let version: Version = serde_json::from_value(version).unwrap();
+    assert!(version.before.contains("First draft.") && version.after.contains("Second draft."));
+
+    let (status, _) = s.get("/api/screens/version?note=Plan").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

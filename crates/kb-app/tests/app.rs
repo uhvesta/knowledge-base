@@ -108,7 +108,7 @@ fn open(cx: &mut TestAppContext) -> Harness {
     let handle = runtime.handle().clone();
     let mut content = None;
     let window = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(backend, &handle, window, cx));
+        let workspace = cx.new(|cx| Workspace::new(backend, kb_app::spawn_on(&handle), window, cx));
         content = Some(workspace.clone());
         gpui_kit::base::Root::new(workspace, window, cx)
     });
@@ -207,6 +207,17 @@ fn the_inspector_adds_a_tag(cx: &mut TestAppContext) {
         app.act(cx, |window, _| window.try_find("tag-input").is_none()),
         "the field closes"
     );
+}
+
+#[gpui_kit::test]
+fn a_link_in_the_text_opens_its_note(cx: &mut TestAppContext) {
+    let app = open(cx);
+    // "Git primer", at the end of the opening paragraph's second line. A
+    // drag that doesn't move is a click with frames between the press and
+    // the release, as in the app.
+    let at = app.act(cx, |window, _| window.find("text-1").bounds().origin) + gpui_kit::point(px(560.), px(34.));
+    app.act(cx, |window, cx| window.drag(at, at, cx));
+    app.until_open(cx, "Git primer");
 }
 
 #[gpui_kit::test]
@@ -376,5 +387,761 @@ fn edits_made_outside_the_app_show_after_a_reload(cx: &mut TestAppContext) {
     });
     app.until(cx, "the new status", |window, _| {
         window.find("status-button").label() == Some("Status: Done")
+    });
+}
+
+/// The labels of the history screen's diff lines, in order.
+fn diff_lines(window: &Window) -> Vec<String> {
+    (0..200usize)
+        .filter_map(|i| window.try_find(("diff-line", i)))
+        .filter_map(|line| line.label().map(str::to_string))
+        .collect()
+}
+
+/// The version rows the history screen lists, by label.
+fn versions(app: &Harness, window: &Window) -> Vec<String> {
+    let vault = app.vault();
+    let note = vault.resolve("Sync engine design").unwrap();
+    vault
+        .log(Some(&note), 50)
+        .unwrap()
+        .into_iter()
+        .filter_map(|c| window.try_find(format!("version-{}", c.short_id)))
+        .filter_map(|row| row.label().map(str::to_string))
+        .collect()
+}
+
+fn version_title(window: &Window) -> String {
+    window
+        .try_find("version-title")
+        .and_then(|t| t.label().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn open_history(cx: &mut TestAppContext) -> Harness {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("open-history", cx));
+    app.until(cx, "the newest version's change", |window, _| {
+        version_title(window) == "Edit, Commit flow" && !diff_lines(window).is_empty()
+    });
+    app
+}
+
+#[gpui_kit::test]
+fn history_shows_what_the_newest_version_changed(cx: &mut TestAppContext) {
+    let app = open_history(cx);
+    app.act(cx, |window, _| {
+        assert_eq!(
+            versions(&app, window),
+            [
+                "Edit, Commit flow",
+                "Status → active",
+                "Blocked by · Conflict resolution spike",
+                "Created"
+            ]
+        );
+        let lines = diff_lines(window);
+        assert!(lines.contains(&"+```yaml".to_string()), "{lines:?}");
+        assert!(
+            lines.contains(&"+  idle_ms: 3000   # longer on battery".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "  C --> D[Push to remote]"),
+            "context shows: {lines:?}"
+        );
+        assert_eq!(window.find("title").label(), Some("Sync engine design"));
+        assert_eq!(window.find("show-history").selected(), Some(true));
+    });
+    // The newest version is the note as it is, so there's nothing to restore.
+    let commits = app.vault().log(None, 100).unwrap().len();
+    app.act(cx, |window, cx| window.click("restore-version", cx));
+    app.until(cx, "a frame", |_, _| true);
+    assert_eq!(app.vault().log(None, 100).unwrap().len(), commits);
+}
+
+#[gpui_kit::test]
+fn history_filters_by_who_made_a_change(cx: &mut TestAppContext) {
+    let app = open_history(cx);
+    app.act(cx, |window, cx| window.click("filter-agents", cx));
+    app.until(cx, "the agent's versions", |window, _| {
+        versions(&app, window) == ["Edit, Commit flow"]
+    });
+    app.act(cx, |window, cx| window.click("filter-events", cx));
+    app.until(cx, "the events", |window, _| {
+        versions(&app, window) == ["Status → active", "Blocked by · Conflict resolution spike"]
+    });
+    // The selected version left the list, so the newest listed one shows.
+    app.act(cx, |window, _| assert_eq!(version_title(window), "Status → active"));
+    app.act(cx, |window, cx| window.click("filter-me", cx));
+    app.until(cx, "my versions", |window, _| versions(&app, window).len() == 3);
+    app.act(cx, |window, cx| window.click("filter-all", cx));
+    app.until(cx, "every version", |window, _| versions(&app, window).len() == 4);
+}
+
+#[gpui_kit::test]
+fn restoring_an_old_version_brings_its_text_back(cx: &mut TestAppContext) {
+    let app = open_history(cx);
+    let note = app.vault().resolve("Sync engine design").unwrap();
+    let created = app.vault().log(Some(&note), 50).unwrap().pop().unwrap();
+    app.act(cx, |window, cx| {
+        window.click(format!("version-{}", created.short_id), cx)
+    });
+    app.until(cx, "the first version", |window, _| version_title(window) == "Created");
+    app.act(cx, |window, cx| window.click("restore-version", cx));
+    app.until_file(cx, "Sync engine design", "status: inbox");
+    assert!(!app.file("Sync engine design").contains("idle_ms"));
+    // The restore is the newest version now, and it's the one shown.
+    app.until(cx, "the restore to show", |window, _| {
+        version_title(window).starts_with("Restored from ") && versions(&app, window).len() == 5
+    });
+}
+
+#[gpui_kit::test]
+fn undoing_a_change_keeps_the_ones_after_it(cx: &mut TestAppContext) {
+    let app = open_history(cx);
+    app.act(cx, |window, cx| window.click("undo-version", cx));
+    app.until(cx, "the undo to show", |window, _| {
+        version_title(window) == "Undid edit, Commit flow"
+    });
+    let file = app.file("Sync engine design");
+    assert!(!file.contains("idle_ms"), "{file}");
+    assert!(file.contains("status: active"), "{file}");
+    app.until(cx, "the undo's diff", |window, _| {
+        diff_lines(window).contains(&"-```yaml".to_string())
+    });
+}
+
+#[gpui_kit::test]
+fn history_shows_a_change_side_by_side_and_as_it_read(cx: &mut TestAppContext) {
+    let app = open_history(cx);
+    app.act(cx, |window, cx| window.click("mode-side", cx));
+    app.until(cx, "the side-by-side view", |window, _| {
+        (0..100usize).any(|i| {
+            window
+                .try_find(("diff-pair", i))
+                .and_then(|p| p.label().map(|l| l == " | ```yaml"))
+                .unwrap_or(false)
+        })
+    });
+    app.act(cx, |window, cx| window.click("mode-rendered", cx));
+    app.until(cx, "the rendered version", |window, _| {
+        window.try_find("rendered").is_some()
+    });
+    // A task in an old version can't be ticked.
+    let before = app.file("Sync engine design");
+    let task = app.act(cx, |window, _| {
+        (0..80usize)
+            .map(|line| format!("task-{line}"))
+            .find(|id| window.try_find(SharedString::from(id.clone())).is_some())
+            .expect("the rendered version shows its tasks")
+    });
+    app.act(cx, |window, cx| window.click(SharedString::from(task), cx));
+    app.until(cx, "a frame", |_, _| true);
+    assert_eq!(app.file("Sync engine design"), before);
+}
+
+#[gpui_kit::test]
+fn the_inspector_opens_history_at_a_version(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let note = app.vault().resolve("Sync engine design").unwrap();
+    let status = app.vault().log(Some(&note), 50).unwrap().remove(1);
+    app.act(cx, |window, cx| window.click(format!("recent-{}", status.short_id), cx));
+    app.until(cx, "that version", |window, _| {
+        version_title(window) == "Status → active"
+    });
+    // ⌘Y goes back to the note.
+    let key = if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-y" };
+    app.act(cx, |window, cx| window.press(key, cx));
+    app.until_open(cx, "Sync engine design");
+}
+
+fn label(window: &Window, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+    window.try_find(id).and_then(|e| e.label().map(str::to_string))
+}
+
+fn node(app: &Harness, title: &str) -> SharedString {
+    SharedString::from(format!("node-{}", app.id(title)))
+}
+
+/// Shows the graph and waits for its card.
+fn open_graph(app: &Harness, cx: &mut TestAppContext) {
+    app.act(cx, |window, cx| window.click("show-graph", cx));
+    app.until(cx, "the graph", |window, _| window.try_find("graph-card").is_some());
+}
+
+/// Picks the choice called `name` in the open menu of the filter `chip`.
+fn choose(app: &Harness, cx: &mut TestAppContext, chip: &str, name: &str) {
+    app.act(cx, |window, cx| window.click(SharedString::from(chip.to_string()), cx));
+    let menu = format!("{chip}-choice");
+    let at = app.act(cx, |window, _| {
+        (0..40usize)
+            .find(|i| label(window, (SharedString::from(menu.clone()), *i)).as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("no {name:?} in the {chip} menu"))
+    });
+    app.act(cx, |window, cx| {
+        window.click((SharedString::from(menu.clone()), at), cx)
+    });
+}
+
+#[gpui_kit::test]
+fn the_graph_shows_every_note_with_the_open_one_picked(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let notes = app.vault().notes().unwrap().len();
+    let sync = node(&app, "Sync engine design");
+    app.act(cx, |window, _| {
+        assert_eq!(label(window, "title").as_deref(), Some("Graph"));
+        assert_eq!(label(window, "graph-count"), Some(format!("{notes} of {notes} notes")));
+        assert_eq!(window.find(sync.clone()).selected(), Some(true));
+        assert_eq!(label(window, "graph-card").as_deref(), Some("Sync engine design"));
+        // Git primer and the spike out; six notes link back.
+        assert_eq!(
+            label(window, "graph-card-links").as_deref(),
+            Some("2 links · 6 backlinks")
+        );
+        assert_eq!(window.find("show-graph").selected(), Some(true));
+    });
+    // The toolbar button goes back to the note.
+    app.act(cx, |window, cx| window.click("show-graph", cx));
+    app.until_open(cx, "Sync engine design");
+
+    // The inspector lists three backlinks, and shows the rest on a graph
+    // of the notes one link away.
+    let near = app
+        .vault()
+        .graph()
+        .unwrap()
+        .local(&app.id("Sync engine design"), 1)
+        .nodes
+        .len();
+    app.act(cx, |window, cx| {
+        assert!(window.try_find("backlink-3").is_none());
+        assert_eq!(label(window, "backlinks-graph").as_deref(), Some("3 more on the graph"));
+        window.click("backlinks-graph", cx)
+    });
+    app.until(cx, "the notes around it", |window, _| {
+        label(window, "graph-count") == Some(format!("{near} of {notes} notes"))
+    });
+    // ⌘G goes back to the note, and comes back to the graph.
+    let key = if cfg!(target_os = "macos") { "cmd-g" } else { "ctrl-g" };
+    app.act(cx, |window, cx| window.press(key, cx));
+    app.until_open(cx, "Sync engine design");
+    app.act(cx, |window, cx| window.press(key, cx));
+    app.until(cx, "the graph again", |window, _| {
+        window.try_find("graph-card").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn picking_a_note_on_the_graph_shows_its_card_and_opens_it(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let primer = node(&app, "Git primer");
+    app.act(cx, |window, cx| window.click(primer.clone(), cx));
+    app.until(cx, "Git primer's card", |window, _| {
+        label(window, "graph-card").as_deref() == Some("Git primer")
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(window.find(primer.clone()).selected(), Some(true));
+        assert_eq!(
+            label(window, "graph-card-links").as_deref(),
+            Some("0 links · 2 backlinks")
+        );
+    });
+    app.act(cx, |window, cx| window.click("graph-open", cx));
+    app.until_open(cx, "Git primer");
+    // A double click opens a note straight from the graph.
+    open_graph(&app, cx);
+    let spike = node(&app, "Conflict resolution spike");
+    app.act(cx, |window, cx| window.double_click(spike, cx));
+    app.until_open(cx, "Conflict resolution spike");
+}
+
+#[gpui_kit::test]
+fn a_local_graph_shows_the_notes_a_few_links_from_one(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let notes = app.vault().notes().unwrap().len();
+    let spike = app.id("Conflict resolution spike");
+    let graph = app.vault().graph().unwrap();
+    let within = |depth| format!("{} of {notes} notes", graph.local(&spike, depth).nodes.len());
+    app.act(cx, |window, cx| {
+        window.click(node(&app, "Conflict resolution spike"), cx)
+    });
+    app.act(cx, |window, cx| window.click("graph-around", cx));
+    app.until(cx, "the local graph", |window, _| {
+        label(window, "graph-count") == Some(within(2))
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("graph-local").selected(), Some(true));
+        assert!(window.try_find(node(&app, "Read the Logseq DB post")).is_none());
+        assert_eq!(label(window, "graph-around").as_deref(), Some("Global graph"));
+    });
+    choose(&app, cx, "filter-depth", "1 link");
+    app.until(cx, "one link out", |window, _| {
+        label(window, "graph-count") == Some(within(1))
+    });
+    assert_eq!(within(1), format!("2 of {notes} notes"));
+    app.act(cx, |window, cx| window.click("graph-around", cx));
+    app.until(cx, "the whole vault again", |window, _| {
+        label(window, "graph-count") == Some(format!("{notes} of {notes} notes"))
+    });
+}
+
+#[gpui_kit::test]
+fn filters_narrow_the_graph_by_status_type_and_tag(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let vault = app.vault();
+    let notes = vault.notes().unwrap();
+    let total = notes.len();
+    let done = notes.iter().filter(|n| n.summary.status == Status::Done).count();
+    choose(&app, cx, "filter-status", "Done");
+    app.until(cx, "the done notes", |window, _| {
+        label(window, "graph-count") == Some(format!("{done} of {total} notes"))
+    });
+    assert_eq!(
+        app.act(cx, |window, _| label(window, "filter-status")).as_deref(),
+        Some("Status: done")
+    );
+    choose(&app, cx, "filter-status", "All");
+
+    // Types tick one by one, and the menu stays open for more.
+    let projects = notes
+        .iter()
+        .filter(|n| n.summary.kind.as_deref() == Some("project"))
+        .count();
+    choose(&app, cx, "filter-type", "project");
+    app.until(cx, "the projects", |window, _| {
+        label(window, "graph-count") == Some(format!("{projects} of {total} notes"))
+    });
+    app.act(cx, |window, _| {
+        assert!(window.try_find("filter-type-menu").is_some());
+        assert_eq!(label(window, "filter-type").as_deref(), Some("Type: project"));
+    });
+    app.act(cx, |window, cx| window.click(("filter-type-choice", 0usize), cx));
+
+    // A tag starts from its notes and reaches two links out.
+    let tagged: Vec<String> = notes
+        .iter()
+        .filter(|n| n.summary.tags.iter().any(|t| t == "architecture"))
+        .map(|n| n.summary.id.clone())
+        .collect();
+    choose(&app, cx, "filter-tag", "#architecture");
+    app.until(cx, "the tagged notes", |window, _| {
+        window.find("filter-tag").selected() == Some(true) && label(window, "filter-depth").is_some()
+    });
+    app.act(cx, |window, _| {
+        for id in &tagged {
+            assert!(
+                window.try_find(SharedString::from(format!("node-{id}"))).is_some(),
+                "{id}"
+            );
+        }
+        assert!(window.try_find(node(&app, "Read the Logseq DB post")).is_none());
+        assert_eq!(label(window, "title").as_deref(), Some("Graph"));
+    });
+}
+
+#[gpui_kit::test]
+fn tree_lines_join_each_note_to_its_parent(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let parents = app.vault().graph().unwrap().parents.len();
+    let lines = |window: &Window| -> usize {
+        let label = label(window, "graph").unwrap();
+        let (_, lines) = label.split_once(" and ").unwrap();
+        lines.split(' ').next().unwrap().parse().unwrap()
+    };
+    let before = app.act(cx, |window, _| lines(window));
+    app.act(cx, |window, cx| window.click("tree-lines", cx));
+    app.until(cx, "tree lines", |window, _| lines(window) == before + parents);
+    assert_eq!(
+        app.act(cx, |window, _| label(window, "tree-lines")).as_deref(),
+        Some("Tree lines: on")
+    );
+}
+
+#[gpui_kit::test]
+fn the_graph_zooms_and_drags(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_graph(&app, cx);
+    let primer = node(&app, "Git primer");
+    let sync = node(&app, "Sync engine design");
+    let gap = |window: &Window| {
+        let (a, b) = (window.find(primer.clone()).bounds(), window.find(sync.clone()).bounds());
+        let d = a.center() - b.center();
+        f32::from(d.x).hypot(f32::from(d.y))
+    };
+    let before = app.act(cx, |window, _| gap(window));
+    app.act(cx, |window, cx| window.click("zoom-in", cx));
+    app.until(cx, "the zoom", |window, _| (gap(window) - before * 1.25).abs() < 1.);
+
+    // Dragging the background moves every note with it, and keeps the pick.
+    let at = app.act(cx, |window, _| window.find(primer.clone()).bounds().center());
+    let graph = app.act(cx, |window, _| window.find("graph").bounds());
+    let from = graph.bottom_left() + gpui_kit::point(px(320.), px(-120.));
+    app.act(cx, |window, cx| {
+        window.drag(from, from + gpui_kit::point(px(60.), px(-40.)), cx)
+    });
+    app.until(cx, "the drag", |window, _| {
+        let moved = window.find(primer.clone()).bounds().center() - at;
+        (f32::from(moved.x) - 60.).abs() < 1. && (f32::from(moved.y) + 40.).abs() < 1.
+    });
+    assert!(app.act(cx, |window, _| window.try_find("graph-card").is_some()));
+
+    // A click on the background lets the pick go.
+    app.act(cx, |window, cx| {
+        window.click_at("graph", gpui_kit::point(px(320.), px(560.)), cx)
+    });
+    app.until(cx, "no pick", |window, _| window.try_find("graph-card").is_none());
+}
+
+/// The note's threads as the vault has them, open ones first.
+fn threads(app: &Harness, title: &str) -> Vec<kb_core::Thread> {
+    let mut threads = app.vault().comments(&app.id(title)).unwrap();
+    threads.sort_by_key(|t| (t.state == kb_core::ThreadState::Resolved, t.position));
+    threads
+}
+
+fn open_comments(cx: &mut TestAppContext) -> Harness {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("show-comments", cx));
+    app.until(cx, "the comments", |window, _| {
+        window.try_find("comments-open").is_some()
+    });
+    app
+}
+
+fn comments_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-shift-m"
+    } else {
+        "ctrl-shift-m"
+    }
+}
+
+#[gpui_kit::test]
+fn the_comments_panel_lists_the_open_threads(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, _| {
+        let crumbs = label(window, "crumbs").unwrap_or_default();
+        assert!(crumbs.ends_with(" · 2 open comments"), "{crumbs}");
+        assert!(window.try_find("comments-open").is_none());
+        assert!(window.try_find("inspector").is_some());
+    });
+    app.act(cx, |window, cx| window.press(comments_key(), cx));
+    app.until(cx, "the comments", |window, _| {
+        window.try_find("comments-open").is_some()
+    });
+    let threads = threads(&app, "Sync engine design");
+    app.act(cx, |window, _| {
+        assert!(
+            window.try_find("inspector").is_none(),
+            "the panel takes the inspector's place"
+        );
+        assert_eq!(label(window, "comments-open").as_deref(), Some("Open 2"));
+        assert_eq!(label(window, "comments-resolved").as_deref(), Some("Resolved 1"));
+        assert_eq!(window.find("comments-open").selected(), Some(true));
+        assert_eq!(window.find("show-comments").selected(), Some(true));
+        for thread in &threads[..2] {
+            let card = label(window, format!("thread-{}", thread.id));
+            assert_eq!(card.as_deref(), Some(thread.quote.as_str()));
+        }
+        assert!(
+            window
+                .try_find(SharedString::from(format!("thread-{}", threads[2].id)))
+                .is_none()
+        );
+        // The first thread's reply is there, with what the agent said.
+        let reply = label(window, format!("comment-{}-1", threads[0].id)).unwrap();
+        assert!(reply.contains("sync.idle_ms"), "{reply}");
+    });
+    // Resolved threads show behind the other half of the switch.
+    app.act(cx, |window, cx| window.click("show-resolved", cx));
+    app.until(cx, "the resolved thread", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", threads[2].id)))
+            .is_some()
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("comments-resolved").selected(), Some(true));
+        assert!(
+            window
+                .try_find(SharedString::from(format!("thread-{}", threads[0].id)))
+                .is_none()
+        );
+    });
+    app.act(cx, |window, cx| window.click("comments-open", cx));
+    app.until(cx, "the open threads", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", threads[0].id)))
+            .is_some()
+    });
+    // The same key closes it again.
+    app.act(cx, |window, cx| window.press(comments_key(), cx));
+    app.until(cx, "the panel to close", |window, _| {
+        window.try_find("comments-open").is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn a_comment_starts_on_selected_text(cx: &mut TestAppContext) {
+    let app = open_comments(cx);
+    // Drag along the first line of the opening paragraph.
+    let text = app.act(cx, |window, _| window.find("text-1").bounds());
+    let line = text.origin.y + px(12.);
+    app.act(cx, |window, cx| {
+        window.drag(
+            gpui_kit::point(text.origin.x + px(2.), line),
+            gpui_kit::point(text.origin.x + px(160.), line),
+            cx,
+        )
+    });
+    app.until(cx, "the selection's toolbar", |window, _| {
+        window.try_find("selection-comment").is_some()
+    });
+    app.act(cx, |window, cx| window.click("selection-comment", cx));
+    app.until(cx, "the new comment", |window, _| {
+        window.try_find("comment-input").is_some()
+    });
+    let quote = app.act(cx, |window, _| label(window, "new-comment").unwrap());
+    assert!(quote.starts_with("Each vault"), "{quote}");
+    app.act(cx, |window, cx| {
+        window.input("Is this per vault or per note?", cx);
+        window.press("enter", cx);
+    });
+    app.until(cx, "the thread to be saved", |_, _| {
+        threads(&app, "Sync engine design").len() == 4
+    });
+    let thread = threads(&app, "Sync engine design")
+        .into_iter()
+        .find(|t| t.quote == quote)
+        .expect("a thread on the selected text");
+    assert_eq!(thread.comments[0].body, "Is this per vault or per note?");
+    assert_eq!(thread.comments[0].actor.to_string(), "human:jeff");
+    app.until(cx, "its card", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", thread.id)))
+            .is_some()
+            && window.try_find("comment-input").is_none()
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(label(window, "comments-open").as_deref(), Some("Open 3"));
+    });
+    // The comment is committed with the note's history.
+    let log = app.vault().log(None, 1).unwrap();
+    assert!(log[0].summary.starts_with("comment:"), "{}", log[0].summary);
+}
+
+#[gpui_kit::test]
+fn cancelling_a_new_comment_saves_nothing(cx: &mut TestAppContext) {
+    let app = open_comments(cx);
+    let text = app.act(cx, |window, _| window.find("text-1").bounds());
+    let line = text.origin.y + px(12.);
+    app.act(cx, |window, cx| {
+        window.drag(
+            gpui_kit::point(text.origin.x + px(2.), line),
+            gpui_kit::point(text.origin.x + px(80.), line),
+            cx,
+        )
+    });
+    app.until(cx, "the selection's toolbar", |window, _| {
+        window.try_find("selection-comment").is_some()
+    });
+    app.act(cx, |window, cx| window.click("selection-comment", cx));
+    app.until(cx, "the new comment", |window, _| {
+        window.try_find("comment-input").is_some()
+    });
+    app.act(cx, |window, cx| window.click("cancel-comment", cx));
+    app.until(cx, "the field to go", |window, _| {
+        window.try_find("comment-input").is_none()
+    });
+    assert_eq!(threads(&app, "Sync engine design").len(), 3);
+}
+
+#[gpui_kit::test]
+fn replying_to_a_thread_and_resolving_it(cx: &mut TestAppContext) {
+    let app = open_comments(cx);
+    let thread = threads(&app, "Sync engine design").remove(1);
+    app.act(cx, |window, cx| window.click(format!("reply-{}", thread.id), cx));
+    app.until(cx, "the reply field", |window, _| {
+        window.try_find("reply-input").is_some()
+    });
+    app.act(cx, |window, cx| {
+        window.input("A conflict, so neither side wins quietly.", cx);
+        window.press("enter", cx);
+    });
+    app.until(cx, "the reply to be saved", |_, _| {
+        threads(&app, "Sync engine design")[1].comments.len() == 2
+    });
+    app.until(cx, "the reply to show", |window, _| {
+        label(window, format!("comment-{}-1", thread.id)).as_deref()
+            == Some("A conflict, so neither side wins quietly.")
+            && window.try_find("reply-input").is_none()
+    });
+
+    app.act(cx, |window, cx| window.click(format!("resolve-{}", thread.id), cx));
+    app.until(cx, "the thread to be resolved", |_, _| {
+        threads(&app, "Sync engine design")
+            .iter()
+            .any(|t| t.id == thread.id && t.state == kb_core::ThreadState::Resolved)
+    });
+    app.until(cx, "the card to leave the open list", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", thread.id)))
+            .is_none()
+            && label(window, "comments-resolved").as_deref() == Some("Resolved 2")
+    });
+
+    // Reopening brings it back.
+    app.act(cx, |window, cx| window.click("comments-resolved", cx));
+    app.until(cx, "the resolved card", |window, _| {
+        window
+            .try_find(SharedString::from(format!("reopen-{}", thread.id)))
+            .is_some()
+    });
+    app.act(cx, |window, cx| window.click(format!("reopen-{}", thread.id), cx));
+    app.until(cx, "the thread to be open again", |_, _| {
+        threads(&app, "Sync engine design")
+            .iter()
+            .any(|t| t.id == thread.id && t.state == kb_core::ThreadState::Open)
+    });
+}
+
+#[gpui_kit::test]
+fn clicking_a_highlight_picks_its_thread(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let thread = threads(&app, "Sync engine design").remove(0);
+    // The highlight sits in the opening paragraph, past "Each vault is a
+    // git repository. The app ".
+    // A drag that doesn't move is a click with frames between the press and
+    // the release, which is how the text sees a click in the app.
+    let at = app.act(cx, |window, _| window.find("text-1").bounds().origin) + gpui_kit::point(px(420.), px(12.));
+    app.act(cx, |window, cx| window.drag(at, at, cx));
+    app.until(cx, "the panel with the thread picked", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", thread.id)))
+            .and_then(|card| card.selected())
+            == Some(true)
+    });
+}
+
+fn source_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-e" } else { "ctrl-e" }
+}
+
+fn save_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }
+}
+
+fn paste_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }
+}
+
+fn select_all_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }
+}
+
+/// Shows the open note's source, with the field focused.
+fn open_source(app: &Harness, cx: &mut TestAppContext) {
+    app.act(cx, |window, cx| window.press(source_key(), cx));
+    app.until(cx, "the source", |window, _| window.try_find("source").is_some());
+}
+
+#[gpui_kit::test]
+fn the_source_switch_shows_the_whole_file(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("view-rendered").selected(), Some(true));
+        assert!(window.try_find("source").is_none());
+    });
+    app.act(cx, |window, cx| window.click("view-source", cx));
+    app.until(cx, "the source", |window, _| window.try_find("source").is_some());
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("view-source").selected(), Some(true));
+        assert!(window.try_find("note-title").is_none(), "the rendered note goes");
+    });
+    app.act(cx, |window, cx| window.click("view-rendered", cx));
+    app.until_open(cx, "Sync engine design");
+    // The flowchart's caption opens the source too.
+    let edit = app.act(cx, |window, _| {
+        (0..20usize)
+            .map(|i| SharedString::from(format!("edit-source-{i}")))
+            .find(|id| window.try_find(id.clone()).is_some())
+            .expect("an Edit source link under the flowchart")
+    });
+    app.act(cx, |window, cx| window.click(edit, cx));
+    app.until(cx, "the source", |window, _| window.try_find("source").is_some());
+    // The same key goes back.
+    app.act(cx, |window, cx| window.press(source_key(), cx));
+    app.until_open(cx, "Sync engine design");
+}
+
+#[gpui_kit::test]
+fn editing_the_source_saves_the_note(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let before = app.file("Sync engine design");
+    open_source(&app, cx);
+    let after = before
+        .replace("status: active", "status: blocked")
+        .replace("## Commit flow", "## How commits happen");
+    app.act(cx, |window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(after.clone()));
+        window.press(select_all_key(), cx);
+        window.press(paste_key(), cx);
+        window.press(save_key(), cx);
+    });
+    app.until_file(cx, "Sync engine design", "## How commits happen");
+    let file = app.file("Sync engine design");
+    assert!(file.contains("status: blocked"), "{file}");
+    assert!(file.contains("- architecture"), "{file}");
+    // It is one commit.
+    let log = app.vault().log(None, 1).unwrap();
+    assert_eq!(log[0].summary, "edit: Sync engine design");
+
+    // The rendered note shows the change.
+    app.act(cx, |window, cx| window.click("view-rendered", cx));
+    app.until(cx, "the new status", |window, _| {
+        window.find("status-button").label() == Some("Status: Blocked")
+    });
+}
+
+#[gpui_kit::test]
+fn going_back_to_rendered_saves_what_was_typed(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let before = app.file("Sync engine design");
+    open_source(&app, cx);
+    let after = before.replace("Decide the push interval on iOS", "Decide the push interval on Android");
+    app.act(cx, |window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(after.clone()));
+        window.press(select_all_key(), cx);
+        window.press(paste_key(), cx);
+    });
+    app.act(cx, |window, cx| window.click("view-rendered", cx));
+    app.until_file(cx, "Sync engine design", "push interval on Android");
+    app.until_open(cx, "Sync engine design");
+}
+
+#[gpui_kit::test]
+fn the_source_follows_changes_made_outside_the_app(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_source(&app, cx);
+    app.vault()
+        .append(
+            "Sync engine design",
+            "Open questions",
+            "- [ ] Decide what a shelved note syncs",
+        )
+        .unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    app.until(cx, "the new line in the source", |_, cx| {
+        let workspace = app.workspace.read(cx);
+        workspace
+            .source_text(cx)
+            .is_some_and(|t| t.contains("what a shelved note syncs"))
     });
 }

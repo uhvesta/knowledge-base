@@ -33,6 +33,7 @@ pub enum Error {
         source: UnknownStatus,
     },
 
+    #[cfg(feature = "git")]
     #[error("git couldn't {action}: {source}")]
     Git {
         action: &'static str,
@@ -54,8 +55,13 @@ pub enum Error {
 
     #[error("couldn't write the event log: {0}")]
     EventEncode(#[source] serde_json::Error),
+
+    #[cfg(not(feature = "git"))]
+    #[error("this build of Knowledge Base has no git, so it opens no vault itself")]
+    NoGit,
 }
 
+#[cfg(feature = "git")]
 impl Error {
     pub(crate) fn git(action: &'static str) -> impl FnOnce(git2::Error) -> Error {
         move |source| Error::Git { action, source }

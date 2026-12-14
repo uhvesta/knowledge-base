@@ -18,14 +18,16 @@ Knowledge Base is a structured markdown store, kept simple on purpose.
 ## Stack
 
 - **Language:** Rust.
-- **UI:** [gpui-fast](https://crates.io/crates/gpui-fast) for the desktop app, with the web UI made to look the same.
+- **UI:** [gpui-fast](https://crates.io/crates/gpui-fast). The web app is the desktop app's own window, built to WebAssembly and drawn on a canvas.
 - **Architecture:** [tca-rs](https://github.com/uhvesta/tca-rs), a Rust implementation of The Composable Architecture (TCA): state, actions, reducers and effects, composed per feature and tested end to end.
 
 ## Layout
 
 - `crates/kb-core`: the vault itself (`knowledge-base-core`). Notes with frontmatter, statuses, links and backlinks, the parent tree, comments, handoffs, the git history and the event log.
 - `crates/kb`: the `kb` command line tool, published as the `knowledge-base` crate (`cargo install knowledge-base` installs the `kb` binary).
-- `crates/kb-app`: the desktop app (`knowledge-base-app`), built with GPUI on tca-rust.
+- `crates/kb-app`: the app's window (`knowledge-base-app`), built with GPUI on tca-rust, and the desktop app around it.
+- `crates/kb-server`: `kb serve`, the web server and JSON API (`knowledge-base-server`).
+- `crates/kb-web`: the same window in the browser (`knowledge-base-web`), reading the vault through `kb serve`.
 
 ## How a vault works
 
@@ -51,6 +53,7 @@ kb find sync --json
 kb show "Sync engine design" --json      # body, frontmatter, links, backlinks
 kb log "Sync engine design"
 kb undo                                   # revert your last change
+kb undo 4e1c9a2                           # or one commit, whoever made it
 ```
 
 Every command takes `--json`, `--vault <path>` (or `KB_VAULT`), `--agent <name>` (or `KB_AGENT`) and `--dry-run`, and never prompts. A note can be named by its title, a unique part of the title, its path or its id. Exit codes are 0 for success, 2 not found, 3 ambiguous, 4 invalid input, 5 refused, and 1 for anything else. `kb --help` lists every command.
@@ -83,7 +86,7 @@ kb serve            # prints http://127.0.0.1:7420/?token=…
 kb serve --open     # and opens it in your browser
 ```
 
-`kb serve` runs the web app and a JSON API for the vault. Edits from the browser are recorded as `human:<you>`, and edits made anywhere else (another editor, `kb` in a terminal, `git pull`) show up in open tabs straight away.
+`kb serve` runs the web app and a JSON API for the vault. The web app is the desktop app's window, with the same screens and shortcuts (⌘ on a Mac, Ctrl elsewhere), running in the browser. Add a note's title after `#` in the address, as in `/#Sync engine design`, to open it first. Edits from the browser are recorded as `human:<you>`, and edits made anywhere else (another editor, `kb` in a terminal, `git pull`) show up in open tabs straight away.
 
 It listens on this computer only, and every API call needs the token in the printed link. `--host 0.0.0.0` makes it reachable from other computers; `--token` or `KB_SERVE_TOKEN` fixes the token instead of making a new one each time.
 
@@ -105,7 +108,22 @@ The API, for scripts that prefer HTTP to the CLI:
 
 Errors use the same JSON shape and codes as `kb --json`, with HTTP statuses 404, 409, 422, 403 and 400.
 
+The app's own screens come from `GET /api/screens/library`, `/detail?note=`, `/search?q=`, `/revisions?note=` and `/version?note=&at=`, which return what the desktop app reads from the vault.
+
+Release builds of `kb` carry the web app. From a checkout, build it into `target/web` and serve it from there:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+scripts/build-web.sh
+kb serve --web-dir target/web
+```
+
+`KB_WEB_DIST=target/web cargo build --release -p knowledge-base` builds it into `kb`. The module is about 5.5 MB gzipped, and the browser keeps it for five minutes between visits.
+
 ## The desktop app
+
+The first time it opens, the app asks for the folder that holds your notes, and makes it a vault (with its own git history) if it isn't one yet. After that it reopens the last vault, and **File › Open Vault…** (⌘O) opens another in a new window. From a checkout:
 
 ```sh
 cargo run --release -p knowledge-base-app -- ~/notes            # open a vault
@@ -116,11 +134,26 @@ The window has the library and the note tree on the left, the note in the middle
 
 - **⌘K** (Ctrl K elsewhere): the palette. Type to jump to a note, `#` for tags, `>` for commands, or a new title to make a note.
 - **⌘B**: the board, a column per status. Drag a card to change its status, or press **+** on a column to make a note in it. The same notes show as a table.
+- **⌘Y**: the note's history. Each version shows who made it and what it changed, unified, side by side or as the note read then. Filter to your changes, agents' or events such as status changes, then undo one change (keeping the ones after it) or restore a whole version. Both are new commits, so nothing is lost.
+- **⌘G**: the graph, every note as a dot sized by its links. Pick one to see its card and light up its links, double click to open it, or show only the notes a few links from it. Filter by status, type or tag, show each note's line to its parent, and drag or scroll to move and zoom.
+- **⌘⇧M**: the note's comments. Select text in the note and press **Comment** to start a thread on it; each open thread's passage is highlighted in its own colour, and clicking a highlight picks its thread. Reply, resolve or reopen a thread. Comments are kept with the note in git, so agents read and answer them with `kb comments`.
+- **⌘E**: the note's markdown source, frontmatter and all, or **Edit source** under a flowchart. It saves when you pause typing, on **⌘S**, and when you switch back to the rendered note.
 - **⌘I** and `⌘\`: hide the inspector or the sidebar.
 
 `scripts/demo-vault.sh <folder>` makes a small vault to try it with, and `cargo run -p knowledge-base-app --example screenshots -- <folder>` renders the main screens offscreen.
 
 On Linux, building needs `libxkbcommon-dev` and `libxkbcommon-x11-dev`.
+
+## Downloads
+
+Each release on GitHub has:
+
+- **kb** for macOS (Apple silicon and Intel), Linux (x86-64 and ARM) and Windows, with the web app built in.
+- **Knowledge Base** for macOS as a `.dmg` (one app for both kinds of Mac), and for Linux and Windows as an archive.
+
+The macOS app is signed ad hoc, not by an Apple developer ID, so the first time macOS says it can't check it. Right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine "/Applications/Knowledge Base.app"`. `SHA256SUMS` lists each file's checksum.
+
+CI makes the releases. When a push to `main` carries a version in `Cargo.toml` that has no release yet, the release workflow builds everything, tags that commit `v<version>` and publishes the GitHub Release with the downloads and `SHA256SUMS`. So a release is a pull request that bumps the version, merged. `scripts/package.sh` builds the same files locally.
 
 ## Building
 
@@ -133,7 +166,7 @@ Rust 1.100 or newer.
 
 ## Status
 
-The vault, the `kb` CLI, the skill installer, the web server and the desktop app's main screens work. History, the graph, comments and editing a note's source in the app are next, then the same screens in the browser.
+The vault, the `kb` CLI, the skill installer, the web server, and the app's main screens, history, graph, comments and source editing work, on the desktop and in the browser. Release builds and downloads are next.
 
 ## Contributing
 

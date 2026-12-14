@@ -1,16 +1,18 @@
 //! History through git: every change is a commit.
 
+#[cfg(feature = "git")]
 use std::path::Path;
 
+#[cfg(feature = "git")]
 use git2::{IndexAddOption, Oid, Repository, Signature, Sort};
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::actor::Actor;
 use crate::error::Error;
 
 /// One commit in a vault's history.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commit {
     pub id: String,
     pub short_id: String,
@@ -21,10 +23,12 @@ pub struct Commit {
     pub actor: Option<String>,
 }
 
+#[cfg(feature = "git")]
 pub(crate) struct History {
     repo: Repository,
 }
 
+#[cfg(feature = "git")]
 impl History {
     pub(crate) fn open_or_init(root: &Path) -> Result<History, Error> {
         let repo = match Repository::open(root) {
@@ -123,6 +127,7 @@ impl History {
             .repo
             .revert_commit(&commit, &head, 0, None)
             .map_err(Error::git("work out the undo"))?;
+        keep_logs(&mut index, &head)?;
         if index.has_conflicts() {
             return Err(Error::Invalid(
                 "that change can't be undone cleanly, because later changes touch the same lines. Restore the note to an earlier version with kb restore instead.".into(),
@@ -130,14 +135,53 @@ impl History {
         }
         let tree_id = index.write_tree_to(&self.repo).map_err(Error::git("write a tree"))?;
         let tree = self.repo.find_tree(tree_id).map_err(Error::git("read a tree"))?;
-        let mut checkout = git2::build::CheckoutBuilder::new();
-        checkout.force();
-        self.repo
-            .checkout_tree(tree.as_object(), Some(&mut checkout))
-            .map_err(Error::git("update the files"))?;
-        let mut repo_index = self.repo.index().map_err(Error::git("read the index"))?;
+        self.write_changes(&head, &tree)?;
+        let mut repo_index = self.index()?;
         repo_index.read_tree(&tree).map_err(Error::git("update the index"))?;
         self.write_commit(&mut repo_index, message, actor)
+    }
+
+    /// Puts the files that differ between `head` and `tree` as `tree` has
+    /// them. The blobs are written byte for byte, so git's line-ending
+    /// settings on the machine don't turn a note's lines into CRLF.
+    fn write_changes(&self, head: &git2::Commit<'_>, tree: &git2::Tree<'_>) -> Result<(), Error> {
+        let root = self
+            .repo
+            .workdir()
+            .ok_or_else(|| Error::Invalid("the vault's repository has no working folder.".into()))?;
+        let old = head.tree().map_err(Error::git("read a tree"))?;
+        let diff = self
+            .repo
+            .diff_tree_to_tree(Some(&old), Some(tree), None)
+            .map_err(Error::git("compare two versions"))?;
+        for delta in diff.deltas() {
+            let new = delta.new_file();
+            let Some(path) = new.path().or_else(|| delta.old_file().path()) else {
+                continue;
+            };
+            let path = root.join(path);
+            if delta.status() == git2::Delta::Deleted {
+                match std::fs::remove_file(&path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(Error::Io { path, source: e });
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let blob = self
+                .repo
+                .find_blob(new.id())
+                .map_err(Error::git("read a file's version"))?;
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder).map_err(|source| Error::Io {
+                    path: folder.to_path_buf(),
+                    source,
+                })?;
+            }
+            crate::vault::write_file(&path, blob.content())?;
+        }
+        Ok(())
     }
 
     /// Commits newest first; with a path, only those that changed it.
@@ -213,12 +257,78 @@ impl History {
     }
 }
 
+#[cfg(feature = "git")]
+#[cfg(feature = "git")]
+/// Keeps `.kb/` (the event and comment logs, which only grow) as `head`
+/// has it, so undoing a change never takes lines out of a log or trips on
+/// lines appended since.
+fn keep_logs(index: &mut git2::Index, head: &git2::Commit<'_>) -> Result<(), Error> {
+    let fail = Error::git("work out the undo");
+    let in_logs = |path: &[u8]| path.starts_with(b".kb/");
+    let conflicted: Vec<Vec<u8>> = index
+        .conflicts()
+        .map_err(fail)?
+        .filter_map(Result::ok)
+        .filter_map(|c| c.our.or(c.their).or(c.ancestor).map(|e| e.path))
+        .filter(|p| in_logs(p))
+        .collect();
+    for path in conflicted {
+        let path = String::from_utf8_lossy(&path).into_owned();
+        index
+            .conflict_remove(Path::new(&path))
+            .map_err(Error::git("work out the undo"))?;
+    }
+    let stale: Vec<String> = index
+        .iter()
+        .filter(|e| in_logs(&e.path))
+        .map(|e| String::from_utf8_lossy(&e.path).into_owned())
+        .collect();
+    for path in stale {
+        index
+            .remove_path(Path::new(&path))
+            .map_err(Error::git("work out the undo"))?;
+    }
+    let tree = head.tree().map_err(Error::git("read a tree"))?;
+    let mut entries = Vec::new();
+    tree.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
+        if entry.kind() == Some(git2::ObjectType::Blob) {
+            let path = format!("{dir}{}", entry.name().unwrap_or_default());
+            if in_logs(path.as_bytes()) {
+                entries.push((path, entry.id(), entry.filemode()));
+            }
+        }
+        git2::TreeWalkResult::Ok
+    })
+    .map_err(Error::git("read a tree"))?;
+    for (path, id, mode) in entries {
+        index
+            .add(&git2::IndexEntry {
+                ctime: git2::IndexTime::new(0, 0),
+                mtime: git2::IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode: mode as u32,
+                uid: 0,
+                gid: 0,
+                file_size: 0,
+                id,
+                flags: 0,
+                flags_extended: 0,
+                path: path.into_bytes(),
+            })
+            .map_err(Error::git("work out the undo"))?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "git")]
 fn blob_id(commit: &git2::Commit<'_>, path: &str) -> Option<Oid> {
     let tree = commit.tree().ok()?;
     let entry = tree.get_path(Path::new(path)).ok()?;
     Some(entry.id())
 }
 
+#[cfg(feature = "git")]
 fn to_commit(commit: &git2::Commit<'_>) -> Commit {
     let message = commit.message().unwrap_or_default();
     let actor = message
@@ -238,6 +348,7 @@ fn to_commit(commit: &git2::Commit<'_>) -> Commit {
 }
 
 /// A line diff between two versions of a text, in unified format.
+#[cfg(feature = "git")]
 pub fn unified_diff(old: &str, new: &str, old_name: &str, new_name: &str) -> String {
     let mut out = String::new();
     let patch = git2::Patch::from_buffers(
@@ -253,4 +364,55 @@ pub fn unified_diff(old: &str, new: &str, old_name: &str, new_name: &str) -> Str
         out = String::from_utf8_lossy(&buf).into_owned();
     }
     out
+}
+
+/// Without git, as in the browser, there's no history to open: the vault
+/// is read through `kb serve`, which has it.
+#[cfg(not(feature = "git"))]
+pub(crate) struct History;
+
+#[cfg(not(feature = "git"))]
+#[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+impl History {
+    pub(crate) fn open_or_init(_root: &std::path::Path) -> Result<History, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn commit(&self, _paths: &[String], _message: &str, _actor: &Actor) -> Result<Option<String>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn commit_all(&self, _message: &str, _actor: &Actor) -> Result<Option<String>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn revert(&self, _id: &str, _message: &str, _actor: &Actor) -> Result<Option<String>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn branch(&self) -> Option<String> {
+        None
+    }
+
+    pub(crate) fn uncommitted(&self) -> Result<usize, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn log(&self, _path: Option<&str>, _limit: usize) -> Result<Vec<Commit>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn file_at(&self, _rev: &str, _path: &str) -> Result<Option<String>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn resolve(&self, _rev: &str) -> Result<String, Error> {
+        Err(Error::NoGit)
+    }
+}
+
+/// Without git there's no diff; only a vault, which needs git, asks.
+#[cfg(not(feature = "git"))]
+pub fn unified_diff(_old: &str, _new: &str, _old_name: &str, _new_name: &str) -> String {
+    String::new()
 }

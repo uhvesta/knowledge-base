@@ -17,6 +17,8 @@ const ICONS: &[(&str, &[u8])] = icons![
     "check",
     "chevron-down",
     "chevron-right",
+    "clock",
+    "comment",
     "graph",
     "history",
     "inspector",
@@ -24,6 +26,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "plus",
     "search",
     "sidebar",
+    "terminal",
 ];
 
 pub struct Assets;
@@ -32,7 +35,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match ICONS.iter().find(|(name, _)| *name == path) {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
-            None => gpui_kit::assets::Assets.load(path),
+            None => kit_load(path),
         }
     }
 
@@ -42,9 +45,40 @@ impl AssetSource for Assets {
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| (*name).into())
             .collect();
-        found.extend(gpui_kit::assets::Assets.list(path)?);
+        found.extend(kit_list(path)?);
         Ok(found)
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn kit_load(path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+    gpui_kit::assets::Assets.load(path)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn kit_list(path: &str) -> Result<Vec<SharedString>> {
+    gpui_kit::assets::Assets.list(path)
+}
+
+/// gpui-kit's default icons, embedded for the browser by build.rs.
+#[cfg(target_family = "wasm")]
+const KIT_ICONS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/kit_icons.rs"));
+
+#[cfg(target_family = "wasm")]
+fn kit_load(path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+    Ok(KIT_ICONS
+        .iter()
+        .find(|(name, _)| *name == path)
+        .map(|(_, bytes)| Cow::Borrowed(*bytes)))
+}
+
+#[cfg(target_family = "wasm")]
+fn kit_list(path: &str) -> Result<Vec<SharedString>> {
+    Ok(KIT_ICONS
+        .iter()
+        .filter(|(name, _)| name.starts_with(path))
+        .map(|(name, _)| (*name).into())
+        .collect())
 }
 
 /// The path of one of the app's icons.
