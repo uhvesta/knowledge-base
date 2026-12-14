@@ -10,14 +10,24 @@ license.workspace = true
 [lib]
 name = "kb_core"
 
+[features]
+default = ["git"]
+# History through git. Without it, as in the browser, the types build but
+# no vault opens.
+git = ["dep:git2"]
+
 [dependencies]
-git2.workspace = true
+git2 = { workspace = true, optional = true }
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
+similar.workspace = true
 thiserror.workspace = true
 ulid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }

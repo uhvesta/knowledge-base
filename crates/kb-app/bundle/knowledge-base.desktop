@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Knowledge Base
+Comment=Structured markdown notes with statuses, links and history
+Exec=knowledge-base %f
+Icon=knowledge-base
+Terminal=false
+Categories=Office;Utility;
+StartupWMClass=dev.knowledge-base.app

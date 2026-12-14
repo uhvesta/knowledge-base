@@ -1,6 +1,6 @@
 //! What readers of a note see: the CLI's `show --json`, the server and the app.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Mapping;
 
 use crate::graph::{BrokenLink, Edge, EdgeSource, Graph};
@@ -8,7 +8,7 @@ use crate::note::NoteSummary;
 use crate::vault::StoredNote;
 
 /// A note on the other end of an edge.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkView {
     pub note: NoteSummary,
     pub label: Option<String>,
@@ -17,7 +17,7 @@ pub struct LinkView {
 
 /// One note with its frontmatter, body, place in the tree, links and
 /// backlinks.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NoteView {
     pub note: NoteSummary,
     pub frontmatter: Mapping,

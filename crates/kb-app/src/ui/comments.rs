@@ -171,15 +171,13 @@ pub fn view(
                             "comments-open",
                             format!("Open {open}"),
                             !view.resolved,
-                            false,
-                            cx,
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowResolved(false), cx)),
                         ))
                         .child(segment(
                             "comments-resolved",
                             format!("Resolved {resolved}"),
                             view.resolved,
-                            true,
-                            cx,
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowResolved(true), cx)),
                         )),
                 ),
         )
@@ -231,7 +229,13 @@ fn footnote() -> StyledText {
     ])
 }
 
-fn segment(id: &'static str, label: String, on: bool, resolved: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
+/// One half of a two-way switch.
+pub(super) fn segment(
+    id: &'static str,
+    label: String,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     div()
         .id(id)
         .test_support()
@@ -253,7 +257,7 @@ fn segment(id: &'static str, label: String, on: bool, resolved: bool, cx: &mut C
                     inset: false,
                 }])
         })
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::ShowResolved(resolved), cx)))
+        .on_click(on_click)
         .child(label)
 }
 

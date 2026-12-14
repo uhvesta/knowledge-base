@@ -8,8 +8,11 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use gpui_kit::component::input::{Textarea, TextareaState};
+
 use super::{FOOTER, Workspace};
 use crate::assets::icon;
+use crate::backend::Detail;
 use crate::format::{self, plural};
 use crate::markdown::{Block, Direction, Flowchart, Link, Shape, Span, plain};
 use crate::model::{Action, State, status_label};
@@ -20,8 +23,43 @@ pub fn view(
     state: &State,
     blocks: Option<Rc<Vec<Block>>>,
     marks: &HashMap<usize, Vec<Mark>>,
+    source: Option<&Entity<TextareaState>>,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
+    if let (Some(detail), Some(input), true) = (state.open_detail(), source, state.source) {
+        return div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(bar(state, detail, cx))
+            .child(
+                div()
+                    .id("source")
+                    .test_support()
+                    .aria_label(detail.view.note.title.clone())
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(56.))
+                    .pt(px(24.))
+                    .child(
+                        div().max_w(px(720.)).w_full().h_full().mx_auto().child(
+                            Textarea::new(input)
+                                .accessibility_id("source-input")
+                                .aria_label("Markdown source")
+                                .appearance(false)
+                                .h_full()
+                                .font_family(mono())
+                                .text_size(px(13.))
+                                .line_height(relative(1.65))
+                                .text_color(color(TEXT)),
+                        ),
+                    ),
+            )
+            .child(footer(state))
+            .into_any_element();
+    }
+    let detail = state.open_detail();
     let content: AnyElement = match (state.open_detail(), blocks) {
         (Some(detail), Some(blocks)) => {
             let note = &detail.view.note;
@@ -113,6 +151,7 @@ pub fn view(
         .min_w_0()
         .flex()
         .flex_col()
+        .when_some(detail, |d, detail| d.child(bar(state, detail, cx)))
         .child(
             div()
                 .id("note-scroll")
@@ -125,6 +164,68 @@ pub fn view(
                 .child(content),
         )
         .child(footer(state))
+        .into_any_element()
+}
+
+/// The strip over the note: its type, and the switch between its source
+/// and how it renders.
+fn bar(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let note = &detail.view.note;
+    div()
+        .h(px(40.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(28.))
+        .border_b_1()
+        .border_color(color(PALETTE_LINE))
+        .text_size(px(12.))
+        .text_color(color(MUTED))
+        .when_some(note.kind.clone(), |d, kind| {
+            d.child(
+                div()
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(5.))
+                    .bg(color(TYPE_FILL))
+                    .text_color(color(TYPE_TEXT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(kind),
+            )
+        })
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(if state.source {
+                    "Markdown source · saved as you type"
+                } else {
+                    "Rendered view"
+                }),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex()
+                .p(px(2.))
+                .rounded(px(7.))
+                .bg(color(SEGMENTED))
+                .child(super::comments::segment(
+                    "view-source",
+                    "Source".into(),
+                    state.source,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowSource(true), cx)),
+                ))
+                .child(super::comments::segment(
+                    "view-rendered",
+                    "Rendered".into(),
+                    !state.source,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowSource(false), cx)),
+                )),
+        )
 }
 
 fn placeholder(state: &State) -> impl IntoElement {
@@ -721,7 +822,7 @@ pub(super) fn block(
                     .children(text.lines().map(|line| div().child(line.to_string()))),
             )
             .into_any_element(),
-        Block::Flowchart { chart, .. } => figure(index, chart).into_any_element(),
+        Block::Flowchart { chart, .. } => figure(index, chart, note.is_some(), cx).into_any_element(),
         Block::Rule => div().h(px(1.)).my(px(6.)).bg(color(HAIRLINE)).into_any_element(),
     }
 }
@@ -772,7 +873,7 @@ fn arrow(direction: Direction, labels: Vec<&str>) -> impl IntoElement {
         })
 }
 
-fn figure(index: usize, chart: &Flowchart) -> impl IntoElement {
+fn figure(index: usize, chart: &Flowchart, editable: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
     let layers = chart.layers();
     let first = layers.first().and_then(|l| l.first()).copied();
     let mut parts: Vec<AnyElement> = Vec::new();
@@ -829,6 +930,21 @@ fn figure(index: usize, chart: &Flowchart) -> impl IntoElement {
                 .justify_between()
                 .text_size(px(11.))
                 .text_color(color(MUTED))
-                .child("Rendered natively from a mermaid block"),
+                .child("Rendered natively from a mermaid block")
+                .when(editable, |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("edit-source-{index}")))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Edit source")
+                            .cursor_pointer()
+                            .text_color(color(LINK))
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowSource(true), cx)),
+                            )
+                            .child("Edit source"),
+                    )
+                }),
         )
 }
