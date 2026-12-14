@@ -39,6 +39,7 @@ A vault is a folder of markdown files in a git repository, with a `.kb/` folder 
 - **The tree** comes from each note's one `parent:` field, and is separate from folders on disk. A parent that would make a loop is refused.
 - **History:** every change is a git commit with an `Actor:` trailer (`cli:<machine>`, or `agent:<name> via cli:<machine>`) and a line in `.kb/events/`.
 - **Comments** are threads on a quoted passage, kept in `.kb/comments/`.
+- **Attachments** are files kept with a note in `.kb/attachments/<note id>/`: a diff, a screenshot, a log, or a web link such as a pull request, which is a small `.url` file. A GitHub pull request reads as `owner/repo #142`. Removing one is a commit like any other, so undoing it, or restoring an earlier version, brings the file back.
 - **Agent limits** live in `.kb/agents.yaml`. Agents can't delete notes, and can be kept out of folders with `deny_paths`.
 
 ## Using `kb`
