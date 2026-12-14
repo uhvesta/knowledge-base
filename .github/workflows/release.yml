@@ -1,63 +1,75 @@
 name: Release
 
-# Every push to main whose version in Cargo.toml has no release yet builds
-# every download, tags that commit vX.Y.Z and publishes the GitHub Release.
-# So bumping the version in a pull request and merging it is how a release
-# is made. Running the workflow by hand, or a pull request that changes how
+# CI publishes releases by itself. When CI passes on a push to main, this
+# works out the next version from release.toml (series "0.2" and v0.2.1 out
+# makes 0.2.2), stamps it on every crate, builds every download, tags the
+# commit vX.Y.Z and publishes the GitHub Release. A push that changes only
+# docs, tests or CI makes no release; see scripts/release-version.sh.
+#
+# Running the workflow by hand, or a pull request that changes how
 # downloads are made, builds the same files as workflow artifacts, with no
 # release.
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - release.toml
       - scripts/package.sh
       - scripts/build-web.sh
+      - scripts/release-version.sh
+      - scripts/set-version.sh
       - crates/kb-app/bundle/**
 
 permissions:
   contents: read
 
-# One release at a time, and never cancel one half way.
+# One release at a time, and never cancel one half way. A run waiting its
+# turn is replaced by a newer one, whose commit has the older one's changes,
+# and each run works out its version only once it starts, so no two
+# publish the same version.
 concurrency:
-  group: release-${{ github.ref }}
+  group: ${{ github.event_name == 'workflow_run' && 'release' || format('release-{0}', github.ref) }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
+  # The commit CI passed on, or the one this run is for.
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
   version:
     name: Version
+    # Only a CI run that passed on a push to main makes a release.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
-      release: ${{ steps.version.outputs.release }}
-      build: ${{ steps.version.outputs.build }}
+      release: ${{ steps.release.outputs.release }}
+      build: ${{ steps.release.outputs.build }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
       - id: version
+        run: scripts/release-version.sh "$SHA"
+      - id: release
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ steps.version.outputs.release }}
         run: |
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          release=false
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-              echo "v$version is already released, so there is nothing to do."
-            else
-              echo "v$version has no release yet, so this push makes it."
-              release=true
-            fi
-          fi
-          echo "release=$release" >> "$GITHUB_OUTPUT"
-          if [ "$GITHUB_EVENT_NAME" != push ] || [ "$release" = true ]; then
-            echo "build=true" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+            echo "build=$RELEASE" >> "$GITHUB_OUTPUT"
           else
-            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
   web:
@@ -67,6 +79,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SHA }}
+      - run: scripts/set-version.sh "${{ needs.version.outputs.version }}"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -82,7 +97,7 @@ jobs:
 
   build:
     name: ${{ matrix.what }} (${{ matrix.target }})
-    needs: web
+    needs: [version, web]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -98,6 +113,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SHA }}
+      - run: scripts/set-version.sh "${{ needs.version.outputs.version }}"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -118,7 +136,7 @@ jobs:
         if: matrix.target != 'x86_64-apple-darwin'
         run: |
           kb=$PWD/target/${{ matrix.target }}/release/kb
-          "$kb" --version
+          "$kb" --version | grep -F "${{ needs.version.outputs.version }}"
           vault=$(mktemp -d)
           cd "$vault"
           "$kb" init
@@ -137,10 +155,13 @@ jobs:
 
   macos-app:
     name: Desktop app (macOS)
-    needs: web
+    needs: [version, web]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SHA }}
+      - run: scripts/set-version.sh "${{ needs.version.outputs.version }}"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
@@ -176,5 +197,5 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: >-
           gh release create "v$VERSION" dist/*
-          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          --repo "$GITHUB_REPOSITORY" --target "$SHA"
           --title "Knowledge Base $VERSION" --generate-notes

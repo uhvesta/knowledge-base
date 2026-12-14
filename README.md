@@ -155,7 +155,14 @@ Each release on GitHub has:
 
 The macOS app is signed ad hoc, not by an Apple developer ID, so the first time macOS says it can't check it. Right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine "/Applications/Knowledge Base.app"`. `SHA256SUMS` lists each file's checksum.
 
-CI makes the releases. When a push to `main` carries a version in `Cargo.toml` that has no release yet, the release workflow builds everything, tags that commit `v<version>` and publishes the GitHub Release with the downloads and `SHA256SUMS`. So a release is a pull request that bumps the version, merged. `scripts/package.sh` builds the same files locally.
+CI makes the releases by itself. `release.toml` names the series releases are in, like `series = "0.2"`. Each push to `main` that passes CI and changes what ships becomes the next patch in that series: with `v0.2.1` out, the next is `0.2.2`. The release workflow stamps that version on every crate, builds everything, tags the commit `v<version>` and publishes the GitHub Release with the downloads and `SHA256SUMS`.
+
+- To start a new series, set `series = "0.3"`: the next release is `0.3.0`. A series behind one already released stops the workflow with an error.
+- A push that changes only docs (`*.md`, `docs/`), tests, CI or the release files themselves makes no release.
+- Releases run one at a time, and each works out its version once it starts, so two pushes close together get two versions, or one release with both changes. A commit that already has a release, or is older than the newest one, isn't released again.
+- If CI fails, nothing is released. Re-running CI until it passes releases that push.
+
+The version in `Cargo.toml` is what local builds report; releases carry the version CI gave them. `scripts/release-version.sh` prints the version the current commit would get, and `scripts/package.sh` builds the same files locally.
 
 ## Building
 

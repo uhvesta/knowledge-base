@@ -1,0 +1,5 @@
+# The release series CI publishes in. Every push to main that passes CI and
+# changes what ships is released as the next patch in this series: with
+# series "0.2" and v0.2.1 out, the next is 0.2.2. Set it to "0.3" and the
+# next release is 0.3.0. This is the only line a person edits to release.
+series = "0.2"
