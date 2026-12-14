@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, AppContext as _, Entity, SharedString, TestAppContext, Window, WindowHandle, px, size};
+use gpui_kit::{App, AppContext as _, Entity, SharedString, TestAppContext, Window, WindowHandle, point, px, size};
 use kb_app::local::LocalBackend;
 use kb_app::ui::{self, Workspace};
 use kb_core::{Actor, Status, Vault};
@@ -227,6 +227,35 @@ fn the_palette_finds_and_opens_a_note(cx: &mut TestAppContext) {
         app.act(cx, |window, _| window.try_find("palette").is_none()),
         "the palette closes"
     );
+}
+
+#[gpui_kit::test]
+fn the_title_bars_controls_click_without_moving_the_window(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| {
+        let at = window.find("search").bounds().center();
+        window.drag(at, at + point(px(2.), px(1.)), cx);
+    });
+    app.until(cx, "the palette", |window, _| window.try_find("palette").is_some());
+    app.act(cx, |window, cx| window.press("escape", cx));
+    app.act(cx, |window, cx| window.click("toggle-sidebar", cx));
+    app.until(cx, "the sidebar to hide", |window, _| {
+        window.try_find("sidebar").is_none()
+    });
+}
+
+/// The test window can't move, so a press on the bar that moves the window
+/// shows up as this panic.
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+#[should_panic(expected = "not implemented")]
+fn dragging_the_title_bar_moves_the_window(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| {
+        let title = window.find("title").bounds();
+        let at = point(title.right() + px(40.), title.center().y);
+        window.drag(at, at + point(px(30.), px(10.)), cx);
+    });
 }
 
 #[gpui_kit::test]
