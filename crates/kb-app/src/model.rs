@@ -265,6 +265,9 @@ pub struct State {
     pub history: Option<History>,
     pub graph: GraphView,
     pub comments: CommentsView,
+    /// The open note shows as its markdown source, to edit, rather than
+    /// rendered.
+    pub source: bool,
 }
 
 impl Default for State {
@@ -286,6 +289,7 @@ impl Default for State {
             history: None,
             graph: GraphView::default(),
             comments: CommentsView::default(),
+            source: false,
         }
     }
 }
@@ -355,6 +359,13 @@ pub enum Action {
         thread: String,
         resolved: bool,
     },
+    /// Shows the open note as its source, or rendered.
+    ShowSource(bool),
+    /// Saves the source of a note, as the whole file.
+    SaveSource {
+        note: String,
+        text: String,
+    },
     OpenPalette,
     /// Opens the palette to make a note in a status.
     NewNote(Status),
@@ -409,6 +420,7 @@ pub enum Command {
     ShowGraph,
     ShowHistory,
     ShowComments,
+    ToggleSource,
     ToggleSidebar,
     ToggleInspector,
 }
@@ -561,6 +573,15 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
                 shortcut: "⌘⇧M",
             },
             "threads replies discuss review resolve",
+        ));
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::ToggleSource),
+                label: if state.source { "Show rendered" } else { "Edit source" }.into(),
+                detail: "this note".into(),
+                shortcut: "⌘E",
+            },
+            "markdown source raw text frontmatter edit write rendered preview",
         ));
     }
     all.push((
@@ -768,6 +789,10 @@ impl App {
                 state.route = Route::Note;
                 state.comments.open = true;
                 Effect::none()
+            }
+            ItemKind::Command(Command::ToggleSource) => {
+                let source = !state.source;
+                self.reduce(state, Action::ShowSource(source))
             }
             ItemKind::Command(Command::ToggleSidebar) => self.reduce(state, Action::ToggleSidebar),
             ItemKind::Command(Command::ToggleInspector) => self.reduce(state, Action::ToggleInspector),
@@ -991,6 +1016,15 @@ impl Reducer for App {
                 state.comments.quote = None;
                 Effect::none()
             }
+            Action::ShowSource(source) => {
+                state.source = source;
+                if source {
+                    state.route = Route::Note;
+                    state.comments.quote = None;
+                }
+                Effect::none()
+            }
+            Action::SaveSource { note, text } => self.reduce(state, Action::Apply(Op::Write { note, text })),
             Action::PostComment(body) => {
                 let body = body.trim().to_string();
                 let Some(note) = state.open_detail().map(|d| d.view.note.id.clone()) else {

@@ -120,6 +120,7 @@ The window has the library and the note tree on the left, the note in the middle
 - **⌘Y**: the note's history. Each version shows who made it and what it changed, unified, side by side or as the note read then. Filter to your changes, agents' or events such as status changes, then undo one change (keeping the ones after it) or restore a whole version. Both are new commits, so nothing is lost.
 - **⌘G**: the graph, every note as a dot sized by its links. Pick one to see its card and light up its links, double click to open it, or show only the notes a few links from it. Filter by status, type or tag, show each note's line to its parent, and drag or scroll to move and zoom.
 - **⌘⇧M**: the note's comments. Select text in the note and press **Comment** to start a thread on it; each open thread's passage is highlighted in its own colour, and clicking a highlight picks its thread. Reply, resolve or reopen a thread. Comments are kept with the note in git, so agents read and answer them with `kb comments`.
+- **⌘E**: the note's markdown source, frontmatter and all, or **Edit source** under a flowchart. It saves when you pause typing, on **⌘S**, and when you switch back to the rendered note.
 - **⌘I** and `⌘\`: hide the inspector or the sidebar.
 
 `scripts/demo-vault.sh <folder>` makes a small vault to try it with, and `cargo run -p knowledge-base-app --example screenshots -- <folder>` renders the main screens offscreen.
@@ -137,7 +138,7 @@ Rust 1.100 or newer.
 
 ## Status
 
-The vault, the `kb` CLI, the skill installer, the web server and the desktop app's main screens, history, graph and comments work. Editing a note's source in the app is next, then the same screens in the browser.
+The vault, the `kb` CLI, the skill installer, the web server and the desktop app's main screens, history, graph, comments and source editing work. The same screens in the browser are next.
 
 ## Contributing
 

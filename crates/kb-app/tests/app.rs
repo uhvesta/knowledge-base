@@ -998,3 +998,121 @@ fn clicking_a_highlight_picks_its_thread(cx: &mut TestAppContext) {
             == Some(true)
     });
 }
+
+fn source_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-e" } else { "ctrl-e" }
+}
+
+fn save_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }
+}
+
+fn paste_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }
+}
+
+fn select_all_key() -> &'static str {
+    if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }
+}
+
+/// Shows the open note's source, with the field focused.
+fn open_source(app: &Harness, cx: &mut TestAppContext) {
+    app.act(cx, |window, cx| window.press(source_key(), cx));
+    app.until(cx, "the source", |window, _| window.try_find("source").is_some());
+}
+
+#[gpui_kit::test]
+fn the_source_switch_shows_the_whole_file(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("view-rendered").selected(), Some(true));
+        assert!(window.try_find("source").is_none());
+    });
+    app.act(cx, |window, cx| window.click("view-source", cx));
+    app.until(cx, "the source", |window, _| window.try_find("source").is_some());
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("view-source").selected(), Some(true));
+        assert!(window.try_find("note-title").is_none(), "the rendered note goes");
+    });
+    app.act(cx, |window, cx| window.click("view-rendered", cx));
+    app.until_open(cx, "Sync engine design");
+    // The flowchart's caption opens the source too.
+    let edit = app.act(cx, |window, _| {
+        (0..20usize)
+            .map(|i| SharedString::from(format!("edit-source-{i}")))
+            .find(|id| window.try_find(id.clone()).is_some())
+            .expect("an Edit source link under the flowchart")
+    });
+    app.act(cx, |window, cx| window.click(edit, cx));
+    app.until(cx, "the source", |window, _| window.try_find("source").is_some());
+    // The same key goes back.
+    app.act(cx, |window, cx| window.press(source_key(), cx));
+    app.until_open(cx, "Sync engine design");
+}
+
+#[gpui_kit::test]
+fn editing_the_source_saves_the_note(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let before = app.file("Sync engine design");
+    open_source(&app, cx);
+    let after = before
+        .replace("status: active", "status: blocked")
+        .replace("## Commit flow", "## How commits happen");
+    app.act(cx, |window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(after.clone()));
+        window.press(select_all_key(), cx);
+        window.press(paste_key(), cx);
+        window.press(save_key(), cx);
+    });
+    app.until_file(cx, "Sync engine design", "## How commits happen");
+    let file = app.file("Sync engine design");
+    assert!(file.contains("status: blocked"), "{file}");
+    assert!(file.contains("- architecture"), "{file}");
+    // It is one commit.
+    let log = app.vault().log(None, 1).unwrap();
+    assert_eq!(log[0].summary, "edit: Sync engine design");
+
+    // The rendered note shows the change.
+    app.act(cx, |window, cx| window.click("view-rendered", cx));
+    app.until(cx, "the new status", |window, _| {
+        window.find("status-button").label() == Some("Status: Blocked")
+    });
+}
+
+#[gpui_kit::test]
+fn going_back_to_rendered_saves_what_was_typed(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let before = app.file("Sync engine design");
+    open_source(&app, cx);
+    let after = before.replace("Decide the push interval on iOS", "Decide the push interval on Android");
+    app.act(cx, |window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(after.clone()));
+        window.press(select_all_key(), cx);
+        window.press(paste_key(), cx);
+    });
+    app.act(cx, |window, cx| window.click("view-rendered", cx));
+    app.until_file(cx, "Sync engine design", "push interval on Android");
+    app.until_open(cx, "Sync engine design");
+}
+
+#[gpui_kit::test]
+fn the_source_follows_changes_made_outside_the_app(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_source(&app, cx);
+    app.vault()
+        .append(
+            "Sync engine design",
+            "Open questions",
+            "- [ ] Decide what a shelved note syncs",
+        )
+        .unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    app.until(cx, "the new line in the source", |_, cx| {
+        let workspace = app.workspace.read(cx);
+        workspace
+            .source_text(cx)
+            .is_some_and(|t| t.contains("what a shelved note syncs"))
+    });
+}

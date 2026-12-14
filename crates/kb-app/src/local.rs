@@ -120,6 +120,7 @@ impl Backend for LocalBackend {
                 history,
                 snippets,
                 threads,
+                source: stored.note.to_markdown(),
             })
         })
     }

@@ -18,7 +18,7 @@ mod sidebar;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kb_core::TreeNode;
@@ -43,7 +43,9 @@ actions!(
         ShowNote,
         ShowHistory,
         ShowGraph,
-        ShowComments
+        ShowComments,
+        ToggleSource,
+        Save
     ]
 );
 actions!(kb_palette, [SelectUp, SelectDown, RunSelected, ClosePalette]);
@@ -86,6 +88,8 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new(primary!("y"), ShowHistory, Some(WORKSPACE)),
         KeyBinding::new(primary!("g"), ShowGraph, Some(WORKSPACE)),
         KeyBinding::new(primary!("shift-m"), ShowComments, Some(WORKSPACE)),
+        KeyBinding::new(primary!("e"), ToggleSource, Some(WORKSPACE)),
+        KeyBinding::new(primary!("s"), Save, Some(WORKSPACE)),
         KeyBinding::new("up", SelectUp, Some(PALETTE)),
         KeyBinding::new("down", SelectDown, Some(PALETTE)),
         KeyBinding::new("enter", RunSelected, Some(PALETTE)),
@@ -140,6 +144,8 @@ pub struct Workspace {
     comment_input: Option<(Entity<InputState>, Subscription)>,
     /// The field for a reply, and the thread it's on.
     reply_input: Option<(String, Entity<InputState>, Subscription)>,
+    /// The open note's source, while it shows as source.
+    source: Option<SourceEditor>,
     /// The inspector's status menu is open.
     status_menu: bool,
     /// The inspector's field for a new tag, while it's open.
@@ -188,6 +194,7 @@ impl Workspace {
             selection: None,
             comment_input: None,
             reply_input: None,
+            source: None,
             status_menu: false,
             tag_input: None,
             tag_subscription: None,
@@ -540,6 +547,118 @@ impl Workspace {
     }
 }
 
+/// How long typing in the source pauses before it's saved.
+const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The field holding a note's source, and the text the vault has for it.
+struct SourceEditor {
+    note: String,
+    /// The text last read from the vault or sent to it.
+    saved: String,
+    input: Entity<TextareaState>,
+    /// The save that waits for typing to pause.
+    pending: Option<Task<()>>,
+    _subscription: Subscription,
+}
+
+impl Workspace {
+    /// Keeps the source field in step with the open note: made when the
+    /// note shows as source, given the vault's text when it changes and
+    /// nothing is unsaved, and saved and dropped when the note changes or
+    /// shows rendered again.
+    fn sync_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want = self.read(|s| {
+            if !s.source || s.route != Route::Note {
+                return None;
+            }
+            s.open_detail().map(|d| (d.view.note.id.clone(), d.source.clone()))
+        });
+        let Some((note, text)) = want else {
+            if self.source.is_some() {
+                self.save_source(cx);
+                self.source = None;
+            }
+            return;
+        };
+        if let Some(editor) = self.source.as_mut()
+            && editor.note == note
+        {
+            if text != editor.saved {
+                let value = editor.input.read(cx).value().to_string();
+                if value == editor.saved && value != text {
+                    editor
+                        .input
+                        .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+                }
+                editor.saved = text;
+            }
+            return;
+        }
+        self.save_source(cx);
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .default_value(text.clone())
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(SAVE_AFTER).await;
+                    this.update(cx, |this, cx| this.send_source(cx)).ok();
+                });
+                if let Some(editor) = this.source.as_mut() {
+                    editor.pending = Some(task);
+                }
+            }
+            InputEvent::Blur => this.save_source(cx),
+            _ => {}
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.source = Some(SourceEditor {
+            note,
+            saved: text,
+            input,
+            pending: None,
+            _subscription: subscription,
+        });
+    }
+
+    /// Saves the source now, if it has changed.
+    fn save_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.source.as_mut() {
+            editor.pending = None;
+        }
+        self.send_source(cx);
+    }
+
+    fn send_source(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.source.as_mut() else {
+            return;
+        };
+        let text = editor.input.read(cx).value().to_string();
+        if text == editor.saved {
+            return;
+        }
+        editor.saved = text.clone();
+        let note = editor.note.clone();
+        self.send(Action::SaveSource { note, text }, cx);
+    }
+
+    /// The text in the source field, while the note shows as source.
+    pub fn source_text(&self, cx: &gpui_kit::App) -> Option<String> {
+        self.source.as_ref().map(|e| e.input.read(cx).value().to_string())
+    }
+
+    fn toggle_source(&mut self, cx: &mut Context<Self>) {
+        let source = self.read(|s| s.source && s.route == Route::Note);
+        if source {
+            self.save_source(cx);
+        }
+        self.selection = None;
+        self.send(Action::ShowSource(!source), cx);
+    }
+}
+
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
         self.focus.clone()
@@ -548,6 +667,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_source(window, cx);
         let blocks = self.blocks();
         self.shown();
         self.laid();
@@ -569,7 +689,8 @@ impl Render for Workspace {
                     }
                     _ => Default::default(),
                 };
-                note::view(&state, blocks, &marks, cx).into_any_element()
+                let source = self.source.as_ref().map(|e| &e.input);
+                note::view(&state, blocks, &marks, source, cx).into_any_element()
             }
         };
         div()
@@ -586,6 +707,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.toggle_graph(cx)))
             .on_action(cx.listener(|this, _: &ShowComments, window, cx| this.toggle_comments(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSource, _, cx| this.toggle_source(cx)))
+            .on_action(cx.listener(|this, _: &Save, _, cx| this.save_source(cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {

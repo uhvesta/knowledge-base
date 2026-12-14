@@ -121,6 +121,8 @@ pub struct Detail {
     pub snippets: BTreeMap<String, String>,
     /// The comment threads on the note, open ones first.
     pub threads: Vec<Thread>,
+    /// The note's whole file, frontmatter and all, as the vault writes it.
+    pub source: String,
 }
 
 /// One commit of a note, with how many of its lines it changed.

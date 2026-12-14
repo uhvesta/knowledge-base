@@ -140,6 +140,13 @@ fn main() {
     act(&mut cx, window, |window, cx| window.click("cancel-comment", cx));
     act(&mut cx, window, |window, cx| window.click("show-comments", cx));
 
+    act(&mut cx, window, |window, cx| window.click("view-source", cx));
+    until(&mut cx, window, "the source", |window, _| {
+        window.try_find("source").is_some()
+    });
+    shoot(&mut cx, "source");
+    act(&mut cx, window, |window, cx| window.click("view-rendered", cx));
+
     act(&mut cx, window, |window, cx| window.click("open-history", cx));
     until(&mut cx, window, "the history", |window, _| {
         window.try_find(("diff-line", 1usize)).is_some()
