@@ -305,4 +305,13 @@ pub fn fill(root: &Path) {
         Place::None,
     )
     .expect("attach");
+    // And the pull request the fix went up in.
+    agent
+        .attach_link(
+            "Conflict resolution spike",
+            "https://github.com/uhvesta/knowledge-base/pull/142",
+            None,
+            Place::None,
+        )
+        .expect("attach link");
 }

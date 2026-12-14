@@ -23,7 +23,7 @@ pub mod screens;
 pub mod share;
 
 pub use actor::Actor;
-pub use attachments::{Attachment, Kind as AttachmentKind, Place, Placement};
+pub use attachments::{Attachment, Kind as AttachmentKind, LinkInfo, Place, Placement};
 pub use comments::{Comment, CommentEvent, CommentEventKind, Thread, ThreadState};
 pub use error::Error;
 pub use events::{Event, EventKind};

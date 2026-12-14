@@ -71,6 +71,8 @@ Leave out any section that would be empty. Keep each line short and factual; thi
 
 Add a link labeled "blocked by" to anything the work waits on, and plain links to notes the next session should read. Use `--dry-run` first if you are linking more than two notes.
 
+Attach the work's pull request, if it has one, so the next session finds it from the note: `kb attach "<title>" https://github.com/owner/repo/pull/142 --agent <name>`. Attaching the same link again changes nothing.
+
 ### 5. Confirm to the user
 
 Tell the user in one or two lines: the note's title, that it is shelved, and the next step you recorded. If you left uncommitted work, say where.

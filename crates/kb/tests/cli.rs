@@ -464,3 +464,95 @@ fn files_attach_to_a_note_and_come_back_out() {
     );
     assert_eq!(run.code, 1);
 }
+
+#[test]
+fn agents_attach_links_and_prune_attachments_without_a_prompt() {
+    let dir = vault();
+    let path = dir.path();
+    ok(path, &["new", "Merge fix", "--agent", "claude", "--json"]);
+    std::fs::write(path.join("old.log"), b"stale\n").unwrap();
+    let pr = "https://github.com/uhvesta/knowledge-base/pull/142";
+    let attached = ok(
+        path,
+        &[
+            "attach",
+            "Merge fix",
+            pr,
+            "https://docs.rs/git2/",
+            "old.log",
+            "--agent",
+            "claude",
+            "--json",
+        ],
+    );
+    assert_eq!(attached.as_array().map(Vec::len), Some(3));
+    assert_eq!(attached[0]["name"], "uhvesta-knowledge-base-pr-142.url");
+    let list = ok(path, &["attachments", "Merge fix", "--json"]);
+    let rows = list.as_array().unwrap();
+    let names: Vec<&str> = rows.iter().map(|a| a["name"].as_str().unwrap()).collect();
+    // The file is mentioned in the note, so it comes first; the links are
+    // only listed.
+    assert_eq!(
+        names,
+        ["old.log", "docs-rs-git2.url", "uhvesta-knowledge-base-pr-142.url"]
+    );
+    assert_eq!(rows[2]["kind"], "link");
+    assert_eq!(rows[2]["url"], pr);
+    let shown = ok(path, &["show", "Merge fix", "--json"]);
+    assert!(!shown["body"].as_str().unwrap().contains(".url"));
+
+    let human = kb_in(path, &["attachments", "Merge fix"], None);
+    assert!(
+        human
+            .stdout
+            .contains(&format!("PR    uhvesta/knowledge-base #142  {pr}")),
+        "{}",
+        human.stdout
+    );
+
+    // Removing by address and by name is one commit, and asks nothing.
+    let done = ok(
+        path,
+        &["detach", "Merge fix", pr, "old.log", "--agent", "claude", "--json"],
+    );
+    assert_eq!(
+        done["removed"],
+        serde_json::json!(["uhvesta-knowledge-base-pr-142.url", "old.log"])
+    );
+    let list = ok(path, &["attachments", "Merge fix", "--json"]);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let log = kb_in(path, &["log", "Merge fix"], None);
+    assert!(
+        log.stdout
+            .contains("detach: Merge fix uhvesta-knowledge-base-pr-142.url, old.log"),
+        "{}",
+        log.stdout
+    );
+
+    // Undo brings both back.
+    ok(path, &["undo", "--agent", "claude", "--json"]);
+    let list = ok(path, &["attachments", "Merge fix", "--json"]);
+    assert_eq!(list.as_array().unwrap().len(), 3);
+
+    // --links takes every link and keeps the file; --all takes the rest.
+    ok(path, &["detach", "Merge fix", "--links", "--agent", "claude", "--json"]);
+    let list = ok(path, &["attachments", "Merge fix", "--json"]);
+    let names: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["old.log"]);
+    ok(path, &["detach", "Merge fix", "--all", "--agent", "claude", "--json"]);
+    assert!(
+        ok(path, &["attachments", "Merge fix", "--json"])
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Neither a name nor --all is an error.
+    let run = kb_in(path, &["detach", "Merge fix", "--agent", "claude"], None);
+    assert_ne!(run.code, 0);
+}

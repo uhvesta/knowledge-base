@@ -1,6 +1,6 @@
-//! Files attached to a note: the inspector's list with its "Add file…" and
-//! drop zone, and the figures that show them in the note (a diff, a
-//! picture, or a chip for anything else).
+//! Files attached to a note: the inspector's list with its "Add file…",
+//! "Add URL…" and drop zone, and the figures that show them in the note (a
+//! diff, a picture, or a chip for anything else, a link included).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,12 +21,25 @@ pub fn badge_fill(kind: Kind) -> u32 {
     match kind {
         Kind::Diff => ACCENT,
         Kind::Image => 0x8E5BD0,
+        Kind::Link => LINK_BADGE,
         Kind::Text | Kind::File => MUTED,
     }
 }
 
-/// The small coloured type label: DIFF, PNG, LOG.
+/// A link's badge: green, like a pull request.
+const LINK_BADGE: u32 = 0x1F8A3E;
+
+/// The small coloured type label: DIFF, PNG, LOG, PR.
 pub fn badge(name: &str, width: Option<f32>) -> Div {
+    label_badge(kb_core::attachments::badge(name), Kind::of(name), width)
+}
+
+/// The badge for an attached file, which for a link comes from its address.
+pub fn file_badge(file: &Attachment, width: Option<f32>) -> Div {
+    label_badge(file.badge(), file.kind, width)
+}
+
+fn label_badge(text: String, kind: Kind, width: Option<f32>) -> Div {
     div()
         .flex_none()
         .flex()
@@ -35,16 +48,19 @@ pub fn badge(name: &str, width: Option<f32>) -> Div {
         .px(px(4.))
         .py(px(1.))
         .rounded(px(3.))
-        .bg(color(badge_fill(Kind::of(name))))
+        .bg(color(badge_fill(kind)))
         .text_color(color(WHITE))
         .text_size(px(9.))
         .line_height(px(12.))
         .font_weight(FontWeight::BOLD)
-        .child(kb_core::attachments::badge(name))
+        .child(text)
 }
 
 /// What the inspector says under a file's name.
 pub fn meta(file: &Attachment) -> String {
+    if let Some(url) = &file.url {
+        return kb_core::LinkInfo::of(url).detail;
+    }
     let mut parts = Vec::new();
     if let (Some(added), Some(removed)) = (file.added, file.removed) {
         parts.push(format!("+{added} −{removed}"));
@@ -74,6 +90,12 @@ pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> i
         files.iter().enumerate().map(|(n, file)| {
             let picked = state.attachment.as_ref() == Some(&file.name);
             let name = file.name.clone();
+            let open = file.url.clone().map(|url| {
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    cx.stop_propagation();
+                    cx.open_url(&url)
+                }
+            });
             let remove = {
                 let note = note.clone();
                 let name = file.name.clone();
@@ -92,7 +114,7 @@ pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> i
                 .id(SharedString::from(format!("attachment-{n}")))
                 .test_support()
                 .role(Role::Button)
-                .aria_label(file.name.clone())
+                .aria_label(file.label())
                 .aria_selected(picked)
                 .group("attachment")
                 .flex()
@@ -107,7 +129,7 @@ pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> i
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.send(Action::PickAttachment(Some(name.clone())), cx)
                 }))
-                .child(badge(&file.name, Some(30.)))
+                .child(file_badge(file, Some(30.)))
                 .child(
                     div()
                         .flex_1()
@@ -121,17 +143,36 @@ pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> i
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .child(file.name.clone()),
+                                .child(file.label()),
                         )
                         .child(div().text_size(px(11.)).text_color(color(MUTED)).child(meta(file))),
                 )
+                .when_some(open.filter(|_| picked), |d, open| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("open-attachment-{n}")))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(format!("Open {}", file.label()))
+                            .flex_none()
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color(PRESSED)))
+                            .on_click(open)
+                            .child(svg().path(icon("external")).size(px(11.)).text_color(color(MUTED))),
+                    )
+                })
                 .when(picked, |d| {
                     d.child(
                         div()
                             .id(SharedString::from(format!("remove-attachment-{n}")))
                             .test_support()
                             .role(Role::Button)
-                            .aria_label(format!("Remove {}", file.name))
+                            .aria_label(format!("Remove {}", file.label()))
                             .flex_none()
                             .size(px(18.))
                             .flex()
@@ -191,15 +232,34 @@ pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> i
                 )
                 .child(
                     div()
-                        .id("add-file")
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Add file…")
-                        .text_size(px(12.))
-                        .text_color(color(LINK))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_files(window, cx)))
-                        .child("Add file…"),
+                        .flex()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .id("add-url")
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Add URL…")
+                                .text_size(px(12.))
+                                .text_color(color(LINK))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.pick_note(crate::model::Pick::Url, window, cx)
+                                }))
+                                .child("Add URL…"),
+                        )
+                        .child(
+                            div()
+                                .id("add-file")
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Add file…")
+                                .text_size(px(12.))
+                                .text_color(color(LINK))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_files(window, cx)))
+                                .child("Add file…"),
+                        ),
                 ),
         )
         .children(rows)
@@ -345,12 +405,12 @@ pub fn figure(
             .px(px(12.))
             .py(px(9.))
             .bg(color(FIGURE))
-            .child(badge(&file.name, None))
+            .child(file_badge(file, None))
             .child(
                 div()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(file.name.clone()),
+                    .child(file.label()),
             )
             .when_some(caption, |d, caption| {
                 d.child(
@@ -365,7 +425,10 @@ pub fn figure(
                     .ml_auto()
                     .text_size(px(12.))
                     .text_color(color(MUTED))
-                    .child(human_size(file.size)),
+                    .child(match &file.url {
+                        Some(url) => kb_core::LinkInfo::of(url).detail,
+                        None => human_size(file.size),
+                    }),
             )
             .into_any_element(),
     }

@@ -575,3 +575,101 @@ fn a_file_attaches_to_a_note_with_a_commit_and_comes_off_again() {
     assert!(matches!(vault.detach(&id, "merge.diff"), Err(Error::NotFound { .. })));
     assert!(vault.attach(&id, "../x", b"", kb_core::Place::None).is_err());
 }
+
+#[test]
+fn a_web_link_attaches_as_a_file_named_for_what_it_points_at() {
+    let (dir, vault) = vault();
+    let id = new(&vault, "Sync engine design");
+    let pr = "https://github.com/uhvesta/knowledge-base/pull/142";
+    let (change, name) = vault.attach_link(&id, pr, None, kb_core::Place::None).unwrap();
+    assert!(change.commit.is_some());
+    assert_eq!(name, "uhvesta-knowledge-base-pr-142.url");
+    assert!(!change.note.note.body().contains(&name), "listed, not mentioned");
+    let stored = dir.path().join(format!(".kb/attachments/{id}/{name}"));
+    assert!(std::fs::read_to_string(&stored).unwrap().contains(&format!("URL={pr}")));
+
+    let files = vault.attachments(&id).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].kind, kb_core::AttachmentKind::Link);
+    assert_eq!(files[0].url.as_deref(), Some(pr));
+    assert_eq!(files[0].label(), "uhvesta/knowledge-base #142");
+    assert_eq!(files[0].badge(), "PR");
+
+    // The same address again changes nothing; another one with the same
+    // name gets a number.
+    let (again, same) = vault.attach_link(&id, pr, None, kb_core::Place::None).unwrap();
+    assert!(again.commit.is_none());
+    assert_eq!(same, name);
+    let other = "https://github.com/uhvesta/knowledge-base/pull/142/files";
+    let (_, second) = vault.attach_link(&id, other, None, kb_core::Place::None).unwrap();
+    assert_eq!(second, "uhvesta-knowledge-base-pr-142-2.url");
+    // Asked for, a link goes in the note as a chip.
+    let (linked, page) = vault
+        .attach_link(&id, "https://docs.rs/git2/", Some("git2 docs"), kb_core::Place::Link)
+        .unwrap();
+    assert_eq!(page, "git2 docs.url");
+    assert!(linked.note.note.body().contains("[[git2 docs.url]]"));
+    assert!(vault.attach_link(&id, "ftp://x", None, kb_core::Place::None).is_err());
+    assert!(
+        vault
+            .attach_link(&id, "not a link", None, kb_core::Place::None)
+            .is_err()
+    );
+}
+
+#[test]
+fn removing_attachments_is_one_change_that_undo_and_restore_bring_back() {
+    let (dir, vault) = vault();
+    let id = new(&vault, "Sync engine design");
+    vault
+        .attach(&id, "merge.diff", b"+new\n", kb_core::Place::Embed)
+        .unwrap();
+    vault.attach(&id, "trace.log", b"one\n", kb_core::Place::None).unwrap();
+    let pr = "https://github.com/uhvesta/knowledge-base/pull/7";
+    vault.attach_link(&id, pr, None, kb_core::Place::None).unwrap();
+    let folder = dir.path().join(format!(".kb/attachments/{id}"));
+    let before = vault.resolve(&id).unwrap();
+    let all_there = vault.log(Some(&before), 1).unwrap().remove(0).id;
+
+    // A link goes by its address as well as its name, and the lot is one
+    // commit with an event for each.
+    let (change, removed) = vault.detach_all(&id, &["merge.diff".into(), pr.into()]).unwrap();
+    assert_eq!(removed, ["merge.diff", "uhvesta-knowledge-base-pr-7.url"]);
+    assert!(!change.note.note.body().contains("merge.diff"));
+    assert!(!folder.join("merge.diff").exists());
+    assert!(!folder.join("uhvesta-knowledge-base-pr-7.url").exists());
+    assert_eq!(vault.attachments(&id).unwrap().len(), 1);
+    let stored = vault.resolve(&id).unwrap();
+    let log = vault.log(Some(&stored), 1).unwrap();
+    assert_eq!(
+        log[0].summary,
+        "detach: Sync engine design merge.diff, uhvesta-knowledge-base-pr-7.url"
+    );
+    let detached = vault
+        .events(Some(&id))
+        .unwrap()
+        .into_iter()
+        .filter(|e| matches!(e.kind, EventKind::Detached { .. }))
+        .count();
+    assert_eq!(detached, 2);
+    assert!(matches!(
+        vault.detach_all(&id, &["nope.txt".into()]),
+        Err(Error::NotFound { .. })
+    ));
+
+    // Undoing it brings the files back, and the note's mention of the diff.
+    vault.undo().unwrap();
+    assert_eq!(std::fs::read(folder.join("merge.diff")).unwrap(), b"+new\n");
+    assert!(folder.join("uhvesta-knowledge-base-pr-7.url").exists());
+    assert!(vault.resolve(&id).unwrap().note.body().contains("![[merge.diff]]"));
+
+    // So does restoring a version from before a removal.
+    vault
+        .detach_all(&id, &["trace.log".into(), "merge.diff".into()])
+        .unwrap();
+    assert_eq!(vault.attachments(&id).unwrap().len(), 1);
+    vault.restore(&id, &all_there).unwrap();
+    let names: Vec<String> = vault.attachments(&id).unwrap().into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["merge.diff", "trace.log", "uhvesta-knowledge-base-pr-7.url"]);
+    assert_eq!(std::fs::read(folder.join("trace.log")).unwrap(), b"one\n");
+}

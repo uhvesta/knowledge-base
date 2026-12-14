@@ -248,7 +248,28 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
             if name.is_some() && files.len() > 1 {
                 return Err(CliError::Attach("--name works with one file at a time.".into()));
             }
+            // With --json, one file gives one object and several give an
+            // array of them, so the output is always one JSON value.
+            let mut out = Vec::new();
             for file in files {
+                if let Some(url) = file.to_str().filter(|f| kb_core::attachments::is_url(f)) {
+                    let place = if *link { Place::Link } else { Place::None };
+                    let (done, name) = vault.attach_link(note, url, name.as_deref(), place)?;
+                    if json {
+                        out.push(json!({
+                            "note": done.note.summary,
+                            "commit": done.commit,
+                            "name": name,
+                            "url": url.trim(),
+                            "dry_run": done.diff.is_some(),
+                            "diff": done.diff,
+                        }));
+                    } else {
+                        let label = kb_core::LinkInfo::of(url).label;
+                        change(done, json, &format!("Attached {label} ({name}) to"));
+                    }
+                    continue;
+                }
                 let (bytes, own) = if file.as_os_str() == "-" {
                     let mut bytes = Vec::new();
                     std::io::stdin().read_to_end(&mut bytes).map_err(CliError::Stdin)?;
@@ -262,10 +283,68 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
                     CliError::Attach("a file from stdin needs a name. Add --name, such as --name fix.diff.".into())
                 })?;
                 let done = vault.attach(note, &name, &bytes, place)?;
-                change(done, json, &format!("Attached {name} to"));
+                if json {
+                    out.push(json!({
+                        "note": done.note.summary,
+                        "commit": done.commit,
+                        "name": name,
+                        "dry_run": done.diff.is_some(),
+                        "diff": done.diff,
+                    }));
+                } else {
+                    change(done, json, &format!("Attached {name} to"));
+                }
+            }
+            if json {
+                match <[_; 1]>::try_from(out) {
+                    Ok([one]) => output::json(&one),
+                    Err(many) => output::json(&many),
+                }
             }
         }
-        Command::Detach { note, name } => change(vault.detach(note, name)?, json, &format!("Removed {name} from")),
+        Command::Detach {
+            note,
+            names,
+            all,
+            links,
+        } => {
+            let names: Vec<String> = if *all || *links {
+                vault
+                    .attachments(note)?
+                    .into_iter()
+                    .filter(|f| *all || f.kind == kb_core::AttachmentKind::Link)
+                    .map(|f| f.name)
+                    .collect()
+            } else {
+                names.clone()
+            };
+            if names.is_empty() {
+                if json {
+                    output::json(&json!({ "removed": [] }));
+                } else if *links {
+                    output::line("No links attached.");
+                } else {
+                    output::line("No files attached.");
+                }
+            } else {
+                let (done, names) = vault.detach_all(note, &names)?;
+                if json {
+                    output::json(&json!({
+                        "note": done.note.summary,
+                        "commit": done.commit,
+                        "removed": names,
+                        "dry_run": done.diff.is_some(),
+                        "diff": done.diff,
+                    }));
+                } else {
+                    let undo = done.commit.is_some();
+                    change(done, json, &format!("Removed {} from", names.join(", ")));
+                    if undo {
+                        output::line("`kb undo` brings them back.");
+                    }
+                }
+            }
+        }
         Command::Attachments { note, name: None, .. } => {
             let files = vault.attachments(note)?;
             if json {
@@ -274,6 +353,16 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
                 output::line("No files attached.");
             } else {
                 for file in &files {
+                    if let Some(url) = &file.url {
+                        output::line(format_args!(
+                            "{:<5} {}  {}  ({})",
+                            file.badge(),
+                            file.label(),
+                            url,
+                            file.name
+                        ));
+                        continue;
+                    }
                     let shown = match file.placement {
                         Placement::Embedded => "in the note",
                         Placement::Linked => "linked",

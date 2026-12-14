@@ -257,6 +257,40 @@ impl History {
         Ok(Some(String::from_utf8_lossy(blob.content()).into_owned()))
     }
 
+    /// The files under a folder at a commit, with their paths from the
+    /// root and their bytes.
+    pub(crate) fn files_under(&self, rev: &str, folder: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+        let object = self
+            .repo
+            .revparse_single(rev)
+            .map_err(Error::git("find that version"))?;
+        let commit = object.peel_to_commit().map_err(Error::git("find that version"))?;
+        let tree = commit.tree().map_err(Error::git("read a tree"))?;
+        let Ok(entry) = tree.get_path(Path::new(folder)) else {
+            return Ok(Vec::new());
+        };
+        let Ok(sub) = self.repo.find_tree(entry.id()) else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        sub.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
+            if entry.kind() == Some(git2::ObjectType::Blob) {
+                found.push((
+                    format!("{folder}/{dir}{}", entry.name().unwrap_or_default()),
+                    entry.id(),
+                ));
+            }
+            git2::TreeWalkResult::Ok
+        })
+        .map_err(Error::git("read a tree"))?;
+        let mut files = Vec::new();
+        for (path, id) in found {
+            let blob = self.repo.find_blob(id).map_err(Error::git("read a file"))?;
+            files.push((path, blob.content().to_vec()));
+        }
+        Ok(files)
+    }
+
     /// The full id of a revision.
     pub(crate) fn resolve(&self, rev: &str) -> Result<String, Error> {
         let object = self
@@ -272,10 +306,11 @@ impl History {
 #[cfg(feature = "git")]
 /// Keeps `.kb/` (the event and comment logs, which only grow) as `head`
 /// has it, so undoing a change never takes lines out of a log or trips on
-/// lines appended since.
+/// lines appended since. Attachments, which live in `.kb/` too, undo like
+/// notes, so undoing a removal brings the file back.
 fn keep_logs(index: &mut git2::Index, head: &git2::Commit<'_>) -> Result<(), Error> {
     let fail = Error::git("work out the undo");
-    let in_logs = |path: &[u8]| path.starts_with(b".kb/");
+    let in_logs = |path: &[u8]| path.starts_with(b".kb/") && !path.starts_with(b".kb/attachments/");
     let conflicted: Vec<Vec<u8>> = index
         .conflicts()
         .map_err(fail)?
@@ -422,6 +457,10 @@ impl History {
     }
 
     pub(crate) fn resolve(&self, _rev: &str) -> Result<String, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn files_under(&self, _rev: &str, _folder: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
         Err(Error::NoGit)
     }
 }

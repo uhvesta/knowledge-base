@@ -445,6 +445,32 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
         screen.shoot(snapshots, "attachments-split");
     }
 
+    // A web link: "Add URL…" reads a pull request by repo and number, and
+    // the inspector lists it with a button to open it.
+    screen.click("add-url");
+    screen.until("the URL picker", |window, _| window.try_find("palette-pick").is_some());
+    screen.act(|window, cx| window.input("https://github.com/uhvesta/knowledge-base/pull/151", cx));
+    screen.until("the pull request", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .is_some_and(|r| r.label() == Some("uhvesta/knowledge-base #151"))
+    });
+    screen.shoot(snapshots, "attach-url");
+    screen.act(|window, cx| window.press("enter", cx));
+    screen.until("the new link", |window, _| {
+        window.try_find("palette").is_none()
+            && window
+                .try_find("attachment-4")
+                .is_some_and(|r| r.label() == Some("uhvesta/knowledge-base #151"))
+    });
+    screen.click("attachment-4");
+    screen.until("the link's buttons", |window, _| {
+        window.try_find("open-attachment-4").is_some()
+    });
+    screen.shoot(snapshots, "attachment-link");
+    screen.click("remove-attachment-4");
+    screen.until("the link to go", |window, _| window.try_find("attachment-4").is_none());
+
     // The tree and free links: the parent and a labelled link, picked from
     // the inspector.
     screen.click("change-parent");

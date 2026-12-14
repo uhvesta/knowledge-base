@@ -89,13 +89,16 @@ pub(crate) enum Command {
         #[arg(long)]
         label: Option<String>,
     },
-    /// Attach files to a note, such as a diff, a screenshot or a log. The
-    /// note shows each one: a preview for a diff or an image, a chip for
-    /// anything else.
+    /// Attach files or web links to a note, such as a diff, a screenshot,
+    /// a log or a pull request. The note shows each one: a preview for a
+    /// diff or an image, a chip for anything else. A link (anything that
+    /// starts with https:// or http://) is only listed with the note unless
+    /// you add --link.
     Attach {
         note: String,
-        /// The files, or `-` to read one from stdin (with --name).
-        #[arg(required = true)]
+        /// The files or links, or `-` to read one file from stdin (with
+        /// --name).
+        #[arg(required = true, value_name = "FILE_OR_URL")]
         files: Vec<PathBuf>,
         /// Attach it under this name instead of the file's own.
         #[arg(long)]
@@ -107,8 +110,21 @@ pub(crate) enum Command {
         #[arg(long)]
         no_mention: bool,
     },
-    /// Remove an attached file, and the note's mentions of it.
-    Detach { note: String, name: String },
+    /// Remove attached files or links, and the note's mentions of them, in
+    /// one change. It asks nothing first: history keeps every file, so
+    /// `kb undo` or `kb restore` brings them back.
+    Detach {
+        note: String,
+        /// The attachments' names, or a link's address.
+        #[arg(required_unless_present_any = ["all", "links"], value_name = "NAME_OR_URL")]
+        names: Vec<String>,
+        /// Remove every attachment.
+        #[arg(long, conflicts_with = "links")]
+        all: bool,
+        /// Remove every link, and keep the files.
+        #[arg(long)]
+        links: bool,
+    },
     /// List a note's attached files, or write one out with its name.
     Attachments {
         note: String,

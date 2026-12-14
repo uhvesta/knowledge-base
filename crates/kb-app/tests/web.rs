@@ -264,6 +264,33 @@ fn the_palettes_list_keys_work_on_the_web_too(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_pull_request_attaches_and_comes_off_through_the_server(cx: &mut TestAppContext) {
+    let app = opened(cx);
+    app.act(cx, |window, cx| window.click("add-url", cx));
+    app.until(cx, "the URL picker", |window, _| {
+        window.try_find("palette-pick").is_some()
+    });
+    app.act(cx, |window, cx| {
+        window.input("https://github.com/uhvesta/knowledge-base/pull/7", cx)
+    });
+    app.until(cx, "the pull request in the palette", |window, _| {
+        label(window, ("palette-row", 0usize)).as_deref() == Some("uhvesta/knowledge-base #7")
+    });
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until(cx, "the pull request in the inspector", |window, _| {
+        label(window, "attachment-0").as_deref() == Some("uhvesta/knowledge-base #7")
+    });
+    app.act(cx, |window, cx| window.click("attachment-0", cx));
+    app.until(cx, "its buttons", |window, _| {
+        window.try_find("open-attachment-0").is_some() && window.try_find("remove-attachment-0").is_some()
+    });
+    app.act(cx, |window, cx| window.click("remove-attachment-0", cx));
+    app.until(cx, "the pull request to go", |window, _| {
+        window.try_find("attachment-0").is_none()
+    });
+}
+
+#[gpui_kit::test]
 fn history_reads_versions_and_diffs_from_the_server(cx: &mut TestAppContext) {
     let app = opened(cx);
     app.act(cx, |window, cx| window.click("open-history", cx));

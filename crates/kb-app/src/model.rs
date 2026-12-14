@@ -237,6 +237,8 @@ pub enum Pick {
     /// A note for the open one to link to, with an optional label typed
     /// before a colon: `blocked by: Sync engine`.
     Link,
+    /// Not a note: a web address, such as a pull request, to attach.
+    Url,
 }
 
 /// The comments panel beside a note.
@@ -485,6 +487,8 @@ pub enum Command {
         to: String,
         label: Option<String>,
     },
+    /// Attaches a web link to the open note.
+    AttachUrl(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -671,6 +675,15 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
         ));
         all.push((
             Item {
+                kind: ItemKind::Command(Command::Pick(Pick::Url)),
+                label: "Attach URL…".into(),
+                detail: "this note".into(),
+                shortcut: "",
+            },
+            "attach url link web pull request pr issue github address",
+        ));
+        all.push((
+            Item {
                 kind: ItemKind::Command(Command::ToggleSource),
                 label: if state.source { "Show rendered" } else { "Edit source" }.into(),
                 detail: "this note".into(),
@@ -752,6 +765,20 @@ fn picks(state: &State, pick: Pick, query: &str) -> Vec<Item> {
     let (label, query) = match pick {
         Pick::Parent => (None, query),
         Pick::Link => split_label(query),
+        Pick::Url => {
+            return match kb_core::attachments::check_url(query) {
+                Ok(url) => {
+                    let info = kb_core::LinkInfo::of(url);
+                    vec![Item {
+                        kind: ItemKind::Command(Command::AttachUrl(url.to_string())),
+                        label: info.label,
+                        detail: info.detail,
+                        shortcut: "",
+                    }]
+                }
+                Err(_) => Vec::new(),
+            };
+        }
     };
     let hits = state.palette.as_ref().map_or(&[][..], |p| &p.hits[..]);
     let hits: Vec<SearchHit> = if label.is_some() { Vec::new() } else { hits.to_vec() };
@@ -773,6 +800,7 @@ fn picks(state: &State, pick: Pick, query: &str) -> Vec<Item> {
                     kind: ItemKind::Command(Command::MoveUnder(Some(id.clone()))),
                     ..item
                 }),
+                Pick::Url => None,
                 Pick::Link if id == open => None,
                 Pick::Link => Some(Item {
                     detail: match &label {
@@ -1009,6 +1037,18 @@ impl App {
             },
             ItemKind::Command(Command::LinkTo { to, label }) => match state.selected.clone() {
                 Some(from) => self.reduce(state, Action::Apply(Op::Link { from, to, label })),
+                None => Effect::none(),
+            },
+            ItemKind::Command(Command::AttachUrl(url)) => match state.selected.clone() {
+                Some(note) => {
+                    let op = Op::AttachLink {
+                        note,
+                        url,
+                        name: None,
+                        place: kb_core::Place::None,
+                    };
+                    self.reduce(state, Action::Apply(op))
+                }
                 None => Effect::none(),
             },
         }
@@ -1451,6 +1491,9 @@ impl Reducer for App {
                 }
                 palette.query = query.clone();
                 palette.selected = 0;
+                if palette.pick == Some(Pick::Url) {
+                    return Effect::none();
+                }
                 // The last search's matches stay until this one's come, so
                 // the list doesn't empty and fill again with every key.
                 if words(&query).is_empty() || query.starts_with(['>', '#']) {

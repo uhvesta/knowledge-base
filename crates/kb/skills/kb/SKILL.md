@@ -14,7 +14,7 @@ You work with it only through the `kb` CLI. Never edit files in the vault direct
 1. **Always pass `--json`** on read commands and parse the output. Do not scrape the human-readable output.
 2. **Always identify yourself.** Put `--agent <your-name>` on every write (for example `--agent claude-code`). Your changes are then recorded as `agent:<your-name> via cli:<machine>`, which is how the user tells your edits and comments from theirs.
 3. **Look before you write.** Search for an existing note before creating one. Duplicates are the most common way agents make a knowledge base worse.
-4. **Never delete.** There is no delete for agents. To retire a note, set its status to `done` and say why in a short appended section.
+4. **Never delete notes.** There is no note delete for agents. To retire a note, set its status to `done` and say why in a short appended section. Removing attachments is fine when the user asks you to prune them (see "Pruning attachments").
 5. **Preview anything large.** Add `--dry-run` to see the exact diff before a change that rewrites a section, touches more than one note, or replaces body text.
 6. **No secrets.** Never write passwords, tokens, API keys, private keys, `.env` contents or personal data about other people into a note, a tag, metadata or a comment.
 7. **Stay within limits.** `.kb/agents.yaml` sets what agents may do. If a command is refused, tell the user what was refused and why; do not look for another way to make the same change.
@@ -35,8 +35,9 @@ You work with it only through the `kb` CLI. Never edit files in the vault direct
 | Put a note under a parent (the sidebar tree) | `kb move <note> --parent <note> --agent <name>` (`--parent none` for the top level) |
 | Set metadata | `kb meta set <note> key=value [key=value ...] --agent <name>` |
 | Attach a file (a diff, a screenshot, a log) | `kb attach <note> <file> [<file> ...] --agent <name>` (`-` reads stdin, with `--name`; `--link` or `--no-mention` instead of showing it in the note) |
-| List or fetch attachments | `kb attachments <note> --json`, `kb attachments <note> <name> -o <path>` |
-| Remove an attachment | `kb detach <note> <name> --agent <name>` |
+| Attach a web link (a pull request, an issue, a doc) | `kb attach <note> <url> [<url> ...] --agent <name>` (listed with the note; add `--link` for a chip in the body) |
+| List or fetch attachments | `kb attachments <note> --json` (a link has `url`), `kb attachments <note> <name> -o <path>` |
+| Remove attachments | `kb detach <note> <name-or-url> [...] --agent <name>`, or `--links` for every link, `--all` for everything |
 | History of a note | `kb log <note> --json`, `kb diff <note>` |
 
 `<note>` can be a title, a path such as `work/sync-engine.md`, or a note id. If a title matches more than one note, the CLI refuses and lists the matches; pick by id.
@@ -54,6 +55,12 @@ You work with it only through the `kb` CLI. Never edit files in the vault direct
 ## Attaching files
 
 Attach the artifacts a note is about rather than pasting them into the body: the diff of a fix (`git diff | kb attach <note> - --name fix.diff --agent <name>`), a screenshot of a bug, a failing log. Diffs and pictures show in the note as a preview; other files are linked. Files over 25 MB are refused.
+
+Attach a web link the same way: `kb attach <note> https://github.com/owner/repo/pull/142 --agent <name>`. Any http or https address works. A GitHub pull request or issue shows as `owner/repo #142`, a GitLab merge request as `group/project !7`, anything else by its host and path. When you open a pull request for work a note tracks, attach it. Attaching the same address twice changes nothing.
+
+## Pruning attachments
+
+When the user asks you to clean up or prune a note's attachments, do it with `kb detach`; it asks nothing first. Check `kb attachments <note> --json`, then remove what they asked for in one command so it is one change: `kb detach <note> old.log stale.diff https://example.com/old --agent <name>`. `--links` removes every link and keeps the files; `--all` removes everything. History keeps every removed file: `kb undo --agent <name>` (or `kb undo <commit>`) brings them back, and so does restoring the note to an earlier version with `kb restore <note> --at <commit>`. Tell the user what you removed.
 
 ## Pushing a document
 

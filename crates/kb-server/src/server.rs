@@ -621,7 +621,9 @@ async fn attachment(State(state): State<Arc<AppState>>, Query(q): Query<FileQuer
         kb_core::AttachmentKind::Image if lower.ends_with(".webp") => "image/webp",
         kb_core::AttachmentKind::Image if lower.ends_with(".bmp") => "image/bmp",
         kb_core::AttachmentKind::Image => "image/jpeg",
-        kb_core::AttachmentKind::Diff | kb_core::AttachmentKind::Text => "text/plain; charset=utf-8",
+        kb_core::AttachmentKind::Diff | kb_core::AttachmentKind::Text | kb_core::AttachmentKind::Link => {
+            "text/plain; charset=utf-8"
+        }
         kb_core::AttachmentKind::File => "application/octet-stream",
     };
     let mut response = bytes.into_response();

@@ -136,6 +136,20 @@ pub enum Op {
         note: String,
         name: String,
     },
+    /// Attaches a web link, such as a pull request.
+    AttachLink {
+        note: String,
+        url: String,
+        #[serde(default)]
+        name: Option<String>,
+        /// Listed with the note unless this says otherwise.
+        #[serde(default = "no_place")]
+        place: crate::Place,
+    },
+}
+
+fn no_place() -> crate::Place {
+    crate::Place::None
 }
 
 fn change(change: Change) -> Value {
@@ -211,5 +225,11 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
             serde_json::to_value(vault.resolve_thread(&thread, resolved, note.as_deref())?).unwrap_or(Value::Null)
         }
         Op::Detach { note, name } => change(vault.detach(&note, &name)?),
+        Op::AttachLink { note, url, name, place } => {
+            let (done, name) = vault.attach_link(&note, &url, name.as_deref(), place)?;
+            let mut out = change(done);
+            out["name"] = json!(name);
+            out
+        }
     })
 }

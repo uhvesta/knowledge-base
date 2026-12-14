@@ -1230,7 +1230,7 @@ fn open_spike(app: &Harness, cx: &mut TestAppContext) {
     });
     app.until_open(cx, "Conflict resolution spike");
     app.until(cx, "the attachments", |window, _| {
-        window.try_find("attachment-2").is_some()
+        window.try_find("attachment-3").is_some()
     });
 }
 
@@ -1239,14 +1239,16 @@ fn attached_files_show_in_the_note_and_the_inspector(cx: &mut TestAppContext) {
     let app = open(cx);
     open_spike(&app, cx);
     app.act(cx, |window, _| {
-        assert_eq!(window.find("attachments").label(), Some("Attachments · 3"));
-        // In the order the note mentions them.
+        assert_eq!(window.find("attachments").label(), Some("Attachments · 4"));
+        // In the order the note mentions them, then the pull request, which
+        // is only listed, by what it points at.
         assert_eq!(window.find("attachment-0").label(), Some("frontmatter-merge.diff"));
         assert_eq!(window.find("attachment-1").label(), Some("conflict-banner.png"));
         assert_eq!(window.find("attachment-2").label(), Some("sync-trace.log"));
+        assert_eq!(window.find("attachment-3").label(), Some("uhvesta/knowledge-base #142"));
         assert!(window.try_find("figure-frontmatter-merge.diff").is_some());
         assert!(window.try_find("figure-conflict-banner.png").is_some());
-        assert!(window.find("crumbs").label().unwrap().ends_with("· 3 attachments"));
+        assert!(window.find("crumbs").label().unwrap().ends_with("· 4 attachments"));
     });
     app.until(cx, "the picture", |window, _| {
         window.try_find("picture-conflict-banner.png").is_some()
@@ -1268,7 +1270,7 @@ fn attached_files_show_in_the_note_and_the_inspector(cx: &mut TestAppContext) {
     app.act(cx, |window, cx| window.click("remove-attachment-0", cx));
     app.until(cx, "the diff to go", |window, _| {
         window.try_find("figure-frontmatter-merge.diff").is_none()
-            && window.find("attachments").label() == Some("Attachments · 2")
+            && window.find("attachments").label() == Some("Attachments · 3")
     });
     assert!(!app.file("Conflict resolution spike").contains("frontmatter-merge.diff"));
     let id = app.id("Conflict resolution spike");
@@ -1302,6 +1304,98 @@ fn files_dropped_or_picked_attach_to_the_open_note(cx: &mut TestAppContext) {
     let stored = app.root().join(format!(".kb/attachments/{id}/notes-from-call.txt"));
     assert_eq!(std::fs::read_to_string(stored).unwrap(), "Ship the merge fix first.\n");
     std::fs::remove_file(file).ok();
+}
+
+#[gpui_kit::test]
+fn a_web_link_attaches_from_the_inspector_and_comes_off_again(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_spike(&app, cx);
+    let id = app.id("Conflict resolution spike");
+    let before = app.file("Conflict resolution spike");
+
+    // "Add URL…" opens the palette for an address; it reads a pull
+    // request by its repo and number before it's attached.
+    app.act(cx, |window, cx| window.click("add-url", cx));
+    app.until(cx, "the URL picker", |window, _| {
+        window.try_find("palette-pick").is_some() && window.try_find(("palette-row", 0usize)).is_none()
+    });
+    app.act(cx, |window, cx| {
+        window.input("https://github.com/rust-lang/rust/pull/9001", cx)
+    });
+    app.until(cx, "the pull request in the palette", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .is_some_and(|r| r.label() == Some("rust-lang/rust #9001"))
+    });
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until(cx, "the link in the inspector", |window, _| {
+        window.try_find("palette").is_none()
+            && window.find("attachments").label() == Some("Attachments · 5")
+            && window
+                .try_find("attachment-3")
+                .is_some_and(|r| r.label() == Some("rust-lang/rust #9001"))
+    });
+    let stored = app
+        .root()
+        .join(format!(".kb/attachments/{id}/rust-lang-rust-pr-9001.url"));
+    assert!(
+        std::fs::read_to_string(&stored)
+            .unwrap()
+            .contains("URL=https://github.com/rust-lang/rust/pull/9001")
+    );
+    // Listed with the note, by name after the files it mentions; its text
+    // stays as it was.
+    assert_eq!(app.file("Conflict resolution spike"), before);
+
+    // Picked, it has a button to open it and one to take it off, which
+    // asks nothing first.
+    app.act(cx, |window, cx| window.click("attachment-3", cx));
+    app.until(cx, "the link's buttons", |window, _| {
+        window.try_find("open-attachment-3").is_some() && window.try_find("remove-attachment-3").is_some()
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(
+            window.find("open-attachment-3").label(),
+            Some("Open rust-lang/rust #9001")
+        );
+        // A file has no open button.
+        assert!(window.try_find("open-attachment-0").is_none());
+    });
+    app.act(cx, |window, cx| window.click("remove-attachment-3", cx));
+    app.until(cx, "the link to go", |window, _| {
+        window.find("attachments").label() == Some("Attachments · 4")
+    });
+    assert!(!stored.exists());
+}
+
+#[gpui_kit::test]
+fn the_palette_attaches_a_url_from_its_commands(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_spike(&app, cx);
+    app.act(cx, |window, cx| window.press(palette_key(), cx));
+    app.until(cx, "the palette", |window, _| window.try_find("palette").is_some());
+    app.act(cx, |window, cx| window.input(">attach url", cx));
+    app.until(cx, "the command", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .is_some_and(|r| r.label() == Some("Attach URL…"))
+    });
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until(cx, "the URL picker", |window, _| {
+        window.try_find("palette-pick").is_some()
+    });
+    app.act(cx, |window, cx| window.input("https://docs.rs/git2/latest/git2/", cx));
+    app.until(cx, "the page in the palette", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .is_some_and(|r| r.label() == Some("docs.rs/git2/latest/git2"))
+    });
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until(cx, "the page in the inspector", |window, _| {
+        window
+            .try_find("attachment-3")
+            .is_some_and(|r| r.label() == Some("docs.rs/git2/latest/git2"))
+    });
 }
 
 #[gpui_kit::test]

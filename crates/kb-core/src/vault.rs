@@ -773,6 +773,26 @@ impl Vault {
             source,
         })?;
         let restored = summarize(&stored.summary.path, note)?;
+        // The files it had then come back too, as they were; ones attached
+        // since stay.
+        let folder = attachments_dir(&stored.summary.id);
+        let mut files = Vec::new();
+        for (path, bytes) in self.history.files_under(&full_rev, &folder)? {
+            let full = self.root.join(&path);
+            if fs::read(&full).ok().as_deref() == Some(bytes.as_slice()) {
+                continue;
+            }
+            if !self.dry_run {
+                if let Some(dir) = full.parent() {
+                    fs::create_dir_all(dir).map_err(|source| Error::Io {
+                        path: dir.to_path_buf(),
+                        source,
+                    })?;
+                }
+                write_file(&full, &bytes)?;
+            }
+            files.push(path);
+        }
         let event = self.event(
             &restored,
             EventKind::Restored {
@@ -780,7 +800,7 @@ impl Vault {
             },
         );
         let message = format!("restore: {} (from {})", restored.summary.title, &full_rev[..7]);
-        self.save(restored, None, vec![event], &message)
+        self.save_with(restored, None, vec![event], &message, files)
     }
 
     /// Records a handoff: finds the work note by title, or makes one in
@@ -1142,6 +1162,7 @@ impl Vault {
             let read = match kind {
                 attachments::Kind::Image => size <= attachments::MAX_SIZE,
                 attachments::Kind::Diff | attachments::Kind::Text => size <= attachments::PREVIEW_LIMIT,
+                attachments::Kind::Link => size <= 16 * 1024,
                 attachments::Kind::File => false,
             };
             let bytes = if read { fs::read(entry.path()).ok() } else { None };
@@ -1215,26 +1236,102 @@ impl Vault {
         self.save_with(stored, None, vec![event], &message, vec![relative])
     }
 
+    /// Attaches a web link, such as a pull request, as a `.url` file named
+    /// for what it points at (or `name`), and mentions it as `place` says.
+    /// Attaching the same address again changes nothing. Returns the
+    /// change and the name it's under.
+    pub fn attach_link(
+        &self,
+        query: &str,
+        url: &str,
+        name: Option<&str>,
+        place: Place,
+    ) -> Result<(Change, String), Error> {
+        let stored = self.resolve(query)?;
+        let url = attachments::check_url(url).map_err(Error::Invalid)?.to_string();
+        let existing = self.attachments_of(&stored)?;
+        let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(name) if name.to_ascii_lowercase().ends_with(".url") => name.to_string(),
+            Some(name) => format!("{name}.url"),
+            None => {
+                if let Some(same) = existing.iter().find(|f| f.url.as_deref() == Some(url.as_str())) {
+                    let name = same.name.clone();
+                    let body = stored.note.body();
+                    if attachments::with_reference(body, &name, place) == body {
+                        let change = Change {
+                            note: stored,
+                            commit: None,
+                            diff: None,
+                        };
+                        return Ok((change, name));
+                    }
+                    return Ok((self.attach(query, &name, &attachments::link_file(&url), place)?, name));
+                }
+                let base = attachments::LinkInfo::of(&url).name;
+                let stem = base.trim_end_matches(".url").to_string();
+                let mut name = base;
+                let mut n = 2;
+                while existing.iter().any(|f| f.name == name) {
+                    name = format!("{stem}-{n}.url");
+                    n += 1;
+                }
+                name
+            }
+        };
+        let change = self.attach(query, &name, &attachments::link_file(&url), place)?;
+        Ok((change, name))
+    }
+
     /// Removes an attached file, and the body's mentions of it.
     pub fn detach(&self, query: &str, name: &str) -> Result<Change, Error> {
+        Ok(self.detach_all(query, &[name.to_string()])?.0)
+    }
+
+    /// Removes attached files, and the body's mentions of them, in one
+    /// change. A link can go by its address as well as its name. History
+    /// keeps every file, so undoing the change, or restoring the note to an
+    /// earlier version, brings them back. Returns the change and the names
+    /// it removed.
+    pub fn detach_all(&self, query: &str, names: &[String]) -> Result<(Change, Vec<String>), Error> {
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
-        let name = attachments::check_name(name).map_err(Error::Invalid)?.to_string();
-        let relative = format!("{}/{name}", attachments_dir(&stored.summary.id));
-        let full = self.root.join(&relative);
-        if !full.is_file() {
-            return Err(Error::NotFound {
-                query: format!("{name} on {}", stored.summary.title),
-            });
+        if names.is_empty() {
+            return Err(Error::Invalid("name the attachments to remove.".into()));
         }
-        let body = attachments::without_reference(stored.note.body(), &name);
+        let files = self.attachments_of(&stored)?;
+        let mut picked: Vec<String> = Vec::new();
+        for wanted in names {
+            let wanted = wanted.trim();
+            let found = files
+                .iter()
+                .find(|f| f.name == wanted)
+                .or_else(|| files.iter().find(|f| f.url.as_deref() == Some(wanted)));
+            let Some(file) = found else {
+                attachments::check_name(wanted).map_err(Error::Invalid)?;
+                return Err(Error::NotFound {
+                    query: format!("{wanted} on {}", stored.summary.title),
+                });
+            };
+            if !picked.contains(&file.name) {
+                picked.push(file.name.clone());
+            }
+        }
+        let mut body = stored.note.body().to_string();
+        let mut events = Vec::new();
+        let mut paths = Vec::new();
+        for name in &picked {
+            body = attachments::without_reference(&body, name);
+            let relative = format!("{}/{name}", attachments_dir(&stored.summary.id));
+            if !self.dry_run {
+                let full = self.root.join(&relative);
+                fs::remove_file(&full).map_err(|source| Error::Io { path: full, source })?;
+            }
+            events.push(self.event(&stored, EventKind::Detached { name: name.clone() }));
+            paths.push(relative);
+        }
         stored.note.set_body(body);
-        if !self.dry_run {
-            fs::remove_file(&full).map_err(|source| Error::Io { path: full, source })?;
-        }
-        let event = self.event(&stored, EventKind::Detached { name: name.clone() });
-        let message = format!("detach: {} {name}", stored.summary.title);
-        self.save_with(stored, None, vec![event], &message, vec![relative])
+        let message = format!("detach: {} {}", stored.summary.title, picked.join(", "));
+        Ok((self.save_with(stored, None, events, &message, paths)?, picked))
     }
 
     fn comment(

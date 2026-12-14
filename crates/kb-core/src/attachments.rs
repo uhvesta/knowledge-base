@@ -3,6 +3,10 @@
 //! git versions them with the note. The note's body shows one with
 //! `![[name]]` (a preview in the note) or `[[name]]` (a chip that links to
 //! it); a file attached with neither is still listed with the note.
+//!
+//! A web link, such as a pull request, attaches the same way, as a small
+//! `.url` file (an Internet Shortcut) that holds the address, so history
+//! versions it and undoes its removal like any other file.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +29,8 @@ pub enum Kind {
     Image,
     Text,
     File,
+    /// A web link, kept as a `.url` file.
+    Link,
 }
 
 impl Kind {
@@ -32,6 +38,7 @@ impl Kind {
         match extension(name).as_deref() {
             Some("diff" | "patch") => Kind::Diff,
             Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp") => Kind::Image,
+            Some("url") => Kind::Link,
             Some(
                 "txt" | "log" | "md" | "json" | "jsonl" | "yaml" | "yml" | "toml" | "csv" | "tsv" | "xml" | "html"
                 | "css" | "js" | "ts" | "tsx" | "rs" | "py" | "go" | "rb" | "sh" | "sql" | "swift" | "kt" | "java"
@@ -95,18 +102,181 @@ pub struct Attachment {
     /// The text of a diff or a text file under [`PREVIEW_LIMIT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// A link's address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 impl Attachment {
     /// The short type label the app shows on the file's badge: DIFF, PNG,
-    /// LOG, FILE.
+    /// LOG, FILE, and PR or LINK for a link.
     pub fn badge(&self) -> String {
-        badge(&self.name)
+        match &self.url {
+            Some(url) => LinkInfo::of(url).badge.to_string(),
+            None => badge(&self.name),
+        }
     }
+
+    /// What to call it: a link by what it points at, such as
+    /// `uhvesta/knowledge-base #12`, anything else by its name.
+    pub fn label(&self) -> String {
+        match &self.url {
+            Some(url) => LinkInfo::of(url).label,
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// The longest address a link takes.
+pub const MAX_URL: usize = 2048;
+
+/// How a link reads, worked out from its address alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkInfo {
+    /// `uhvesta/knowledge-base #12`, or the host and path.
+    pub label: String,
+    /// `Pull request on GitHub`, or the host.
+    pub detail: String,
+    /// PR, ISSUE, MR or LINK.
+    pub badge: &'static str,
+    /// The file name it attaches under: `uhvesta-knowledge-base-pr-12.url`.
+    pub name: String,
+}
+
+impl LinkInfo {
+    pub fn of(url: &str) -> LinkInfo {
+        let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+        let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = host.rsplit('@').next().unwrap_or(host).to_ascii_lowercase();
+        let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let number = |s: &str| (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).then(|| s.to_string());
+        if host == "github.com"
+            && let [owner, repo, what, n, ..] = parts[..]
+            && let Some(n) = number(n)
+        {
+            let (badge, detail, word) = match what {
+                "pull" => ("PR", "Pull request on GitHub", "pr"),
+                "issues" => ("ISSUE", "Issue on GitHub", "issue"),
+                _ => ("", "", ""),
+            };
+            if !badge.is_empty() {
+                return LinkInfo {
+                    label: format!("{owner}/{repo} #{n}"),
+                    detail: detail.into(),
+                    badge,
+                    name: format!("{}.url", slug(&format!("{owner}-{repo}-{word}-{n}"))),
+                };
+            }
+        }
+        if let Some(at) = parts.iter().position(|p| *p == "-")
+            && parts.get(at + 1) == Some(&"merge_requests")
+            && at > 0
+            && let Some(n) = parts.get(at + 2).and_then(|n| number(n))
+        {
+            let project = parts[..at].join("/");
+            return LinkInfo {
+                label: format!("{project} !{n}"),
+                detail: format!("Merge request on {host}"),
+                badge: "MR",
+                name: format!("{}.url", slug(&format!("{}-mr-{n}", parts[..at].join("-")))),
+            };
+        }
+        let shown = if parts.is_empty() {
+            host.clone()
+        } else {
+            format!("{host}/{}", parts.join("/"))
+        };
+        LinkInfo {
+            label: shorten(&shown, 60),
+            detail: host.clone(),
+            badge: "LINK",
+            name: format!("{}.url", slug(&shown)),
+        }
+    }
+}
+
+/// Lowercase letters, digits and single dashes, at most 60 bytes.
+fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.truncate(60);
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() { "link".into() } else { out }
+}
+
+fn shorten(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(most - 1).collect();
+    format!("{cut}…")
+}
+
+/// Checks a link's address: http or https, with a host and no spaces.
+pub fn check_url(url: &str) -> Result<&str, String> {
+    let url = url.trim();
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or_else(|| format!("`{url}` isn't a web link. A link starts with https:// or http://."))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() {
+        return Err(format!("`{url}` has no host."));
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("`{url}` has a space in it; a link can't."));
+    }
+    if url.len() > MAX_URL {
+        return Err(format!("a link can be {MAX_URL} bytes at most."));
+    }
+    Ok(url)
+}
+
+/// Whether some text reads as a web link rather than a file.
+pub fn is_url(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with("https://") || text.starts_with("http://")
+}
+
+/// The `.url` file that holds a link.
+pub fn link_file(url: &str) -> Vec<u8> {
+    format!("[InternetShortcut]\r\nURL={url}\r\n").into_bytes()
+}
+
+/// The address in a `.url` file.
+pub fn read_link(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("URL="))
+        .map(|url| url.trim().to_string())
+        .filter(|url| check_url(url).is_ok())
 }
 
 /// The short type label for a file name.
 pub fn badge(name: &str) -> String {
+    if Kind::of(name) == Kind::Link {
+        // A link named for what it points at says so: ...-pr-12.url.
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        let mut words = stem.rsplit('-');
+        let numbered = words
+            .next()
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        return match words.next() {
+            Some("pr") if numbered => "PR",
+            Some("issue") if numbered => "ISSUE",
+            Some("mr") if numbered => "MR",
+            _ => "LINK",
+        }
+        .into();
+    }
     match extension(name) {
         Some(ext) if ext == "patch" => "DIFF".into(),
         Some(ext) if ext == "jpeg" => "JPG".into(),
@@ -298,6 +468,7 @@ pub fn describe(name: &str, path: String, size: u64, bytes: Option<&[u8]>, body:
         added: None,
         removed: None,
         text: None,
+        url: None,
     };
     let Some(bytes) = bytes else {
         return attachment;
@@ -318,6 +489,7 @@ pub fn describe(name: &str, path: String, size: u64, bytes: Option<&[u8]>, body:
             }
             attachment.text = Some(text);
         }
+        Kind::Link => attachment.url = read_link(bytes),
         _ => {}
     }
     attachment
@@ -376,6 +548,47 @@ mod tests {
         let inline = "See [[log.txt]] for more.\n";
         assert_eq!(placement(inline, "log.txt"), Placement::Linked);
         assert_eq!(without_reference(inline, "log.txt"), "See  for more.\n");
+    }
+
+    #[test]
+    fn links_read_by_what_they_point_at() {
+        let pr = LinkInfo::of("https://github.com/uhvesta/knowledge-base/pull/12/files?w=1");
+        assert_eq!(pr.label, "uhvesta/knowledge-base #12");
+        assert_eq!(pr.badge, "PR");
+        assert_eq!(pr.detail, "Pull request on GitHub");
+        assert_eq!(pr.name, "uhvesta-knowledge-base-pr-12.url");
+        assert_eq!(badge(&pr.name), "PR");
+        let issue = LinkInfo::of("https://www.github.com/rust-lang/rust/issues/4");
+        assert_eq!((issue.label.as_str(), issue.badge), ("rust-lang/rust #4", "ISSUE"));
+        let mr = LinkInfo::of("https://gitlab.com/group/sub/project/-/merge_requests/7");
+        assert_eq!((mr.label.as_str(), mr.badge), ("group/sub/project !7", "MR"));
+        assert_eq!(mr.name, "group-sub-project-mr-7.url");
+        let page = LinkInfo::of("https://docs.rs/git2/latest/git2/");
+        assert_eq!(page.label, "docs.rs/git2/latest/git2");
+        assert_eq!(page.badge, "LINK");
+        assert_eq!(page.detail, "docs.rs");
+        assert_eq!(page.name, "docs-rs-git2-latest-git2.url");
+        assert_eq!(badge(&page.name), "LINK");
+        assert_eq!(LinkInfo::of("https://github.com/uhvesta").badge, "LINK");
+        assert_eq!(Kind::of(&page.name), Kind::Link);
+        assert!(check_name(&pr.name).is_ok());
+        assert!(is_file_name(&pr.name));
+    }
+
+    #[test]
+    fn a_link_file_holds_its_address() {
+        let url = "https://github.com/uhvesta/knowledge-base/pull/12";
+        let bytes = link_file(url);
+        assert_eq!(read_link(&bytes).as_deref(), Some(url));
+        let file = describe("pr.url", "x/pr.url".into(), bytes.len() as u64, Some(&bytes), "");
+        assert_eq!(file.kind, Kind::Link);
+        assert_eq!(file.url.as_deref(), Some(url));
+        assert_eq!(file.badge(), "PR");
+        assert_eq!(file.label(), "uhvesta/knowledge-base #12");
+        assert!(check_url("ftp://x").is_err());
+        assert!(check_url("https://").is_err());
+        assert!(check_url("https://a b").is_err());
+        assert_eq!(check_url("  https://x.dev/a  "), Ok("https://x.dev/a"));
     }
 
     #[test]
