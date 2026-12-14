@@ -1,0 +1,407 @@
+use kb_core::{Actor, EdgeSource, Error, EventKind, Filter, Handoff, NewNote, Status, ThreadState, Vault};
+
+fn cli() -> Actor {
+    Actor::Cli { machine: "test".into() }
+}
+
+fn agent() -> Actor {
+    Actor::Agent {
+        name: "claude-code".into(),
+        machine: "test".into(),
+    }
+}
+
+fn vault() -> (tempfile::TempDir, Vault) {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::init(dir.path(), cli()).unwrap();
+    (dir, vault)
+}
+
+fn new(vault: &Vault, title: &str) -> String {
+    vault
+        .create(NewNote {
+            title: title.into(),
+            ..NewNote::default()
+        })
+        .unwrap()
+        .note
+        .summary
+        .id
+}
+
+#[test]
+fn a_new_note_is_a_file_with_an_id_and_a_commit() {
+    let (dir, vault) = vault();
+    let change = vault
+        .create(NewNote {
+            title: "Sync engine design".into(),
+            kind: Some("project".into()),
+            tags: vec!["sync".into()],
+            body: Some("How sync works.".into()),
+            ..NewNote::default()
+        })
+        .unwrap();
+    assert_eq!(change.note.summary.path, "sync-engine-design.md");
+    assert_eq!(change.note.summary.status, Status::Inbox);
+    assert!(change.commit.is_some());
+    let text = std::fs::read_to_string(dir.path().join("sync-engine-design.md")).unwrap();
+    assert!(text.contains("type: project") && text.contains("How sync works."));
+    let log = vault.log(None, 10).unwrap();
+    assert_eq!(log[0].summary, "new: Sync engine design");
+    assert_eq!(log[0].actor.as_deref(), Some("cli:test"));
+}
+
+#[test]
+fn two_notes_with_the_same_title_get_different_files() {
+    let (_dir, vault) = vault();
+    new(&vault, "Ideas");
+    let second = vault
+        .create(NewNote {
+            title: "Ideas".into(),
+            ..NewNote::default()
+        })
+        .unwrap();
+    assert_eq!(second.note.summary.path, "ideas-2.md");
+}
+
+#[test]
+fn opening_a_folder_that_is_not_a_vault_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(matches!(Vault::open(dir.path(), cli()), Err(Error::NotAVault { .. })));
+    assert!(matches!(
+        Vault::discover(dir.path(), cli()),
+        Err(Error::NotAVault { .. })
+    ));
+}
+
+#[test]
+fn a_vault_is_found_from_a_folder_inside_it() {
+    let (dir, _vault) = vault();
+    std::fs::create_dir_all(dir.path().join("work/deep")).unwrap();
+    let found = Vault::discover(&dir.path().join("work/deep"), cli()).unwrap();
+    assert_eq!(found.root(), dir.path().canonicalize().unwrap());
+}
+
+#[test]
+fn notes_are_found_by_id_path_title_or_a_unique_part_of_the_title() {
+    let (_dir, vault) = vault();
+    let id = new(&vault, "Sync engine design");
+    new(&vault, "Git primer");
+    for query in [id.as_str(), "sync-engine-design.md", "sync engine design", "engine"] {
+        assert_eq!(vault.resolve(query).unwrap().summary.id, id, "{query}");
+    }
+    assert!(matches!(vault.resolve("nothing like it"), Err(Error::NotFound { .. })));
+    match vault.resolve("i") {
+        Err(Error::Ambiguous { candidates, .. }) => assert_eq!(candidates.len(), 2),
+        other => panic!("expected ambiguous, got {other:?}"),
+    }
+}
+
+#[test]
+fn status_changes_are_committed_and_logged_as_events() {
+    let (_dir, vault) = vault();
+    let id = new(&vault, "Sync");
+    vault.set_status("Sync", Status::Active, Some("started")).unwrap();
+    let unchanged = vault.set_status("Sync", Status::Active, None).unwrap();
+    assert!(unchanged.commit.is_none());
+    let active = vault
+        .list(&Filter {
+            status: Some(Status::Active),
+            ..Filter::default()
+        })
+        .unwrap();
+    assert_eq!(active.len(), 1);
+    let events = vault.events(Some(&id)).unwrap();
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::StatusChanged {
+            to: Status::Active,
+            from: Some(Status::Inbox),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn links_are_free_edges_with_labels_and_show_as_backlinks() {
+    let (_dir, vault) = vault();
+    let a = new(&vault, "A");
+    let b = new(&vault, "B");
+    vault.link("A", "B", Some("blocked by")).unwrap();
+    vault.link("A", "B", None).unwrap();
+    let graph = vault.graph().unwrap();
+    let out: Vec<_> = graph.outgoing(&a).collect();
+    assert_eq!(out.len(), 2);
+    assert!(out.iter().all(|e| e.to == b && e.source == EdgeSource::Frontmatter));
+    assert_eq!(graph.backlinks(&b).count(), 2);
+    vault.unlink("A", "B", Some("blocked by")).unwrap();
+    assert_eq!(vault.graph().unwrap().outgoing(&a).count(), 1);
+}
+
+#[test]
+fn a_link_written_in_the_body_is_an_edge_too() {
+    let (_dir, vault) = vault();
+    let target = new(&vault, "Git primer");
+    let change = vault
+        .create(NewNote {
+            title: "Sync".into(),
+            body: Some("See [[Git primer]] and [[Missing]].".into()),
+            ..NewNote::default()
+        })
+        .unwrap();
+    let graph = vault.graph().unwrap();
+    let edge = graph.outgoing(&change.note.summary.id).next().unwrap();
+    assert_eq!((edge.to.as_str(), edge.source), (target.as_str(), EdgeSource::Body));
+    assert_eq!(graph.broken.len(), 1);
+}
+
+#[test]
+fn a_note_cannot_link_to_itself() {
+    let (_dir, vault) = vault();
+    new(&vault, "A");
+    assert!(matches!(vault.link("A", "A", None), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn parents_build_a_tree_separate_from_folders() {
+    let (_dir, vault) = vault();
+    new(&vault, "Project");
+    let child = vault
+        .create(NewNote {
+            title: "Task".into(),
+            folder: Some("work".into()),
+            parent: Some("Project".into()),
+            ..NewNote::default()
+        })
+        .unwrap();
+    new(&vault, "Loose");
+    let tree = vault.graph().unwrap().tree();
+    let titles: Vec<_> = tree.iter().map(|n| n.note.title.as_str()).collect();
+    assert_eq!(titles, ["Loose", "Project"]);
+    assert_eq!(tree[1].children[0].note.title, "Task");
+    assert_eq!(child.note.summary.path, "work/task.md");
+
+    vault.move_to("Task", None).unwrap();
+    let tree = vault.graph().unwrap().tree();
+    assert_eq!(tree.len(), 3);
+    assert!(std::path::Path::new(&vault.root().join("work/task.md")).exists());
+}
+
+#[test]
+fn a_parent_that_would_make_a_loop_is_refused() {
+    let (_dir, vault) = vault();
+    new(&vault, "Top");
+    new(&vault, "Middle");
+    new(&vault, "Bottom");
+    vault.move_to("Middle", Some("Top")).unwrap();
+    vault.move_to("Bottom", Some("Middle")).unwrap();
+    assert!(matches!(vault.move_to("Top", Some("Bottom")), Err(Error::Invalid(_))));
+    assert!(matches!(vault.move_to("Top", Some("Top")), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn metadata_is_set_typed_and_removed_but_managed_fields_are_refused() {
+    let (_dir, vault) = vault();
+    new(&vault, "Work");
+    let change = vault
+        .set_meta("Work", &[("repo".into(), "kb".into()), ("pr".into(), "142".into())])
+        .unwrap();
+    let meta = change.note.note.meta();
+    assert_eq!(meta.get("pr").and_then(|v| v.as_u64()), Some(142));
+    vault.set_meta("Work", &[("repo".into(), String::new())]).unwrap();
+    assert!(vault.resolve("Work").unwrap().note.meta().get("repo").is_none());
+    assert!(matches!(
+        vault.set_meta("Work", &[("status".into(), "done".into())]),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn history_shows_each_version_and_restore_brings_one_back() {
+    let (_dir, vault) = vault();
+    new(&vault, "Doc");
+    vault.append("Doc", "Notes", "first").unwrap();
+    let first = vault.log(None, 1).unwrap().remove(0);
+    vault.append("Doc", "Notes", "second").unwrap();
+    let note = vault.resolve("Doc").unwrap();
+    assert_eq!(vault.log(Some(&note), 10).unwrap().len(), 3);
+    vault.restore("Doc", &first.short_id).unwrap();
+    let body = vault.resolve("Doc").unwrap().note.body().to_string();
+    assert!(body.contains("first") && !body.contains("second"));
+}
+
+#[test]
+fn a_dry_run_shows_the_diff_and_writes_nothing() {
+    let (_dir, mut vault) = vault();
+    new(&vault, "Doc");
+    vault.set_dry_run(true);
+    let change = vault.set_status("Doc", Status::Done, None).unwrap();
+    assert!(change.diff.unwrap().contains("+status: done"));
+    assert!(change.commit.is_none());
+    vault.set_dry_run(false);
+    assert_eq!(vault.resolve("Doc").unwrap().summary.status, Status::Inbox);
+}
+
+#[test]
+fn agents_cannot_delete_or_write_in_denied_folders() {
+    let (dir, vault) = vault();
+    vault
+        .create(NewNote {
+            title: "Diary".into(),
+            folder: Some("personal".into()),
+            ..NewNote::default()
+        })
+        .unwrap();
+    new(&vault, "Shared");
+    std::fs::write(dir.path().join(".kb/agents.yaml"), "deny_paths: [personal/]\n").unwrap();
+    let as_agent = Vault::open(dir.path(), agent()).unwrap();
+    assert!(matches!(as_agent.delete("Shared"), Err(Error::Refused(_))));
+    assert!(matches!(
+        as_agent.set_status("Diary", Status::Done, None),
+        Err(Error::Refused(_))
+    ));
+    as_agent.set_status("Shared", Status::Done, None).unwrap();
+    assert_eq!(
+        as_agent.log(None, 1).unwrap()[0].actor.as_deref(),
+        Some("agent:claude-code via cli:test")
+    );
+}
+
+#[test]
+fn a_person_can_delete_and_the_note_stays_in_history() {
+    let (dir, vault) = vault();
+    new(&vault, "Old");
+    vault.delete("Old").unwrap();
+    assert!(!dir.path().join("old.md").exists());
+    assert_eq!(vault.log(None, 1).unwrap()[0].summary, "delete: Old");
+}
+
+#[test]
+fn renaming_a_file_keeps_links_by_title_working() {
+    let (dir, vault) = vault();
+    let target = new(&vault, "Target");
+    new(&vault, "Source");
+    vault.link("Source", "Target", None).unwrap();
+    vault.rename("Target", "archive/target-renamed").unwrap();
+    assert!(dir.path().join("archive/target-renamed.md").exists());
+    let graph = vault.graph().unwrap();
+    assert_eq!(graph.backlinks(&target).count(), 1);
+}
+
+#[test]
+fn shelving_creates_a_work_note_with_a_handoff_and_resume_reads_it_back() {
+    let (_dir, vault) = vault();
+    new(&vault, "Sync engine design");
+    new(&vault, "Git primer");
+    let shelved = vault
+        .shelve(Handoff {
+            title: "Sync conflict resolution".into(),
+            summary: "Body merge works; frontmatter merge drops lists.".into(),
+            next: Some("Write a failing test for tag merging".into()),
+            tags: vec!["sync".into(), "bug".into()],
+            parent: Some("Sync engine design".into()),
+            links: vec!["Git primer".into()],
+            meta: vec![("branch".into(), "fix/merge".into())],
+            ..Handoff::default()
+        })
+        .unwrap();
+    assert_eq!(shelved.note.summary.path, "work/sync-conflict-resolution.md");
+    assert_eq!(shelved.note.summary.status, Status::Shelved);
+    assert_eq!(
+        vault.log(None, 1).unwrap()[0].summary,
+        "shelve: Sync conflict resolution"
+    );
+
+    let pack = vault.resume("Sync conflict resolution").unwrap();
+    assert!(pack.handoff.unwrap().contains("Write a failing test"));
+    assert_eq!(pack.parent.unwrap().title, "Sync engine design");
+    assert_eq!(pack.links[0].note.title, "Git primer");
+    assert_eq!(pack.note.status, Status::Active);
+
+    // A second handoff goes under the first, and resume returns the newest.
+    vault
+        .shelve(Handoff {
+            title: "Sync conflict resolution".into(),
+            summary: "Fixed tags.".into(),
+            ..Handoff::default()
+        })
+        .unwrap();
+    let pack = vault.resume("Sync conflict resolution").unwrap();
+    assert!(pack.handoff.unwrap().contains("Fixed tags."));
+    assert!(pack.body.contains("Body merge works"));
+}
+
+#[test]
+fn comments_are_threads_on_quoted_text() {
+    let (_dir, vault) = vault();
+    vault
+        .create(NewNote {
+            title: "Design".into(),
+            body: Some("Sync runs every five minutes.".into()),
+            ..NewNote::default()
+        })
+        .unwrap();
+    assert!(matches!(
+        vault.add_comment("Design", "not in the note", "x"),
+        Err(Error::Invalid(_))
+    ));
+    let thread = vault.add_comment("Design", "every five minutes", "Too often?").unwrap();
+    assert_eq!(thread.state, ThreadState::Open);
+    let thread = vault.reply(&thread.id[..10], "Changed to hourly.", true).unwrap();
+    assert_eq!(thread.state, ThreadState::Resolved);
+    assert_eq!(thread.comments.len(), 2);
+    vault.resolve_thread(&thread.id, false, None).unwrap();
+
+    // When the quoted text goes away, the open thread is outdated, not lost.
+    let text = vault
+        .resolve("Design")
+        .unwrap()
+        .note
+        .to_markdown()
+        .replace("every five minutes", "hourly");
+    vault.write("Design", &text).unwrap();
+    let threads = vault.comments("Design").unwrap();
+    assert_eq!(threads[0].state, ThreadState::Outdated);
+}
+
+#[test]
+fn undo_reverts_the_actors_last_change() {
+    let (dir, _vault) = vault();
+    let person = Vault::open(dir.path(), cli()).unwrap();
+    new(&person, "Doc");
+    let as_agent = Vault::open(dir.path(), agent()).unwrap();
+    as_agent.set_status("Doc", Status::Done, None).unwrap();
+    as_agent.undo().unwrap();
+    assert_eq!(person.resolve("Doc").unwrap().summary.status, Status::Inbox);
+    assert!(person.log(None, 1).unwrap()[0].summary.starts_with("undo: status: Doc"));
+}
+
+#[test]
+fn search_ranks_title_matches_first() {
+    let (_dir, vault) = vault();
+    vault
+        .create(NewNote {
+            title: "Notes".into(),
+            body: Some("mentions sync once".into()),
+            ..NewNote::default()
+        })
+        .unwrap();
+    new(&vault, "Sync engine");
+    let hits = vault.search("sync").unwrap();
+    assert_eq!(hits[0].note.title, "Sync engine");
+    assert_eq!(hits.len(), 2);
+    assert!(vault.search("sync zebra").unwrap().is_empty());
+}
+
+#[test]
+fn edits_made_outside_kb_are_read_and_can_be_committed() {
+    let (dir, vault) = vault();
+    std::fs::write(
+        dir.path().join("hand.md"),
+        "---\ntitle: By hand\nstatus: active\n---\nBody\n",
+    )
+    .unwrap();
+    let note = vault.resolve("By hand").unwrap();
+    assert_eq!(note.summary.status, Status::Active);
+    assert!(vault.commit_outside_changes("sync: outside edits").unwrap().is_some());
+}

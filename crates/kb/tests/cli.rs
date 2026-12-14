@@ -1,0 +1,382 @@
+//! Runs the `kb` binary the way an agent or a script would.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Run {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|e| panic!("{e}: {}", self.stdout))
+    }
+
+    fn error(&self) -> Value {
+        serde_json::from_str::<Value>(&self.stderr).unwrap_or_else(|e| panic!("{e}: {}", self.stderr))["error"].clone()
+    }
+}
+
+fn kb_in(dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kb"))
+        .args(args)
+        .current_dir(dir)
+        .env("HOSTNAME", "test")
+        .env_remove("KB_AGENT")
+        .env_remove("KB_VAULT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(stdin.unwrap_or_default().as_bytes()).unwrap();
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    Run {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8(out.stdout).unwrap(),
+        stderr: String::from_utf8(out.stderr).unwrap(),
+    }
+}
+
+fn vault() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(kb_in(dir.path(), &["init"], None).code, 0);
+    dir
+}
+
+fn ok(dir: &Path, args: &[&str]) -> Value {
+    let run = kb_in(dir, args, None);
+    assert_eq!(run.code, 0, "kb {args:?}: {}", run.stderr);
+    run.json()
+}
+
+#[test]
+fn whoami_names_the_agent_and_machine() {
+    let dir = vault();
+    let me = ok(dir.path(), &["--agent", "claude-code", "whoami", "--json"]);
+    assert_eq!(me["actor"], "agent:claude-code via cli:test");
+    let me = ok(dir.path(), &["whoami", "--json"]);
+    assert_eq!(me["actor"], "cli:test");
+}
+
+#[test]
+fn notes_are_created_listed_and_shown_with_links_and_backlinks() {
+    let dir = vault();
+    let d = dir.path();
+    ok(
+        d,
+        &[
+            "new",
+            "Sync engine design",
+            "--type",
+            "project",
+            "--tag",
+            "sync",
+            "--json",
+        ],
+    );
+    let run = kb_in(
+        d,
+        &["new", "Git primer", "--body", "-", "--json"],
+        Some("Read [[Sync engine design]] first."),
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["note"]["path"], "git-primer.md");
+
+    let projects = ok(d, &["ls", "--type", "project", "--json"]);
+    assert_eq!(projects.as_array().unwrap().len(), 1);
+
+    let shown = ok(d, &["show", "Sync engine design", "--json"]);
+    assert_eq!(shown["note"]["tags"][0], "sync");
+    assert_eq!(shown["backlinks"][0]["note"]["title"], "Git primer");
+    assert_eq!(shown["backlinks"][0]["source"], "body");
+}
+
+#[test]
+fn every_write_is_attributed_in_the_log() {
+    let dir = vault();
+    let d = dir.path();
+    ok(d, &["new", "Doc", "--json"]);
+    ok(
+        d,
+        &["--agent", "claude-code", "status", "set", "Doc", "active", "--json"],
+    );
+    ok(d, &["tag", "add", "Doc", "a", "b", "--json", "--agent", "claude-code"]);
+    let log = ok(d, &["log", "Doc", "--json"]);
+    let actors: Vec<_> = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["actor"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        actors,
+        [
+            "agent:claude-code via cli:test",
+            "agent:claude-code via cli:test",
+            "cli:test"
+        ]
+    );
+    let events = ok(d, &["events", "Doc", "--json"]);
+    assert_eq!(events.as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn links_with_labels_and_the_parent_tree() {
+    let dir = vault();
+    let d = dir.path();
+    for title in ["Project", "Task", "Spike"] {
+        ok(d, &["new", title, "--json"]);
+    }
+    ok(d, &["link", "Task", "Spike", "--label", "blocked by", "--json"]);
+    ok(d, &["move", "Task", "--parent", "Project", "--json"]);
+    let tree = ok(d, &["tree", "--json"]);
+    let project = tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["title"] == "Project")
+        .unwrap();
+    assert_eq!(project["children"][0]["title"], "Task");
+
+    let graph = ok(d, &["graph", "--json"]);
+    assert_eq!(graph["edges"][0]["label"], "blocked by");
+
+    let run = kb_in(d, &["move", "Project", "--parent", "Task", "--json"], None);
+    assert_eq!(run.code, 4);
+    assert_eq!(run.error()["code"], "invalid");
+
+    ok(d, &["move", "Task", "--parent", "none", "--json"]);
+    assert_eq!(ok(d, &["tree", "--json"]).as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn errors_have_stable_exit_codes_and_json() {
+    let dir = vault();
+    let d = dir.path();
+    ok(d, &["new", "Alpha one", "--json"]);
+    ok(d, &["new", "Alpha two", "--json"]);
+
+    let missing = kb_in(d, &["show", "Nope", "--json"], None);
+    assert_eq!(missing.code, 2);
+    assert_eq!(missing.error()["code"], "not_found");
+
+    let ambiguous = kb_in(d, &["show", "Alpha", "--json"], None);
+    assert_eq!(ambiguous.code, 3);
+    assert_eq!(ambiguous.error()["candidates"].as_array().unwrap().len(), 2);
+
+    let bad = kb_in(d, &["status", "set", "Alpha one", "finished"], None);
+    assert_eq!(bad.code, 4);
+
+    let refused = kb_in(d, &["--agent", "claude-code", "delete", "Alpha one", "--json"], None);
+    assert_eq!(refused.code, 5);
+    assert_eq!(refused.error()["code"], "refused");
+
+    let outside = tempfile::tempdir().unwrap();
+    let not_a_vault = kb_in(outside.path(), &["ls", "--json"], None);
+    assert_eq!(not_a_vault.code, 2);
+    assert_eq!(not_a_vault.error()["code"], "not_a_vault");
+}
+
+#[test]
+fn vault_flag_works_from_anywhere() {
+    let dir = vault();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    ok(elsewhere.path(), &["--vault", path, "new", "Remote", "--json"]);
+    assert_eq!(ok(dir.path(), &["ls", "--json"]).as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn dry_run_prints_a_diff_and_changes_nothing() {
+    let dir = vault();
+    let d = dir.path();
+    ok(d, &["new", "Doc", "--json"]);
+    let preview = ok(d, &["meta", "set", "Doc", "repo=kb", "--dry-run", "--json"]);
+    assert_eq!(preview["dry_run"], true);
+    assert!(preview["diff"].as_str().unwrap().contains("+repo: kb"));
+    assert!(
+        ok(d, &["show", "Doc", "--json"])["meta"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn shelve_then_resume_round_trips_a_handoff() {
+    let dir = vault();
+    let d = dir.path();
+    ok(d, &["new", "Sync engine design", "--json"]);
+    let run = kb_in(
+        d,
+        &[
+            "--agent",
+            "claude-code",
+            "shelve",
+            "Sync conflict resolution",
+            "--summary",
+            "Body merge works; frontmatter merge drops lists.",
+            "--next",
+            "Write a failing test for tag merging",
+            "--tag",
+            "sync",
+            "--parent",
+            "Sync engine design",
+            "--meta",
+            "branch=fix/merge",
+            "--body",
+            "-",
+            "--json",
+        ],
+        Some("### Tried and ruled out\n- Merging YAML as text.\n"),
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["note"]["status"], "shelved");
+
+    let pack = ok(d, &["--agent", "codex", "resume", "Sync conflict resolution", "--json"]);
+    assert_eq!(pack["note"]["status"], "active");
+    let handoff = pack["handoff"].as_str().unwrap();
+    assert!(handoff.contains("Write a failing test") && handoff.contains("Merging YAML as text"));
+    assert_eq!(pack["parent"]["title"], "Sync engine design");
+    assert_eq!(pack["meta"]["branch"], "fix/merge");
+}
+
+#[test]
+fn agents_answer_comment_threads() {
+    let dir = vault();
+    let d = dir.path();
+    ok(
+        d,
+        &["new", "Design", "--body", "Sync runs every five minutes.", "--json"],
+    );
+    let thread = ok(
+        d,
+        &[
+            "comments",
+            "add",
+            "Design",
+            "--quote",
+            "every five minutes",
+            "--body",
+            "Too often?",
+            "--json",
+        ],
+    );
+    let id = thread["id"].as_str().unwrap();
+
+    let open = ok(d, &["comments", "list", "Design", "--open", "--json"]);
+    assert_eq!(open.as_array().unwrap().len(), 1);
+
+    let run = kb_in(
+        d,
+        &[
+            "--agent",
+            "claude-code",
+            "comments",
+            "reply",
+            id,
+            "--resolve",
+            "--body",
+            "-",
+            "--json",
+        ],
+        Some("Made it hourly."),
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let thread = run.json();
+    assert_eq!(thread["state"], "resolved");
+    assert_eq!(thread["comments"][1]["actor"], "agent:claude-code via cli:test");
+
+    assert!(
+        ok(d, &["comments", "list", "Design", "--open", "--json"])
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    ok(d, &["comments", "reopen", id, "--json"]);
+    let log = ok(d, &["comments", "log", id, "--json"]);
+    assert_eq!(log.as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn history_diff_restore_and_undo() {
+    let dir = vault();
+    let d = dir.path();
+    ok(d, &["new", "Doc", "--json"]);
+    let first = ok(
+        d,
+        &[
+            "note",
+            "append",
+            "Doc",
+            "--section",
+            "Notes",
+            "--body",
+            "first",
+            "--json",
+        ],
+    );
+    let first = first["commit"].as_str().unwrap().to_string();
+    ok(
+        d,
+        &[
+            "note",
+            "append",
+            "Doc",
+            "--section",
+            "Notes",
+            "--body",
+            "second",
+            "--json",
+        ],
+    );
+
+    let diff = ok(d, &["diff", "Doc", "--json"]);
+    assert!(diff["diff"].as_str().unwrap().contains("+second"));
+
+    let old = ok(d, &["show", "Doc", "--at", &first, "--json"]);
+    assert!(!old["text"].as_str().unwrap().contains("second"));
+
+    ok(d, &["restore", "Doc", "--at", &first, "--json"]);
+    assert!(
+        !ok(d, &["show", "Doc", "--json"])["body"]
+            .as_str()
+            .unwrap()
+            .contains("second")
+    );
+
+    ok(d, &["undo", "--json"]);
+    assert!(
+        ok(d, &["show", "Doc", "--json"])["body"]
+            .as_str()
+            .unwrap()
+            .contains("second")
+    );
+}
+
+#[test]
+fn sync_commits_edits_made_in_another_editor() {
+    let dir = vault();
+    let d = dir.path();
+    std::fs::write(d.join("by-hand.md"), "---\ntitle: By hand\n---\nText\n").unwrap();
+    assert!(ok(d, &["sync", "--json"])["commit"].is_string());
+    assert!(ok(d, &["sync", "--json"])["commit"].is_null());
+}
+
+#[test]
+fn text_output_is_readable() {
+    let dir = vault();
+    let d = dir.path();
+    let run = kb_in(d, &["new", "Doc"], None);
+    assert!(run.stdout.starts_with("Created Doc (doc.md)"), "{}", run.stdout);
+    let run = kb_in(d, &["show", "Nope"], None);
+    assert!(run.stderr.starts_with("kb: no note matches"), "{}", run.stderr);
+}

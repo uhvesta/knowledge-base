@@ -1,0 +1,545 @@
+//! Runs one command against a vault.
+
+use std::io::Read;
+
+use kb_core::{
+    Actor, Change, Commit, Edge, Error, Filter, Graph, Handoff, NewNote, NoteSummary, StoredNote, Thread, ThreadState,
+    TreeNode, Vault,
+};
+use serde_json::{Value, json};
+
+use crate::cli::{
+    Cli, Command, CommentsCommand, MetaCommand, NewArgs, NoteCommand, ShelveArgs, StatusCommand, TagCommand,
+};
+use crate::output;
+
+/// Why a command failed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CliError {
+    #[error(transparent)]
+    Vault(#[from] Error),
+
+    #[error("couldn't read the body from stdin: {0}")]
+    Stdin(#[source] std::io::Error),
+
+    #[error("`{0}` isn't a field. Write fields as key=value, such as repo=kb.")]
+    BadField(String),
+
+    #[error("couldn't find the current folder: {0}")]
+    CurrentDir(#[source] std::io::Error),
+}
+
+impl CliError {
+    pub(crate) fn exit_code(&self) -> u8 {
+        match self {
+            CliError::Vault(Error::NotFound { .. } | Error::NotAVault { .. }) => 2,
+            CliError::Vault(Error::Ambiguous { .. }) => 3,
+            CliError::Vault(
+                Error::Invalid(_) | Error::AlreadyAVault { .. } | Error::Parse { .. } | Error::BadStatus { .. },
+            )
+            | CliError::BadField(_) => 4,
+            CliError::Vault(Error::Refused(_)) => 5,
+            _ => 1,
+        }
+    }
+
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            CliError::Vault(Error::NotAVault { .. }) => "not_a_vault",
+            CliError::Vault(Error::NotFound { .. }) => "not_found",
+            CliError::Vault(Error::Ambiguous { .. }) => "ambiguous",
+            CliError::Vault(Error::Refused(_)) => "refused",
+            _ if self.exit_code() == 4 => "invalid",
+            _ => "failed",
+        }
+    }
+
+    pub(crate) fn candidates(&self) -> Vec<String> {
+        match self {
+            CliError::Vault(Error::Ambiguous { candidates, .. }) => candidates.clone(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The name of this machine, as recorded in `cli:<machine>`.
+fn machine() -> String {
+    let name = ["HOSTNAME", "COMPUTERNAME"]
+        .iter()
+        .find_map(|key| std::env::var(key).ok())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .unwrap_or_default();
+    let name: String = name
+        .trim()
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_whitespace() { '-' } else { c })
+        .collect();
+    if name.is_empty() { "local".into() } else { name }
+}
+
+fn actor(agent: Option<&str>) -> Actor {
+    let machine = machine();
+    match agent.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(name) => Actor::Agent {
+            name: name.into(),
+            machine,
+        },
+        None => Actor::Cli { machine },
+    }
+}
+
+fn open(cli: &Cli, actor: Actor) -> Result<Vault, CliError> {
+    let mut vault = match &cli.vault {
+        Some(path) => Vault::open(path, actor)?,
+        None => Vault::discover(&std::env::current_dir().map_err(CliError::CurrentDir)?, actor)?,
+    };
+    vault.set_dry_run(cli.dry_run);
+    Ok(vault)
+}
+
+/// `-` reads from stdin; anything else is the text itself.
+fn text(arg: &str) -> Result<String, CliError> {
+    if arg != "-" {
+        return Ok(arg.to_string());
+    }
+    let mut buf = String::new();
+    std::io::stdin().read_to_string(&mut buf).map_err(CliError::Stdin)?;
+    Ok(buf)
+}
+
+fn fields(pairs: &[String]) -> Result<Vec<(String, String)>, CliError> {
+    pairs
+        .iter()
+        .map(|pair| match pair.split_once('=') {
+            Some((k, v)) if !k.trim().is_empty() => Ok((k.trim().to_string(), v.to_string())),
+            _ => Err(CliError::BadField(pair.clone())),
+        })
+        .collect()
+}
+
+pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
+    let actor = actor(cli.agent.as_deref());
+    let json = cli.json;
+    match &cli.command {
+        Command::Init { path } => {
+            let root = match path.clone().or_else(|| cli.vault.clone()) {
+                Some(path) => path,
+                None => std::env::current_dir().map_err(CliError::CurrentDir)?,
+            };
+            std::fs::create_dir_all(&root).map_err(|source| Error::Io {
+                path: root.clone(),
+                source,
+            })?;
+            let vault = Vault::init(&root, actor)?;
+            if json {
+                output::json(&json!({ "vault": vault.root() }));
+            } else {
+                output::line(format_args!("Made {} a vault.", vault.root().display()));
+            }
+        }
+        Command::Whoami => {
+            let vault = open(&cli, actor.clone()).ok().map(|v| v.root().to_path_buf());
+            if json {
+                output::json(&json!({
+                    "actor": actor.to_string(),
+                    "agent": cli.agent,
+                    "machine": machine(),
+                    "vault": vault,
+                }));
+            } else {
+                output::line(&actor);
+                match vault {
+                    Some(path) => output::line(format_args!("vault: {}", path.display())),
+                    None => output::line("vault: none here"),
+                }
+            }
+        }
+        command => {
+            let vault = open(&cli, actor)?;
+            with_vault(&vault, command, json)?;
+        }
+    }
+    Ok(())
+}
+
+fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliError> {
+    match command {
+        Command::Init { .. } | Command::Whoami => unreachable!("handled before opening a vault"),
+        Command::New(args) => change(vault.create(new_note(args)?)?, json, "Created"),
+        Command::Show { note, at } => show(vault, note, at.as_deref(), json)?,
+        Command::Ls { status, kind, tag } => {
+            let notes = vault.list(&Filter {
+                status: *status,
+                kind: kind.clone(),
+                tag: tag.clone(),
+            })?;
+            if json {
+                output::json(&notes);
+            } else {
+                for note in &notes {
+                    output::line(format_args!("{:<8} {}  ({})", note.status, note.title, note.path));
+                }
+            }
+        }
+        Command::Find { words } => {
+            let hits = vault.search(&words.join(" "))?;
+            if json {
+                output::json(&hits);
+            } else {
+                for hit in &hits {
+                    output::line(format_args!("{}  ({})", hit.note.title, hit.note.path));
+                    if let Some(snippet) = &hit.snippet {
+                        output::line(format_args!("    {snippet}"));
+                    }
+                }
+            }
+        }
+        Command::Note(NoteCommand::Append { note, section, body }) => {
+            change(vault.append(note, section, &text(body)?)?, json, "Updated")
+        }
+        Command::Note(NoteCommand::Write { note, body }) => change(vault.write(note, &text(body)?)?, json, "Updated"),
+        Command::Status(StatusCommand::Set { note, status, reason }) => {
+            change(vault.set_status(note, *status, reason.as_deref())?, json, "Updated")
+        }
+        Command::Tag(TagCommand::Add { note, tags }) => change(vault.add_tags(note, tags)?, json, "Updated"),
+        Command::Tag(TagCommand::Rm { note, tags }) => change(vault.remove_tags(note, tags)?, json, "Updated"),
+        Command::Link { from, to, label } => change(vault.link(from, to, label.as_deref())?, json, "Linked"),
+        Command::Unlink { from, to, label } => change(vault.unlink(from, to, label.as_deref())?, json, "Unlinked"),
+        Command::Move { note, parent } => {
+            let parent = (!parent.eq_ignore_ascii_case("none")).then_some(parent.as_str());
+            change(vault.move_to(note, parent)?, json, "Moved")
+        }
+        Command::Meta(MetaCommand::Set { note, fields: pairs }) => {
+            change(vault.set_meta(note, &fields(pairs)?)?, json, "Updated")
+        }
+        Command::Meta(MetaCommand::Unset { note, keys }) => {
+            let pairs: Vec<_> = keys.iter().map(|k| (k.clone(), String::new())).collect();
+            change(vault.set_meta(note, &pairs)?, json, "Updated")
+        }
+        Command::Rename { note, path } => change(vault.rename(note, path)?, json, "Renamed"),
+        Command::Delete { note } => change(vault.delete(note)?, json, "Deleted"),
+        Command::Log { note, limit } => {
+            let stored = note.as_deref().map(|q| vault.resolve(q)).transpose()?;
+            commits(&vault.log(stored.as_ref(), *limit)?, json);
+        }
+        Command::Diff { note, at } => {
+            let stored = vault.resolve(note)?;
+            let diff = vault.diff(&stored, at.as_deref())?;
+            if json {
+                output::json(&json!({ "note": stored.summary, "diff": diff }));
+            } else {
+                print!("{diff}");
+            }
+        }
+        Command::Restore { note, at } => change(vault.restore(note, at)?, json, "Restored"),
+        Command::Undo => {
+            let commit = vault.undo()?;
+            if json {
+                output::json(&json!({ "commit": commit, "dry_run": vault.is_dry_run() }));
+            } else if vault.is_dry_run() {
+                output::line(format_args!("Would undo {} {}", commit.short_id, commit.summary));
+            } else {
+                output::line(format_args!("{} {}", commit.short_id, commit.summary));
+            }
+        }
+        Command::Graph { note, depth } => {
+            let graph = vault.graph()?;
+            let graph = match note {
+                Some(q) => graph.local(&vault.resolve(q)?.summary.id, *depth),
+                None => graph,
+            };
+            if json {
+                output::json(&graph);
+            } else {
+                print_graph(&graph);
+            }
+        }
+        Command::Tree => {
+            let tree = vault.graph()?.tree();
+            if json {
+                output::json(&tree);
+            } else {
+                print_tree(&tree, 0);
+            }
+        }
+        Command::Events { note } => {
+            let id = note
+                .as_deref()
+                .map(|q| vault.resolve(q))
+                .transpose()?
+                .map(|s| s.summary.id);
+            let events = vault.events(id.as_deref())?;
+            if json {
+                output::json(&events);
+            } else {
+                for event in &events {
+                    let value = serde_json::to_value(event).unwrap_or(Value::Null);
+                    let kind = value.get("event").and_then(Value::as_str).unwrap_or("?");
+                    output::line(format_args!(
+                        "{}  {:<16} {}  {}",
+                        event.at, kind, event.actor, event.note
+                    ));
+                }
+            }
+        }
+        Command::Shelve(args) => change(vault.shelve(handoff(args)?)?, json, "Shelved"),
+        Command::Resume { note } => {
+            let pack = vault.resume(note)?;
+            if json {
+                output::json(&pack);
+            } else {
+                output::line(format_args!(
+                    "Resumed {} ({}), now active.",
+                    pack.note.title, pack.note.path
+                ));
+                if let Some(handoff) = &pack.handoff {
+                    output::line(format_args!("\n{}", handoff.trim()));
+                }
+                let open = pack
+                    .comments
+                    .iter()
+                    .filter(|t| t.state != ThreadState::Resolved)
+                    .count();
+                if open > 0 {
+                    output::line(format_args!("\n{open} open comment threads."));
+                }
+            }
+        }
+        Command::Comments(command) => comments(vault, command, json)?,
+        Command::Sync => {
+            let commit = vault.commit_outside_changes("sync: edits made outside kb")?;
+            if json {
+                output::json(&json!({ "commit": commit }));
+            } else {
+                match commit {
+                    Some(id) => output::line(format_args!("Committed outside edits as {}.", &id[..id.len().min(7)])),
+                    None => output::line("Nothing to commit."),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn new_note(args: &NewArgs) -> Result<NewNote, CliError> {
+    Ok(NewNote {
+        title: args.title.clone(),
+        kind: args.kind.clone(),
+        status: args.status,
+        tags: args.tags.clone(),
+        folder: args.folder.clone(),
+        parent: args.parent.clone(),
+        body: args.body.as_deref().map(text).transpose()?,
+        links: args.links.clone(),
+    })
+}
+
+fn handoff(args: &ShelveArgs) -> Result<Handoff, CliError> {
+    Ok(Handoff {
+        title: args.title.clone(),
+        summary: args.summary.clone(),
+        next: args.next.clone(),
+        body: args.body.as_deref().map(text).transpose()?,
+        tags: args.tags.clone(),
+        parent: args.parent.clone(),
+        links: args.links.clone(),
+        meta: fields(&args.meta)?,
+        kind: args.kind.clone(),
+    })
+}
+
+/// Prints the result of a write: the note, the commit, and on a dry run the diff.
+fn change(change: Change, json: bool, verb: &str) {
+    let summary = &change.note.summary;
+    if json {
+        output::json(&json!({
+            "note": summary,
+            "commit": change.commit,
+            "dry_run": change.diff.is_some(),
+            "diff": change.diff,
+        }));
+        return;
+    }
+    match (&change.diff, &change.commit) {
+        (Some(diff), _) if diff.is_empty() => output::line("Dry run: nothing would change."),
+        (Some(diff), _) => print!("{diff}"),
+        (None, Some(commit)) => output::line(format_args!(
+            "{verb} {} ({}) in {}",
+            summary.title,
+            summary.path,
+            &commit[..commit.len().min(7)]
+        )),
+        (None, None) => output::line(format_args!("No change to {} ({}).", summary.title, summary.path)),
+    }
+}
+
+fn commits(commits: &[Commit], json: bool) {
+    if json {
+        output::json(commits);
+        return;
+    }
+    for c in commits {
+        let who = c.actor.as_deref().unwrap_or(&c.author);
+        output::line(format_args!("{} {}  {}  {}", c.short_id, c.at, who, c.summary));
+    }
+}
+
+fn linked(graph: &Graph, edge: &Edge, other: &str) -> Value {
+    let note = graph.nodes.iter().find(|n| n.id == other);
+    json!({ "note": note, "label": edge.label, "source": edge.source })
+}
+
+fn show(vault: &Vault, query: &str, at: Option<&str>, json: bool) -> Result<(), CliError> {
+    let stored = vault.resolve(query)?;
+    if let Some(rev) = at {
+        let text = vault.note_at(&stored, rev)?.ok_or_else(|| Error::NotFound {
+            query: format!("{} at {rev}", stored.summary.path),
+        })?;
+        if json {
+            output::json(&json!({ "note": stored.summary, "at": rev, "text": text }));
+        } else {
+            print!("{text}");
+        }
+        return Ok(());
+    }
+    if !json {
+        print!("{}", stored.note.to_markdown());
+        return Ok(());
+    }
+    output::json(&show_json(vault, &stored)?);
+    Ok(())
+}
+
+fn show_json(vault: &Vault, stored: &StoredNote) -> Result<Value, CliError> {
+    let graph = vault.graph()?;
+    let id = stored.summary.id.as_str();
+    let parent: Option<&NoteSummary> = graph
+        .parents
+        .get(id)
+        .and_then(|p| graph.nodes.iter().find(|n| &n.id == p));
+    let children: Vec<&NoteSummary> = graph
+        .parents
+        .iter()
+        .filter(|(_, p)| p.as_str() == id)
+        .filter_map(|(child, _)| graph.nodes.iter().find(|n| &n.id == child))
+        .collect();
+    let links: Vec<Value> = graph.outgoing(id).map(|e| linked(&graph, e, &e.to)).collect();
+    let backlinks: Vec<Value> = graph.backlinks(id).map(|e| linked(&graph, e, &e.from)).collect();
+    let broken: Vec<_> = graph.broken.iter().filter(|b| b.from == id).collect();
+    Ok(json!({
+        "note": stored.summary,
+        "frontmatter": stored.note.frontmatter(),
+        "meta": stored.note.meta(),
+        "body": stored.note.body(),
+        "parent": parent,
+        "children": children,
+        "links": links,
+        "backlinks": backlinks,
+        "broken_links": broken,
+    }))
+}
+
+fn print_graph(graph: &Graph) {
+    let title = |id: &str| {
+        graph
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.title.clone())
+            .unwrap_or_else(|| id.into())
+    };
+    for edge in &graph.edges {
+        match &edge.label {
+            Some(label) => output::line(format_args!("{} --{label}--> {}", title(&edge.from), title(&edge.to))),
+            None => output::line(format_args!("{} --> {}", title(&edge.from), title(&edge.to))),
+        }
+    }
+    for broken in &graph.broken {
+        output::line(format_args!("{} --> {} (missing)", title(&broken.from), broken.target));
+    }
+}
+
+fn print_tree(nodes: &[TreeNode], depth: usize) {
+    for node in nodes {
+        output::line(format_args!(
+            "{}{}  [{}]",
+            "  ".repeat(depth),
+            node.note.title,
+            node.note.status
+        ));
+        print_tree(&node.children, depth + 1);
+    }
+}
+
+fn comments(vault: &Vault, command: &CommentsCommand, json: bool) -> Result<(), CliError> {
+    match command {
+        CommentsCommand::List { note, open } => {
+            let threads: Vec<Thread> = vault
+                .comments(note)?
+                .into_iter()
+                .filter(|t| !*open || t.state != ThreadState::Resolved)
+                .collect();
+            if json {
+                output::json(&threads);
+            } else {
+                for t in &threads {
+                    let first = t.comments.first().map(|c| c.body.as_str()).unwrap_or_default();
+                    output::line(format_args!(
+                        "{}  {:?}  \"{}\"  {}",
+                        &t.id[..t.id.len().min(10)],
+                        t.state,
+                        t.quote,
+                        first
+                    ));
+                }
+            }
+        }
+        CommentsCommand::Show { thread } => {
+            let (thread, _) = vault.thread(thread)?;
+            print_thread(&thread, json);
+        }
+        CommentsCommand::Add { note, quote, body } => {
+            print_thread(&vault.add_comment(note, quote, &text(body)?)?, json)
+        }
+        CommentsCommand::Reply { thread, body, resolve } => {
+            print_thread(&vault.reply(thread, &text(body)?, *resolve)?, json)
+        }
+        CommentsCommand::Resolve { thread, note } => {
+            print_thread(&vault.resolve_thread(thread, true, note.as_deref())?, json)
+        }
+        CommentsCommand::Reopen { thread } => print_thread(&vault.resolve_thread(thread, false, None)?, json),
+        CommentsCommand::Log { thread } => {
+            let (_, events) = vault.thread(thread)?;
+            if json {
+                output::json(&events);
+            } else {
+                for e in &events {
+                    output::line(format_args!("{}  {}  {:?}", e.at, e.actor, e.kind));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_thread(thread: &Thread, json: bool) {
+    if json {
+        output::json(thread);
+        return;
+    }
+    output::line(format_args!(
+        "Thread {} ({:?}) on \"{}\"",
+        thread.id, thread.state, thread.quote
+    ));
+    for c in &thread.comments {
+        output::line(format_args!(
+            "  {} · {}\n    {}",
+            c.actor,
+            c.at,
+            c.body.trim().replace('\n', "\n    ")
+        ));
+    }
+}

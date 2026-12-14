@@ -1,0 +1,31 @@
+//! The core of Knowledge Base: a vault of markdown notes with frontmatter
+//! metadata and a status, links between them (a graph, plus a parent-child
+//! tree), history through git and an event log. The CLI, the server and the
+//! apps all go through this crate.
+
+mod actor;
+mod comments;
+mod error;
+mod events;
+mod graph;
+mod history;
+mod links;
+mod note;
+mod search;
+mod status;
+mod vault;
+
+pub use actor::Actor;
+pub use comments::{Comment, CommentEvent, CommentEventKind, Thread, ThreadState};
+pub use error::Error;
+pub use events::{Event, EventKind};
+pub use graph::{BrokenLink, Edge, EdgeSource, Graph, TreeNode};
+pub use history::{Commit, unified_diff};
+pub use links::{BodyLink, body_links};
+pub use note::{FrontmatterLink, LINKS_FIELD, Note, NoteSummary, PARENT_FIELD, ParseError, RESERVED_FIELDS};
+pub use search::SearchHit;
+pub use status::{Status, UnknownStatus};
+pub use vault::{
+    AGENTS_FILE, Change, Filter, HANDOFF_SECTION, Handoff, KB_DIR, LinkedNote, NewNote, ResumePack, StoredNote, Vault,
+    slug,
+};

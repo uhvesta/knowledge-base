@@ -1,0 +1,207 @@
+//! The event log: one append-only JSON line per event in
+//! `.kb/events/<year>-<month>.jsonl`, committed with the change it records.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::actor::Actor;
+use crate::error::Error;
+use crate::status::Status;
+
+/// Something that happened to a note.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub at: Timestamp,
+    pub actor: Actor,
+    /// The note's id.
+    pub note: String,
+    #[serde(flatten)]
+    pub kind: EventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum EventKind {
+    Created {
+        title: String,
+        path: String,
+    },
+    Edited {
+        title: String,
+    },
+    StatusChanged {
+        from: Option<Status>,
+        to: Status,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Tagged {
+        tags: Vec<String>,
+    },
+    Untagged {
+        tags: Vec<String>,
+    },
+    /// An edge to another note (by id) was added.
+    Linked {
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    Unlinked {
+        target: String,
+    },
+    /// The note moved in the tree. Ids of the old and new parents.
+    ParentChanged {
+        from: Option<String>,
+        to: Option<String>,
+    },
+    MetaChanged {
+        fields: Vec<String>,
+    },
+    /// The file was renamed or moved on disk.
+    Renamed {
+        from: String,
+        to: String,
+    },
+    Deleted {
+        title: String,
+    },
+    Restored {
+        from_commit: String,
+    },
+    Shelved {
+        summary: String,
+        next: Option<String>,
+    },
+    Resumed,
+    CommentAdded {
+        thread: String,
+    },
+    CommentReplied {
+        thread: String,
+    },
+    CommentResolved {
+        thread: String,
+    },
+    CommentReopened {
+        thread: String,
+    },
+    Undone {
+        commit: String,
+    },
+}
+
+pub(crate) const EVENTS_DIR: &str = ".kb/events";
+
+pub(crate) struct EventLog {
+    dir: PathBuf,
+}
+
+impl EventLog {
+    pub(crate) fn new(root: &Path) -> EventLog {
+        EventLog {
+            dir: root.join(EVENTS_DIR),
+        }
+    }
+
+    /// Appends events and returns the file they went into, relative to the
+    /// vault root.
+    pub(crate) fn append(&self, events: &[Event]) -> Result<Vec<String>, Error> {
+        fs::create_dir_all(&self.dir).map_err(|source| Error::Io {
+            path: self.dir.clone(),
+            source,
+        })?;
+        let mut files = Vec::new();
+        for event in events {
+            let name = format!("{}.jsonl", event.at.strftime("%Y-%m"));
+            let path = self.dir.join(&name);
+            let mut line = serde_json::to_string(event).map_err(Error::EventEncode)?;
+            line.push('\n');
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut file| file.write_all(line.as_bytes()))
+                .map_err(|source| Error::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+            let relative = format!("{EVENTS_DIR}/{name}");
+            if !files.contains(&relative) {
+                files.push(relative);
+            }
+        }
+        Ok(files)
+    }
+
+    /// Every event, oldest first. Lines that don't parse are skipped, so
+    /// one bad line can't hide the rest.
+    pub(crate) fn read(&self) -> Result<Vec<Event>, Error> {
+        let mut events = Vec::new();
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(events),
+            Err(source) => {
+                return Err(Error::Io {
+                    path: self.dir.clone(),
+                    source,
+                });
+            }
+        };
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+            .collect();
+        files.sort();
+        for file in files {
+            let text = fs::read_to_string(&file).map_err(|source| Error::Io {
+                path: file.clone(),
+                source,
+            })?;
+            events.extend(text.lines().filter_map(|line| serde_json::from_str::<Event>(line).ok()));
+        }
+        events.sort_by_key(|e| e.at);
+        Ok(events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appended_events_read_back_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = EventLog::new(dir.path());
+        let actor = Actor::Cli { machine: "m".into() };
+        let first = Event {
+            at: "2026-11-30T10:00:00Z".parse().unwrap(),
+            actor: actor.clone(),
+            note: "a".into(),
+            kind: EventKind::StatusChanged {
+                from: None,
+                to: Status::Active,
+                reason: None,
+            },
+        };
+        let second = Event {
+            at: "2026-12-01T10:00:00Z".parse().unwrap(),
+            actor,
+            note: "a".into(),
+            kind: EventKind::Tagged { tags: vec!["x".into()] },
+        };
+        let files = log.append(&[second.clone(), first.clone()]).unwrap();
+        assert_eq!(files, [".kb/events/2026-12.jsonl", ".kb/events/2026-11.jsonl"]);
+        assert_eq!(log.read().unwrap(), [first, second]);
+    }
+
+    #[test]
+    fn a_vault_without_events_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(EventLog::new(dir.path()).read().unwrap().is_empty());
+    }
+}

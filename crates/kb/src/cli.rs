@@ -1,0 +1,298 @@
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+use kb_core::Status;
+
+/// Knowledge Base: markdown notes with status, links, a tree and full history.
+///
+/// Every command takes `--json` for output that scripts and agents can parse,
+/// and never prompts. Exit codes: 0 ok, 1 other error, 2 not found,
+/// 3 ambiguous, 4 invalid input, 5 refused.
+#[derive(Debug, Parser)]
+#[command(name = "kb", version, propagate_version = true)]
+pub(crate) struct Cli {
+    /// Print JSON instead of text.
+    #[arg(long, global = true)]
+    pub(crate) json: bool,
+
+    /// Record changes as this agent, as `agent:<name> via cli:<machine>`.
+    #[arg(long, global = true, env = "KB_AGENT", value_name = "NAME")]
+    pub(crate) agent: Option<String>,
+
+    /// The vault to use. Defaults to the vault containing the current folder.
+    #[arg(long, global = true, env = "KB_VAULT", value_name = "PATH")]
+    pub(crate) vault: Option<PathBuf>,
+
+    /// Show what would change, as a diff, and change nothing.
+    #[arg(long, global = true)]
+    pub(crate) dry_run: bool,
+
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Make a folder a vault (a `.kb/` folder and a git repository).
+    Init {
+        /// The folder. Defaults to the current folder.
+        path: Option<PathBuf>,
+    },
+    /// Show who changes are recorded as, and which vault is in use.
+    Whoami,
+    /// Create a note.
+    New(NewArgs),
+    /// Show a note: its frontmatter, body, links and backlinks.
+    Show {
+        note: String,
+        /// Show the note as it was at this commit.
+        #[arg(long, value_name = "COMMIT")]
+        at: Option<String>,
+    },
+    /// List notes, optionally filtered.
+    Ls {
+        #[arg(long)]
+        status: Option<Status>,
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+    },
+    /// Search titles, tags and bodies. Every word must match.
+    Find {
+        #[arg(required = true)]
+        words: Vec<String>,
+    },
+    /// Change a note's body.
+    #[command(subcommand)]
+    Note(NoteCommand),
+    /// Set a note's status.
+    #[command(subcommand)]
+    Status(StatusCommand),
+    /// Add or remove tags.
+    #[command(subcommand)]
+    Tag(TagCommand),
+    /// Link one note to another: an edge in the graph.
+    Link {
+        from: String,
+        to: String,
+        /// What the edge means, such as "blocked by".
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Remove links from one note to another. With --label, only that one.
+    Unlink {
+        from: String,
+        to: String,
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Put a note under a parent in the tree.
+    Move {
+        note: String,
+        /// The parent note, or `none` for the top level.
+        #[arg(long, required = true)]
+        parent: String,
+    },
+    /// Set or remove metadata fields.
+    #[command(subcommand)]
+    Meta(MetaCommand),
+    /// Move a note's file to another path in the vault.
+    Rename {
+        note: String,
+        /// The new path, such as `archive/old-plan.md`.
+        path: String,
+    },
+    /// Delete a note. It stays in history. Agents can't delete.
+    Delete { note: String },
+    /// List commits, for the vault or one note.
+    Log {
+        note: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show what changed in a note since a commit, or in its last commit.
+    Diff {
+        note: String,
+        #[arg(long, value_name = "COMMIT")]
+        at: Option<String>,
+    },
+    /// Bring back a note as it was at a commit, as a new commit.
+    Restore {
+        note: String,
+        #[arg(long, required = true, value_name = "COMMIT")]
+        at: String,
+    },
+    /// Revert your most recent change, as a new commit.
+    Undo,
+    /// The vault's link graph, or the part around one note.
+    Graph {
+        note: Option<String>,
+        /// How many links away from the note to include.
+        #[arg(long, default_value_t = 1)]
+        depth: usize,
+    },
+    /// The parent tree shown in the sidebar.
+    Tree,
+    /// The event log, for the vault or one note.
+    Events { note: Option<String> },
+    /// Shelve work with a handoff: status shelved and a dated "Where I left off" entry.
+    Shelve(ShelveArgs),
+    /// Pick up shelved work: the note, its newest handoff, links and open comments. Sets it active.
+    Resume { note: String },
+    /// Comment threads on notes.
+    #[command(subcommand)]
+    Comments(CommentsCommand),
+    /// Commit edits made to the vault outside kb.
+    Sync,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct NewArgs {
+    pub(crate) title: String,
+    #[arg(long = "type", value_name = "TYPE")]
+    pub(crate) kind: Option<String>,
+    #[arg(long)]
+    pub(crate) status: Option<Status>,
+    #[arg(long = "tag")]
+    pub(crate) tags: Vec<String>,
+    /// Folder for the file, such as `work`.
+    #[arg(long)]
+    pub(crate) folder: Option<String>,
+    #[arg(long)]
+    pub(crate) parent: Option<String>,
+    #[arg(long = "link")]
+    pub(crate) links: Vec<String>,
+    /// The body, or `-` to read it from stdin.
+    #[arg(long)]
+    pub(crate) body: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum NoteCommand {
+    /// Add text under a `##` section, creating the section if needed.
+    Append {
+        note: String,
+        #[arg(long, required = true)]
+        section: String,
+        /// The text, or `-` to read it from stdin.
+        #[arg(long, required = true)]
+        body: String,
+    },
+    /// Replace the whole file, frontmatter included. The note keeps its id.
+    Write {
+        note: String,
+        /// The new markdown, or `-` to read it from stdin.
+        #[arg(long, required = true)]
+        body: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum StatusCommand {
+    /// Set the status: inbox, active, shelved, blocked or done.
+    Set {
+        note: String,
+        status: Status,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum TagCommand {
+    Add {
+        note: String,
+        #[arg(required = true)]
+        tags: Vec<String>,
+    },
+    #[command(alias = "remove")]
+    Rm {
+        note: String,
+        #[arg(required = true)]
+        tags: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum MetaCommand {
+    /// Set fields as `key=value`. An empty value removes the field.
+    Set {
+        note: String,
+        #[arg(required = true, value_name = "KEY=VALUE")]
+        fields: Vec<String>,
+    },
+    /// Remove fields.
+    Unset {
+        note: String,
+        #[arg(required = true, value_name = "KEY")]
+        keys: Vec<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ShelveArgs {
+    pub(crate) title: String,
+    /// Two or three sentences: the goal and where it stands.
+    #[arg(long, required = true)]
+    pub(crate) summary: String,
+    /// The one next step, as an instruction.
+    #[arg(long)]
+    pub(crate) next: Option<String>,
+    #[arg(long = "tag")]
+    pub(crate) tags: Vec<String>,
+    #[arg(long)]
+    pub(crate) parent: Option<String>,
+    #[arg(long = "link")]
+    pub(crate) links: Vec<String>,
+    #[arg(long = "meta", value_name = "KEY=VALUE")]
+    pub(crate) meta: Vec<String>,
+    /// The type for a new note. Defaults to `work`.
+    #[arg(long = "type", value_name = "TYPE")]
+    pub(crate) kind: Option<String>,
+    /// Details for the handoff, or `-` to read them from stdin.
+    #[arg(long)]
+    pub(crate) body: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum CommentsCommand {
+    /// The threads on a note.
+    List {
+        note: String,
+        /// Only threads that aren't resolved.
+        #[arg(long)]
+        open: bool,
+    },
+    /// One thread with its quote and replies.
+    Show { thread: String },
+    /// Start a thread on a passage of a note.
+    Add {
+        note: String,
+        /// The exact text the comment is about.
+        #[arg(long, required = true)]
+        quote: String,
+        /// The comment, or `-` to read it from stdin.
+        #[arg(long, required = true)]
+        body: String,
+    },
+    /// Reply to a thread.
+    Reply {
+        thread: String,
+        #[arg(long, required = true)]
+        body: String,
+        /// Resolve the thread too.
+        #[arg(long)]
+        resolve: bool,
+    },
+    /// Resolve a thread.
+    Resolve {
+        thread: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Reopen a resolved thread.
+    Reopen { thread: String },
+    /// Everything that happened in a thread, oldest first.
+    Log { thread: String },
+}
