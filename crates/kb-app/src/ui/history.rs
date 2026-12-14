@@ -485,9 +485,17 @@ fn gap(lines: usize) -> impl IntoElement {
         .pl(px(58.))
         .bg(color(INSPECTOR))
         .text_color(color(MUTED))
+        .gap(px(5.))
         .font_family(sans())
         .text_size(px(11.5))
-        .child(format!("⋯ {}", plural(lines, "unchanged line", "unchanged lines")))
+        .child(
+            svg()
+                .path(icon("more"))
+                .size(px(10.))
+                .flex_none()
+                .text_color(color(MUTED)),
+        )
+        .child(plural(lines, "unchanged line", "unchanged lines"))
 }
 
 fn code() -> Stateful<Div> {

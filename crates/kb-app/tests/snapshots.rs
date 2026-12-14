@@ -208,6 +208,30 @@ impl Screen<'_> {
     }
 }
 
+/// Draws text only with the fonts in `tests/fonts/`, not the system's: the
+/// same font at another version draws its glyphs a little differently, and
+/// that would change every screen with text on it.
+fn pin_fonts() {
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts");
+    let output = output();
+    std::fs::create_dir_all(&output).unwrap();
+    let config = output.join("fonts.conf");
+    std::fs::write(
+        &config,
+        format!(
+            "<?xml version=\"1.0\"?>\n<fontconfig>\n  <dir>{}</dir>\n  \
+             <alias><family>sans-serif</family><prefer><family>Inter</family></prefer></alias>\n  \
+             <alias><family>monospace</family><prefer><family>DejaVu Sans Mono</family></prefer></alias>\n\
+             </fontconfig>\n",
+            fonts.display()
+        ),
+    )
+    .unwrap();
+    // SAFETY: set before the app, or any thread that reads the environment,
+    // starts; this test is the only one in its binary.
+    unsafe { std::env::set_var("FONTCONFIG_FILE", &config) };
+}
+
 fn context() -> HeadlessAppContext {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -487,6 +511,7 @@ fn save_small(image: &RgbaImage, path: &Path) {
 
 #[test]
 fn screens_match_their_snapshots() {
+    pin_fonts();
     // The fixture's commits, ids and "Today 09:53" are the same every run.
     kb_core::clock::freeze("2026-12-14T09:53:00Z".parse().unwrap());
     let mut snapshots = Snapshots::new();

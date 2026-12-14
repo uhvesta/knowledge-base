@@ -402,11 +402,23 @@ fn files_attach_to_a_note_and_come_back_out() {
     let path = dir.path();
     ok(path, &["new", "Merge fix", "--agent", "claude", "--json"]);
     std::fs::write(path.join("shot.png"), b"\x89PNG\r\n\x1a\nnot really").unwrap();
-    ok(path, &["attach", "Merge fix", "shot.png", "--agent", "claude", "--json"]);
+    ok(
+        path,
+        &["attach", "Merge fix", "shot.png", "--agent", "claude", "--json"],
+    );
     let diff = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n";
     let run = kb_in(
         path,
-        &["attach", "Merge fix", "-", "--name", "fix.diff", "--agent", "claude", "--json"],
+        &[
+            "attach",
+            "Merge fix",
+            "-",
+            "--name",
+            "fix.diff",
+            "--agent",
+            "claude",
+            "--json",
+        ],
         Some(diff),
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
@@ -425,19 +437,30 @@ fn files_attach_to_a_note_and_come_back_out() {
     assert_eq!(shown["attachments"].as_array().unwrap().len(), 2);
 
     let out = path.join("out.diff");
-    let run = kb_in(path, &["attachments", "Merge fix", "fix.diff", "-o", out.to_str().unwrap()], None);
+    let run = kb_in(
+        path,
+        &["attachments", "Merge fix", "fix.diff", "-o", out.to_str().unwrap()],
+        None,
+    );
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(std::fs::read_to_string(&out).unwrap(), diff);
 
     let log = kb_in(path, &["log", "Merge fix"], None);
     assert!(log.stdout.contains("attach: Merge fix fix.diff"), "{}", log.stdout);
 
-    ok(path, &["detach", "Merge fix", "fix.diff", "--agent", "claude", "--json"]);
+    ok(
+        path,
+        &["detach", "Merge fix", "fix.diff", "--agent", "claude", "--json"],
+    );
     let shown = ok(path, &["show", "Merge fix", "--json"]);
     assert!(!shown["body"].as_str().unwrap().contains("fix.diff"));
     assert_eq!(shown["attachments"].as_array().unwrap().len(), 1);
 
     // Reading stdin needs a name.
-    let run = kb_in(path, &["attach", "Merge fix", "-", "--agent", "claude", "--json"], Some("x"));
+    let run = kb_in(
+        path,
+        &["attach", "Merge fix", "-", "--agent", "claude", "--json"],
+        Some("x"),
+    );
     assert_eq!(run.code, 1);
 }

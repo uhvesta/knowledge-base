@@ -24,6 +24,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "graph",
     "history",
     "inspector",
+    "more",
     "note",
     "plus",
     "search",

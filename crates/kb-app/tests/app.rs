@@ -263,8 +263,10 @@ fn the_title_bars_controls_click_without_moving_the_window(cx: &mut TestAppConte
 fn dragging_the_title_bar_moves_the_window(cx: &mut TestAppContext) {
     let app = open(cx);
     app.act(cx, |window, cx| {
-        let title = window.find("title").bounds();
-        let at = point(title.right() + px(40.), title.center().y);
+        // The empty stretch just left of the search field: nothing there
+        // takes the press, so it falls through to the bar itself.
+        let search = window.find("search").bounds();
+        let at = point(search.left() - px(40.), search.center().y);
         window.drag(at, at + point(px(30.), px(10.)), cx);
     });
 }
