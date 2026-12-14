@@ -89,10 +89,25 @@ impl Backend for LocalBackend {
                 if let Some(folder) = path.parent() {
                     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
                 }
+                // One write at a time: they share the partial file.
+                static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
                 // Written beside and moved over, so a reader never sees half.
                 let partial = path.with_extension("json.partial");
                 std::fs::write(&partial, text).map_err(|e| e.to_string())?;
-                std::fs::rename(&partial, &path).map_err(|e| e.to_string())
+                // Windows refuses to replace a file while something reads
+                // it, so try again for a moment rather than lose the layout.
+                let mut tries = 0;
+                loop {
+                    match std::fs::rename(&partial, &path) {
+                        Ok(()) => return Ok(()),
+                        Err(_) if tries < 50 => {
+                            tries += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
             })
             .await
             .map_err(|e| e.to_string())?
