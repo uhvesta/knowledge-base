@@ -629,6 +629,7 @@ impl Vault {
         if stored.note.body() == body {
             return Ok(Change::unchanged(stored));
         }
+        let message = edit_message(&stored.summary.title, stored.note.body(), body);
         stored.note.set_body(body);
         let event = self.event(
             &stored,
@@ -636,7 +637,6 @@ impl Vault {
                 title: stored.summary.title.clone(),
             },
         );
-        let message = format!("edit: {}", stored.summary.title);
         self.save(stored, None, vec![event], &message)
     }
 
@@ -660,6 +660,7 @@ impl Vault {
             path: stored.summary.path.clone(),
             source,
         })?;
+        let message = edit_message(&stored.summary.title, stored.note.body(), note.body());
         let updated = summarize(&stored.summary.path, note)?;
         let mut events = vec![self.event(
             &updated,
@@ -677,8 +678,7 @@ impl Vault {
                 },
             ));
         }
-        let title = updated.summary.title.clone();
-        self.save(updated, None, events, &format!("edit: {title}"))
+        self.save(updated, None, events, &message)
     }
 
     /// Renames or moves a note's file on disk. Links by title and id keep
@@ -1144,6 +1144,24 @@ impl Vault {
         Ok(self.history.log(None, 1)?.remove(0))
     }
 
+    /// Reverts one commit, whoever made it, as a new commit. Fails if
+    /// later changes touch the same lines.
+    pub fn revert(&self, rev: &str) -> Result<Commit, Error> {
+        let full = self.history.resolve(rev)?;
+        let commit = self
+            .history
+            .log(None, usize::MAX)?
+            .into_iter()
+            .find(|c| c.id == full)
+            .ok_or_else(|| Error::NotFound { query: rev.to_string() })?;
+        if self.dry_run {
+            return Ok(commit);
+        }
+        self.history
+            .revert(&commit.id, &format!("undo: {}", commit.summary), &self.actor)?;
+        Ok(self.history.log(None, 1)?.remove(0))
+    }
+
     /// Commits whatever changed in the folder outside kb, such as edits made
     /// in another editor.
     pub fn commit_outside_changes(&self, message: &str) -> Result<Option<String>, Error> {
@@ -1218,6 +1236,42 @@ fn scalar(text: &str) -> Option<Value> {
         Ok(v @ (Value::Number(_) | Value::Bool(_))) => Some(v),
         _ => Some(Value::from(text)),
     }
+}
+
+/// `edit: Title (Section)` when the change is under one heading,
+/// otherwise `edit: Title`.
+fn edit_message(title: &str, old: &str, new: &str) -> String {
+    match changed_section(old, new) {
+        Some(section) => format!("edit: {title} ({section})"),
+        None => format!("edit: {title}"),
+    }
+}
+
+/// The `##` (or deeper) heading the changed lines sit under, if they all sit
+/// under the same one.
+fn changed_section(old: &str, new: &str) -> Option<String> {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let heading = |line: &&str| {
+        let text = line.trim_start();
+        let hashes = text.chars().take_while(|c| *c == '#').count();
+        (hashes >= 2 && text[hashes..].starts_with(' ')).then(|| text[hashes..].trim().to_string())
+    };
+    // A heading among the changed lines means more than one section changed.
+    let changed = |lines: &[&str]| lines[prefix..lines.len() - suffix].iter().any(|l| heading(l).is_some());
+    if changed(&old) || changed(&new) {
+        return None;
+    }
+    new[..prefix].iter().rev().find_map(heading)
 }
 
 /// The newest entry in the "Where I left off" section of a note's body.

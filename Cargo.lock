@@ -4209,6 +4209,7 @@ dependencies = [
  "knowledge-base-core",
  "notify",
  "pulldown-cmark",
+ "similar",
  "tca-rust",
  "tempfile",
  "thiserror 2.0.21",

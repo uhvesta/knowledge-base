@@ -31,6 +31,22 @@ flowchart LR
 - [ ] Decide the push interval on iOS
 ";
 
+/// An agent's later edit of the "Commit flow" section of "Sync engine
+/// design": the idle time becomes a setting.
+fn sync_engine_edited(body: &str) -> String {
+    body.replace(
+        "## Open questions",
+        "The idle time is `sync.idle_ms`, 3 seconds by default. Set it per vault in `.kb/config.yaml`:
+
+```yaml
+sync:
+  idle_ms: 3000   # longer on battery
+```
+
+## Open questions",
+    )
+}
+
 /// Makes `root` a vault and fills it.
 ///
 /// # Panics
@@ -68,7 +84,6 @@ pub fn fill(root: &Path) {
     });
     create(NewNote {
         kind: Some("project".into()),
-        status: Some(Status::Active),
         tags: vec!["architecture".into(), "sync".into()],
         folder: Some("projects".into()),
         parent: Some("Knowledge base app".into()),
@@ -77,6 +92,8 @@ pub fn fill(root: &Path) {
     });
     me.link("Sync engine design", "Conflict resolution spike", Some("blocked by"))
         .expect("link");
+    me.set_status("Sync engine design", Status::Active, None)
+        .expect("set status");
     create(NewNote {
         tags: vec!["reading".into()],
         ..note("Read the Logseq DB post")
@@ -107,4 +124,13 @@ pub fn fill(root: &Path) {
             kind: None,
         })
         .expect("shelve");
+    let body = agent
+        .resolve("Sync engine design")
+        .expect("find the note")
+        .note
+        .body()
+        .to_string();
+    agent
+        .write_body("Sync engine design", &sync_engine_edited(&body))
+        .expect("edit");
 }

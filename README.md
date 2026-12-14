@@ -51,6 +51,7 @@ kb find sync --json
 kb show "Sync engine design" --json      # body, frontmatter, links, backlinks
 kb log "Sync engine design"
 kb undo                                   # revert your last change
+kb undo 4e1c9a2                           # or one commit, whoever made it
 ```
 
 Every command takes `--json`, `--vault <path>` (or `KB_VAULT`), `--agent <name>` (or `KB_AGENT`) and `--dry-run`, and never prompts. A note can be named by its title, a unique part of the title, its path or its id. Exit codes are 0 for success, 2 not found, 3 ambiguous, 4 invalid input, 5 refused, and 1 for anything else. `kb --help` lists every command.
@@ -116,6 +117,7 @@ The window has the library and the note tree on the left, the note in the middle
 
 - **⌘K** (Ctrl K elsewhere): the palette. Type to jump to a note, `#` for tags, `>` for commands, or a new title to make a note.
 - **⌘B**: the board, a column per status. Drag a card to change its status, or press **+** on a column to make a note in it. The same notes show as a table.
+- **⌘Y**: the note's history. Each version shows who made it and what it changed, unified, side by side or as the note read then. Filter to your changes, agents' or events such as status changes, then undo one change (keeping the ones after it) or restore a whole version. Both are new commits, so nothing is lost.
 - **⌘I** and `⌘\`: hide the inspector or the sidebar.
 
 `scripts/demo-vault.sh <folder>` makes a small vault to try it with, and `cargo run -p knowledge-base-app --example screenshots -- <folder>` renders the main screens offscreen.
@@ -133,7 +135,7 @@ Rust 1.100 or newer.
 
 ## Status
 
-The vault, the `kb` CLI, the skill installer, the web server and the desktop app's main screens work. History, the graph, comments and editing a note's source in the app are next, then the same screens in the browser.
+The vault, the `kb` CLI, the skill installer, the web server and the desktop app's main screens and history work. The graph, comments and editing a note's source in the app are next, then the same screens in the browser.
 
 ## Contributing
 

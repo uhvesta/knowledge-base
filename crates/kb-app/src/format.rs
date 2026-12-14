@@ -46,6 +46,20 @@ pub fn when(at: Timestamp, now: &Zoned) -> String {
     }
 }
 
+/// "Today 14:02", "Yesterday 23:40" or "Dec 12 18:05", as the history
+/// screen dates a version.
+pub fn stamp(at: Timestamp, now: &Zoned) -> String {
+    let then = at.to_zoned(now.time_zone().clone());
+    let time = then.strftime("%H:%M");
+    if then.date() == now.date() {
+        format!("Today {time}")
+    } else if Some(then.date()) == now.date().checked_sub(1.day()).ok() {
+        format!("Yesterday {time}")
+    } else {
+        format!("{} {time}", day(&then, now))
+    }
+}
+
 fn day(then: &Zoned, now: &Zoned) -> String {
     if then.year() == now.year() {
         then.strftime("%b %-d").to_string()
@@ -67,6 +81,9 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
 /// A commit's subject as the inspector lists it, for the note `title`:
 /// `status: Sync engine design -> active` reads "Status → active".
 pub fn change(subject: &str, title: &str) -> String {
+    if subject == "sync" {
+        return "Edited outside the app".into();
+    }
     let Some((verb, rest)) = subject.split_once(": ") else {
         return subject.to_string();
     };
@@ -102,8 +119,14 @@ pub fn change(subject: &str, title: &str) -> String {
         "shelve" => "Shelved".into(),
         "resume" => "Resumed".into(),
         "comment" => "Comment".into(),
-        "undo" => format!("Undid {rest}"),
-        "sync" => "Edited outside the app".into(),
+        "undo" => {
+            let undone = change(rest, title);
+            let mut chars = undone.chars();
+            match chars.next() {
+                Some(first) => format!("Undid {}{}", first.to_lowercase(), chars.as_str()),
+                None => "Undid a change".into(),
+            }
+        }
         _ => subject.to_string(),
     }
 }
@@ -146,6 +169,9 @@ mod tests {
         assert_eq!(ago(at(zoned(2025, 3, 2, 9, 0)), &now), "Mar 2, 2025");
         assert_eq!(when(at(zoned(2026, 12, 14, 11, 40)), &now), "11:40");
         assert_eq!(when(at(zoned(2026, 12, 12, 11, 40)), &now), "Dec 12");
+        assert_eq!(stamp(at(zoned(2026, 12, 14, 9, 48)), &now), "Today 09:48");
+        assert_eq!(stamp(at(zoned(2026, 12, 13, 23, 40)), &now), "Yesterday 23:40");
+        assert_eq!(stamp(at(zoned(2026, 12, 12, 18, 5)), &now), "Dec 12 18:05");
     }
 
     #[test]
@@ -179,6 +205,11 @@ mod tests {
             change("restore: Sync engine design (from 1a2b3c4)", title),
             "Restored from 1a2b3c4"
         );
+        assert_eq!(
+            change("undo: status: Sync engine design -> active", title),
+            "Undid status → active"
+        );
+        assert_eq!(change("sync", title), "Edited outside the app");
         assert_eq!(change("something else", title), "something else");
     }
 }

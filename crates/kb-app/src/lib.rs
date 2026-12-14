@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod backend;
+pub mod diff;
 #[doc(hidden)]
 pub mod fixture;
 pub mod format;

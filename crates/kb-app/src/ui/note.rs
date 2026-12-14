@@ -39,7 +39,7 @@ pub fn view(state: &State, blocks: Option<Rc<Vec<Block>>>, cx: &mut Context<Work
                 {
                     continue;
                 }
-                body.push(self::block(&id, index, block, cx));
+                body.push(self::block(Some(&id), index, block, cx));
             }
             div()
                 .max_w(px(640.))
@@ -258,7 +258,9 @@ fn text(
         .into_any_element()
 }
 
-fn block(note: &str, index: usize, block: &Block, cx: &mut Context<Workspace>) -> AnyElement {
+/// One block of a note's body. With no `note`, it's read-only: an earlier
+/// version, say, where ticking a task would mean nothing.
+pub(super) fn block(note: Option<&str>, index: usize, block: &Block, cx: &mut Context<Workspace>) -> AnyElement {
     let id = |kind: &str| SharedString::from(format!("{kind}-{index}"));
     match block {
         Block::Heading { level, spans } => {
@@ -316,11 +318,11 @@ fn block(note: &str, index: usize, block: &Block, cx: &mut Context<Workspace>) -
             depth,
             spans,
         } => {
-            let toggle = {
+            let toggle = note.map(|note| {
                 let note = note.to_string();
                 let line = *line;
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::ToggleTask(note.clone(), line), cx))
-            };
+            });
             div()
                 .flex()
                 .items_start()
@@ -342,10 +344,10 @@ fn block(note: &str, index: usize, block: &Block, cx: &mut Context<Workspace>) -
                         .items_center()
                         .justify_center()
                         .rounded(px(3.5))
-                        .cursor_pointer()
+                        .when(toggle.is_some(), |d| d.cursor_pointer())
                         .when(*done, |d| d.bg(color(ACCENT)))
                         .when(!*done, |d| d.bg(color(WHITE)).border_1().border_color(color(0xB0B0B5)))
-                        .on_click(toggle)
+                        .when_some(toggle, |d, toggle| d.on_click(toggle))
                         .when(*done, |d| {
                             d.child(svg().path(icon("check")).size(px(10.)).text_color(color(WHITE)))
                         }),

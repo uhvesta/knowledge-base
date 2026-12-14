@@ -90,6 +90,8 @@ pub struct Library {
     pub notes: Vec<NoteRow>,
     pub tree: Vec<TreeNode>,
     pub branch: Option<String>,
+    /// Who the app writes as, as commits record it (`human:jeff`).
+    pub actor: String,
     /// Files changed since the last commit.
     pub uncommitted: usize,
 }
@@ -113,6 +115,24 @@ pub struct Detail {
     /// For each backlink, by the linking note's id, the words around the
     /// link.
     pub snippets: BTreeMap<String, String>,
+}
+
+/// One commit of a note, with how many of its lines it changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revision {
+    pub commit: Commit,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// A note's text at a commit, and at the commit before that one changed
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub commit: String,
+    /// Empty for the note's first version.
+    pub before: String,
+    pub after: String,
 }
 
 /// The words around the first mention of `title` in `body`, as
@@ -156,6 +176,10 @@ pub trait Backend: Send + Sync + 'static {
     fn detail(&self, note: String) -> Reply<Detail>;
     fn search(&self, query: String) -> Reply<Vec<SearchHit>>;
     fn apply(&self, op: Op) -> Reply<()>;
+    /// A note's commits, newest first, with what each changed.
+    fn revisions(&self, note: String) -> Reply<Vec<Revision>>;
+    /// A note at one of its commits, beside the version before it.
+    fn version(&self, note: String, commit: String) -> Reply<Version>;
 }
 
 #[cfg(test)]

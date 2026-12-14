@@ -114,6 +114,7 @@ impl History {
             .repo
             .revert_commit(&commit, &head, 0, None)
             .map_err(Error::git("work out the undo"))?;
+        keep_logs(&mut index, &head)?;
         if index.has_conflicts() {
             return Err(Error::Invalid(
                 "that change can't be undone cleanly, because later changes touch the same lines. Restore the note to an earlier version with kb restore instead.".into(),
@@ -202,6 +203,68 @@ impl History {
         let commit = object.peel_to_commit().map_err(Error::git("find that version"))?;
         Ok(commit.id().to_string())
     }
+}
+
+/// Keeps `.kb/` (the event and comment logs, which only grow) as `head`
+/// has it, so undoing a change never takes lines out of a log or trips on
+/// lines appended since.
+fn keep_logs(index: &mut git2::Index, head: &git2::Commit<'_>) -> Result<(), Error> {
+    let fail = Error::git("work out the undo");
+    let in_logs = |path: &[u8]| path.starts_with(b".kb/");
+    let conflicted: Vec<Vec<u8>> = index
+        .conflicts()
+        .map_err(fail)?
+        .filter_map(Result::ok)
+        .filter_map(|c| c.our.or(c.their).or(c.ancestor).map(|e| e.path))
+        .filter(|p| in_logs(p))
+        .collect();
+    for path in conflicted {
+        let path = String::from_utf8_lossy(&path).into_owned();
+        index
+            .conflict_remove(Path::new(&path))
+            .map_err(Error::git("work out the undo"))?;
+    }
+    let stale: Vec<String> = index
+        .iter()
+        .filter(|e| in_logs(&e.path))
+        .map(|e| String::from_utf8_lossy(&e.path).into_owned())
+        .collect();
+    for path in stale {
+        index
+            .remove_path(Path::new(&path))
+            .map_err(Error::git("work out the undo"))?;
+    }
+    let tree = head.tree().map_err(Error::git("read a tree"))?;
+    let mut entries = Vec::new();
+    tree.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
+        if entry.kind() == Some(git2::ObjectType::Blob) {
+            let path = format!("{dir}{}", entry.name().unwrap_or_default());
+            if in_logs(path.as_bytes()) {
+                entries.push((path, entry.id(), entry.filemode()));
+            }
+        }
+        git2::TreeWalkResult::Ok
+    })
+    .map_err(Error::git("read a tree"))?;
+    for (path, id, mode) in entries {
+        index
+            .add(&git2::IndexEntry {
+                ctime: git2::IndexTime::new(0, 0),
+                mtime: git2::IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode: mode as u32,
+                uid: 0,
+                gid: 0,
+                file_size: 0,
+                id,
+                flags: 0,
+                flags_extended: 0,
+                path: path.into_bytes(),
+            })
+            .map_err(Error::git("work out the undo"))?;
+    }
+    Ok(())
 }
 
 fn blob_id(commit: &git2::Commit<'_>, path: &str) -> Option<Oid> {

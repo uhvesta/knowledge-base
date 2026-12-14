@@ -377,6 +377,74 @@ fn undo_reverts_the_actors_last_change() {
 }
 
 #[test]
+fn revert_undoes_one_commit_and_keeps_later_ones() {
+    let (dir, _vault) = vault();
+    let person = Vault::open(dir.path(), cli()).unwrap();
+    new(&person, "Doc");
+    let as_agent = Vault::open(dir.path(), agent()).unwrap();
+    person
+        .write_body("Doc", "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n")
+        .unwrap();
+    as_agent
+        .write_body(
+            "Doc",
+            "First paragraph, edited.\n\nSecond paragraph.\n\nThird paragraph.\n",
+        )
+        .unwrap();
+    let edited = person.log(None, 1).unwrap().remove(0);
+    person
+        .write_body(
+            "Doc",
+            "First paragraph, edited.\n\nSecond paragraph.\n\nThird paragraph, later.\n",
+        )
+        .unwrap();
+
+    let undo = person.revert(&edited.short_id).unwrap();
+
+    let body = person.resolve("Doc").unwrap().note.body().to_string();
+    assert_eq!(
+        body,
+        "First paragraph.\n\nSecond paragraph.\n\nThird paragraph, later.\n"
+    );
+    assert_eq!(undo.summary, format!("undo: {}", edited.summary));
+    // The event log keeps every line, the undone change's included.
+    let events = person.events(None).unwrap();
+    assert!(events.len() >= 4, "{}", events.len());
+}
+
+#[test]
+fn an_edit_under_one_heading_names_it() {
+    let (dir, _vault) = vault();
+    let person = Vault::open(dir.path(), cli()).unwrap();
+    new(&person, "Doc");
+    let body = "## Plan\n\nShip it.\n\n## Risks\n\nNone yet.\n";
+    person.write_body("Doc", body).unwrap();
+    person
+        .write_body("Doc", &body.replace("None yet.", "Sync may lag."))
+        .unwrap();
+    assert_eq!(person.log(None, 1).unwrap()[0].summary, "edit: Doc (Risks)");
+    person
+        .write_body("Doc", "## Plan\n\nShip it soon.\n\n## Risks\n\nSome.\n")
+        .unwrap();
+    assert_eq!(person.log(None, 1).unwrap()[0].summary, "edit: Doc");
+}
+
+#[test]
+fn revert_refuses_a_change_later_edits_overlap() {
+    let (dir, _vault) = vault();
+    let person = Vault::open(dir.path(), cli()).unwrap();
+    new(&person, "Doc");
+    person.set_status("Doc", Status::Active, None).unwrap();
+    let first = person.log(None, 1).unwrap().remove(0);
+    person.set_status("Doc", Status::Done, None).unwrap();
+
+    let err = person.revert(&first.id).unwrap_err();
+
+    assert!(err.to_string().contains("can't be undone cleanly"), "{err}");
+    assert_eq!(person.resolve("Doc").unwrap().summary.status, Status::Done);
+}
+
+#[test]
 fn search_ranks_title_matches_first() {
     let (_dir, vault) = vault();
     vault

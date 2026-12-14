@@ -111,6 +111,18 @@ fn main() {
     shoot(&mut cx, "palette");
     act(&mut cx, window, |window, cx| window.press("escape", cx));
 
+    act(&mut cx, window, |window, cx| window.click("open-history", cx));
+    until(&mut cx, window, "the history", |window, _| {
+        window.try_find(("diff-line", 1usize)).is_some()
+    });
+    shoot(&mut cx, "history");
+    act(&mut cx, window, |window, cx| window.click("mode-side", cx));
+    until(&mut cx, window, "side by side", |window, _| {
+        window.try_find(("diff-pair", 1usize)).is_some()
+    });
+    shoot(&mut cx, "history-side-by-side");
+    act(&mut cx, window, |window, cx| window.click("mode-unified", cx));
+
     act(&mut cx, window, |window, cx| window.click("scope-all", cx));
     until(&mut cx, window, "the board", |window, _| {
         window.try_find("board").is_some()

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use kb_core::ops::{Op, apply};
 use kb_core::{Actor, SearchHit, Vault};
 
-use crate::backend::{Backend, Detail, Handoff, Library, NoteRow, Reply, snippet};
+use crate::backend::{Backend, Detail, Handoff, Library, NoteRow, Reply, Revision, Version, snippet};
+use crate::diff;
 
 /// How many of a note's commits the inspector lists.
 const HISTORY: usize = 200;
@@ -90,6 +91,7 @@ impl Backend for LocalBackend {
                 notes,
                 tree: graph.tree(),
                 branch: vault.branch(),
+                actor: vault.actor().to_string(),
                 uncommitted: vault.uncommitted()?,
             })
         })
@@ -123,5 +125,48 @@ impl Backend for LocalBackend {
 
     fn apply(&self, op: Op) -> Reply<()> {
         self.run(move |vault| apply(vault, op).map(|_| ()))
+    }
+
+    fn revisions(&self, note: String) -> Reply<Vec<Revision>> {
+        self.run(move |vault| {
+            let stored = vault.resolve(&note)?;
+            let commits = vault.log(Some(&stored), HISTORY)?;
+            let texts = commits
+                .iter()
+                .map(|c| Ok(vault.note_at(&stored, &c.id)?.unwrap_or_default()))
+                .collect::<Result<Vec<String>, kb_core::Error>>()?;
+            Ok(commits
+                .into_iter()
+                .enumerate()
+                .map(|(i, commit)| {
+                    let before = texts.get(i + 1).map_or("", String::as_str);
+                    let (added, removed) = diff::stat(before, &texts[i]);
+                    Revision { commit, added, removed }
+                })
+                .collect())
+        })
+    }
+
+    fn version(&self, note: String, commit: String) -> Reply<Version> {
+        self.run(move |vault| {
+            let stored = vault.resolve(&note)?;
+            let commits = vault.log(Some(&stored), HISTORY)?;
+            let at = commits
+                .iter()
+                .position(|c| c.id == commit || c.short_id == commit)
+                .ok_or_else(|| kb_core::Error::NotFound {
+                    query: format!("version {commit} of {}", stored.summary.title),
+                })?;
+            let after = vault.note_at(&stored, &commits[at].id)?.unwrap_or_default();
+            let before = match commits.get(at + 1) {
+                Some(older) => vault.note_at(&stored, &older.id)?.unwrap_or_default(),
+                None => String::new(),
+            };
+            Ok(Version {
+                commit: commits[at].id.clone(),
+                before,
+                after,
+            })
+        })
     }
 }

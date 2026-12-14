@@ -253,8 +253,11 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
             }
         }
         Command::Restore { note, at } => change(vault.restore(note, at)?, json, "Restored"),
-        Command::Undo => {
-            let commit = vault.undo()?;
+        Command::Undo { commit } => {
+            let commit = match commit {
+                Some(rev) => vault.revert(rev)?,
+                None => vault.undo()?,
+            };
             if json {
                 output::json(&json!({ "commit": commit, "dry_run": vault.is_dry_run() }));
             } else if vault.is_dry_run() {

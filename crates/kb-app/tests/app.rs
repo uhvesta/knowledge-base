@@ -349,3 +349,169 @@ fn edits_made_outside_the_app_show_after_a_reload(cx: &mut TestAppContext) {
         window.find("status-button").label() == Some("Status: Done")
     });
 }
+
+/// The labels of the history screen's diff lines, in order.
+fn diff_lines(window: &Window) -> Vec<String> {
+    (0..200usize)
+        .filter_map(|i| window.try_find(("diff-line", i)))
+        .filter_map(|line| line.label().map(str::to_string))
+        .collect()
+}
+
+/// The version rows the history screen lists, by label.
+fn versions(app: &Harness, window: &Window) -> Vec<String> {
+    let vault = app.vault();
+    let note = vault.resolve("Sync engine design").unwrap();
+    vault
+        .log(Some(&note), 50)
+        .unwrap()
+        .into_iter()
+        .filter_map(|c| window.try_find(format!("version-{}", c.short_id)))
+        .filter_map(|row| row.label().map(str::to_string))
+        .collect()
+}
+
+fn version_title(window: &Window) -> String {
+    window
+        .try_find("version-title")
+        .and_then(|t| t.label().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn open_history(cx: &mut TestAppContext) -> Harness {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("open-history", cx));
+    app.until(cx, "the newest version's change", |window, _| {
+        version_title(window) == "Edit, Commit flow" && !diff_lines(window).is_empty()
+    });
+    app
+}
+
+#[gpui_kit::test]
+fn history_shows_what_the_newest_version_changed(cx: &mut TestAppContext) {
+    let app = open_history(cx);
+    app.act(cx, |window, _| {
+        assert_eq!(
+            versions(&app, window),
+            [
+                "Edit, Commit flow",
+                "Status → active",
+                "Blocked by · Conflict resolution spike",
+                "Created"
+            ]
+        );
+        let lines = diff_lines(window);
+        assert!(lines.contains(&"+```yaml".to_string()), "{lines:?}");
+        assert!(
+            lines.contains(&"+  idle_ms: 3000   # longer on battery".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "  C --> D[Push to remote]"),
+            "context shows: {lines:?}"
+        );
+        assert_eq!(window.find("title").label(), Some("Sync engine design"));
+        assert_eq!(window.find("show-history").selected(), Some(true));
+    });
+    // The newest version is the note as it is, so there's nothing to restore.
+    let commits = app.vault().log(None, 100).unwrap().len();
+    app.act(cx, |window, cx| window.click("restore-version", cx));
+    app.until(cx, "a frame", |_, _| true);
+    assert_eq!(app.vault().log(None, 100).unwrap().len(), commits);
+}
+
+#[gpui_kit::test]
+fn history_filters_by_who_made_a_change(cx: &mut TestAppContext) {
+    let app = open_history(cx);
+    app.act(cx, |window, cx| window.click("filter-agents", cx));
+    app.until(cx, "the agent's versions", |window, _| {
+        versions(&app, window) == ["Edit, Commit flow"]
+    });
+    app.act(cx, |window, cx| window.click("filter-events", cx));
+    app.until(cx, "the events", |window, _| {
+        versions(&app, window) == ["Status → active", "Blocked by · Conflict resolution spike"]
+    });
+    // The selected version left the list, so the newest listed one shows.
+    app.act(cx, |window, _| assert_eq!(version_title(window), "Status → active"));
+    app.act(cx, |window, cx| window.click("filter-me", cx));
+    app.until(cx, "my versions", |window, _| versions(&app, window).len() == 3);
+    app.act(cx, |window, cx| window.click("filter-all", cx));
+    app.until(cx, "every version", |window, _| versions(&app, window).len() == 4);
+}
+
+#[gpui_kit::test]
+fn restoring_an_old_version_brings_its_text_back(cx: &mut TestAppContext) {
+    let app = open_history(cx);
+    let note = app.vault().resolve("Sync engine design").unwrap();
+    let created = app.vault().log(Some(&note), 50).unwrap().pop().unwrap();
+    app.act(cx, |window, cx| {
+        window.click(format!("version-{}", created.short_id), cx)
+    });
+    app.until(cx, "the first version", |window, _| version_title(window) == "Created");
+    app.act(cx, |window, cx| window.click("restore-version", cx));
+    app.until_file(cx, "Sync engine design", "status: inbox");
+    assert!(!app.file("Sync engine design").contains("idle_ms"));
+    // The restore is the newest version now, and it's the one shown.
+    app.until(cx, "the restore to show", |window, _| {
+        version_title(window).starts_with("Restored from ") && versions(&app, window).len() == 5
+    });
+}
+
+#[gpui_kit::test]
+fn undoing_a_change_keeps_the_ones_after_it(cx: &mut TestAppContext) {
+    let app = open_history(cx);
+    app.act(cx, |window, cx| window.click("undo-version", cx));
+    app.until(cx, "the undo to show", |window, _| {
+        version_title(window) == "Undid edit, Commit flow"
+    });
+    let file = app.file("Sync engine design");
+    assert!(!file.contains("idle_ms"), "{file}");
+    assert!(file.contains("status: active"), "{file}");
+    app.act(cx, |window, _| {
+        assert!(diff_lines(window).contains(&"-```yaml".to_string()));
+    });
+}
+
+#[gpui_kit::test]
+fn history_shows_a_change_side_by_side_and_as_it_read(cx: &mut TestAppContext) {
+    let app = open_history(cx);
+    app.act(cx, |window, cx| window.click("mode-side", cx));
+    app.until(cx, "the side-by-side view", |window, _| {
+        (0..100usize).any(|i| {
+            window
+                .try_find(("diff-pair", i))
+                .and_then(|p| p.label().map(|l| l == " | ```yaml"))
+                .unwrap_or(false)
+        })
+    });
+    app.act(cx, |window, cx| window.click("mode-rendered", cx));
+    app.until(cx, "the rendered version", |window, _| {
+        window.try_find("rendered").is_some()
+    });
+    // A task in an old version can't be ticked.
+    let before = app.file("Sync engine design");
+    let task = app.act(cx, |window, _| {
+        (0..80usize)
+            .map(|line| format!("task-{line}"))
+            .find(|id| window.try_find(SharedString::from(id.clone())).is_some())
+            .expect("the rendered version shows its tasks")
+    });
+    app.act(cx, |window, cx| window.click(SharedString::from(task), cx));
+    app.until(cx, "a frame", |_, _| true);
+    assert_eq!(app.file("Sync engine design"), before);
+}
+
+#[gpui_kit::test]
+fn the_inspector_opens_history_at_a_version(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let note = app.vault().resolve("Sync engine design").unwrap();
+    let status = app.vault().log(Some(&note), 50).unwrap().remove(1);
+    app.act(cx, |window, cx| window.click(format!("recent-{}", status.short_id), cx));
+    app.until(cx, "that version", |window, _| {
+        version_title(window) == "Status → active"
+    });
+    // ⌘Y goes back to the note.
+    let key = if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-y" };
+    app.act(cx, |window, cx| window.press(key, cx));
+    app.until_open(cx, "Sync engine design");
+}

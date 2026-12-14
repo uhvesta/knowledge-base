@@ -8,7 +8,7 @@ use kb_core::ops::Op;
 use kb_core::{SearchHit, Status, TreeNode};
 use tca::{Effect, Reducer};
 
-use crate::backend::{Backend, Detail, Library, NoteRow};
+use crate::backend::{Backend, Detail, Library, NoteRow, Revision, Version};
 
 /// Which notes the board and the sidebar's filters show.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -45,6 +45,117 @@ pub enum Route {
     #[default]
     Note,
     Board,
+    History,
+}
+
+/// Which of a note's versions the history screen lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HistoryFilter {
+    #[default]
+    All,
+    /// Changes made from this app's person.
+    Me,
+    Agents,
+    /// Changes to the note's status, tags, links or place rather than its
+    /// text.
+    Events,
+}
+
+impl HistoryFilter {
+    pub const ALL: [HistoryFilter; 4] = [
+        HistoryFilter::All,
+        HistoryFilter::Me,
+        HistoryFilter::Agents,
+        HistoryFilter::Events,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HistoryFilter::All => "All",
+            HistoryFilter::Me => "Me",
+            HistoryFilter::Agents => "Agents",
+            HistoryFilter::Events => "Events",
+        }
+    }
+
+    /// Whether the list shows `revision`, for the app's person `me`.
+    pub fn includes(self, revision: &Revision, me: &str) -> bool {
+        let actor = revision.commit.actor.as_deref();
+        match self {
+            HistoryFilter::All => true,
+            HistoryFilter::Me => actor == Some(me),
+            HistoryFilter::Agents => actor.is_some_and(|a| a.starts_with("agent:")),
+            HistoryFilter::Events => event_word(&revision.commit.summary).is_some(),
+        }
+    }
+}
+
+/// For a commit that changed a note's metadata rather than its text, the
+/// word the history list shows for it: `status`, `tag`, `link`.
+pub fn event_word(subject: &str) -> Option<&'static str> {
+    let verb = subject.split_once(": ")?.0;
+    ["status", "tag", "link", "unlink", "move", "meta", "rename", "comment"]
+        .into_iter()
+        .find(|v| *v == verb)
+}
+
+/// How the history screen shows a version's change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiffMode {
+    #[default]
+    Unified,
+    SideBySide,
+    /// The note as it read at that version.
+    Rendered,
+}
+
+/// The history screen of one note.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct History {
+    pub note: String,
+    /// The note's commits, newest first, once they're read.
+    pub revisions: Option<Vec<Revision>>,
+    pub filter: HistoryFilter,
+    /// The version looked at, by commit id.
+    pub selected: Option<String>,
+    /// The selected version's text, once it's read.
+    pub version: Option<Version>,
+    pub mode: DiffMode,
+    /// A restore or undo is on its way: the newest commit before it, so the
+    /// list moves to the new one once it shows.
+    pub pending: Option<String>,
+}
+
+impl History {
+    /// The listed revisions, for the app's person `me`.
+    pub fn visible<'a>(&'a self, me: &'a str) -> impl Iterator<Item = &'a Revision> + 'a {
+        self.revisions
+            .iter()
+            .flatten()
+            .filter(move |r| self.filter.includes(r, me))
+    }
+
+    pub fn selected_revision(&self) -> Option<&Revision> {
+        let id = self.selected.as_ref()?;
+        self.revisions.as_ref()?.iter().find(|r| &r.commit.id == id)
+    }
+
+    /// The revision just older than the selected one: what it's compared
+    /// with.
+    pub fn previous(&self) -> Option<&Revision> {
+        let id = self.selected.as_ref()?;
+        let revisions = self.revisions.as_ref()?;
+        let at = revisions.iter().position(|r| &r.commit.id == id)?;
+        revisions.get(at + 1)
+    }
+
+    /// Whether the selected version is the note as it is now.
+    pub fn is_newest(&self) -> bool {
+        self.revisions
+            .as_ref()
+            .and_then(|r| r.first())
+            .is_some_and(|r| Some(&r.commit.id) == self.selected.as_ref())
+    }
 }
 
 /// The command palette while it's open.
@@ -81,6 +192,7 @@ pub struct State {
     pub table: bool,
     /// A note being made, by title, to open once it's read.
     pub opening: Option<String>,
+    pub history: Option<History>,
 }
 
 impl Default for State {
@@ -99,6 +211,7 @@ impl Default for State {
             load_failed: false,
             table: false,
             opening: None,
+            history: None,
         }
     }
 }
@@ -161,6 +274,17 @@ pub enum Action {
     PalettePick(usize),
     PaletteHits(String, Vec<SearchHit>),
     DismissError,
+    /// Shows the open note's history, at a commit or its newest version.
+    ShowHistory(Option<String>),
+    RevisionsLoaded(String, Result<Vec<Revision>, String>),
+    FilterHistory(HistoryFilter),
+    SelectVersion(String),
+    VersionLoaded(String, Result<Version, String>),
+    SetDiffMode(DiffMode),
+    /// Puts the note back as it was at the selected version.
+    RestoreVersion,
+    /// Reverts the selected version's change, keeping later ones.
+    UndoVersion,
 }
 
 /// What the palette can do besides opening a note.
@@ -171,6 +295,7 @@ pub enum Command {
     SetStatus(Status),
     Open(Scope),
     ShowBoard,
+    ShowHistory,
     ToggleSidebar,
     ToggleInspector,
 }
@@ -296,6 +421,17 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
         },
         "kanban status",
     ));
+    if has_note {
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::ShowHistory),
+                label: "Show history".into(),
+                detail: "this note".into(),
+                shortcut: "⌘Y",
+            },
+            "versions changes diff restore undo",
+        ));
+    }
     all.push((
         Item {
             kind: ItemKind::Command(Command::ToggleSidebar),
@@ -406,6 +542,51 @@ impl App {
         .cancellable("detail", true)
     }
 
+    fn revisions(&self, note: String) -> Effect<Action> {
+        let backend = self.backend.clone();
+        Effect::future(async move {
+            let revisions = backend.revisions(note.clone()).await;
+            Action::RevisionsLoaded(note, revisions)
+        })
+        .cancellable("revisions", true)
+    }
+
+    fn version(&self, note: String, commit: String) -> Effect<Action> {
+        let backend = self.backend.clone();
+        Effect::future(async move {
+            let version = backend.version(note.clone(), commit).await;
+            Action::VersionLoaded(note, version)
+        })
+        .cancellable("version", true)
+    }
+
+    /// Selects the newest listed version if the selected one isn't listed.
+    fn keep_listed(&self, state: &mut State) -> Effect<Action> {
+        let me = state.library.as_ref().map(|l| l.actor.clone()).unwrap_or_default();
+        let Some(history) = &mut state.history else {
+            return Effect::none();
+        };
+        let listed = history
+            .selected
+            .as_ref()
+            .is_some_and(|id| history.visible(&me).any(|r| &r.commit.id == id));
+        if listed {
+            return Effect::none();
+        }
+        let first = history.visible(&me).next().map(|r| r.commit.id.clone());
+        match first {
+            Some(id) => {
+                history.selected = Some(id.clone());
+                self.version(history.note.clone(), id)
+            }
+            None => {
+                history.selected = None;
+                history.version = None;
+                Effect::none()
+            }
+        }
+    }
+
     fn select(&self, state: &mut State, id: String) -> Effect<Action> {
         state.route = Route::Note;
         reveal(state, &id);
@@ -446,6 +627,7 @@ impl App {
                 state.route = Route::Board;
                 Effect::none()
             }
+            ItemKind::Command(Command::ShowHistory) => self.reduce(state, Action::ShowHistory(None)),
             ItemKind::Command(Command::ToggleSidebar) => self.reduce(state, Action::ToggleSidebar),
             ItemKind::Command(Command::ToggleInspector) => self.reduce(state, Action::ToggleInspector),
         }
@@ -516,11 +698,16 @@ impl Reducer for App {
         match action {
             Action::Load => self.load(),
             Action::VaultChanged => {
-                let reload = self.load();
-                match state.selected.clone() {
-                    Some(id) => reload.and(self.fetch(id)),
-                    None => reload,
+                let mut reload = self.load();
+                if let Some(id) = state.selected.clone() {
+                    reload = reload.and(self.fetch(id));
                 }
+                if let Some(history) = &state.history
+                    && state.route == Route::History
+                {
+                    reload = reload.and(self.revisions(history.note.clone()));
+                }
+                reload
             }
             Action::Open(title) => {
                 match state
@@ -740,6 +927,121 @@ impl Reducer for App {
             Action::DismissError => {
                 state.error = None;
                 Effect::none()
+            }
+            Action::ShowHistory(at) => {
+                let Some(note) = state.selected.clone() else {
+                    return Effect::none();
+                };
+                state.route = Route::History;
+                match &mut state.history {
+                    Some(history) if history.note == note => {
+                        if at.is_some() {
+                            history.selected = at.clone();
+                        }
+                    }
+                    _ => {
+                        state.history = Some(History {
+                            note: note.clone(),
+                            selected: at.clone(),
+                            ..History::default()
+                        })
+                    }
+                }
+                let effect = self.revisions(note.clone());
+                match at {
+                    Some(commit) => effect.and(self.version(note, commit)),
+                    None => effect,
+                }
+            }
+            Action::RevisionsLoaded(note, Ok(revisions)) => {
+                let Some(history) = state.history.as_mut().filter(|h| h.note == note) else {
+                    return Effect::none();
+                };
+                let newest = revisions.first().map(|r| r.commit.id.clone());
+                if let Some(before) = history.pending.take()
+                    && newest.is_some()
+                    && newest != Some(before)
+                {
+                    history.selected = newest;
+                    history.filter = HistoryFilter::All;
+                }
+                history.revisions = Some(revisions);
+                let effect = self.keep_listed(state);
+                let Some(history) = &state.history else { return effect };
+                match &history.selected {
+                    Some(id) if history.version.as_ref().map(|v| &v.commit) != Some(id) => {
+                        effect.and(self.version(history.note.clone(), id.clone()))
+                    }
+                    _ => effect,
+                }
+            }
+            Action::RevisionsLoaded(note, Err(error)) => {
+                if state.history.as_ref().is_some_and(|h| h.note == note) {
+                    state.error = Some(error);
+                }
+                Effect::none()
+            }
+            Action::FilterHistory(filter) => {
+                let Some(history) = &mut state.history else {
+                    return Effect::none();
+                };
+                history.filter = filter;
+                self.keep_listed(state)
+            }
+            Action::SelectVersion(commit) => {
+                let Some(history) = &mut state.history else {
+                    return Effect::none();
+                };
+                if history.selected.as_ref() == Some(&commit) {
+                    return Effect::none();
+                }
+                history.selected = Some(commit.clone());
+                self.version(history.note.clone(), commit)
+            }
+            Action::VersionLoaded(note, Ok(version)) => {
+                if let Some(history) = &mut state.history
+                    && history.note == note
+                    && history.selected.as_ref() == Some(&version.commit)
+                {
+                    history.version = Some(version);
+                }
+                Effect::none()
+            }
+            Action::VersionLoaded(note, Err(error)) => {
+                if state.history.as_ref().is_some_and(|h| h.note == note) {
+                    state.error = Some(error);
+                }
+                Effect::none()
+            }
+            Action::SetDiffMode(mode) => {
+                if let Some(history) = &mut state.history {
+                    history.mode = mode;
+                }
+                Effect::none()
+            }
+            Action::RestoreVersion | Action::UndoVersion => {
+                let Some(history) = &mut state.history else {
+                    return Effect::none();
+                };
+                let Some(at) = history.selected.clone() else {
+                    return Effect::none();
+                };
+                if matches!(action, Action::RestoreVersion) && history.is_newest() {
+                    return Effect::none();
+                }
+                history.pending = history
+                    .revisions
+                    .as_ref()
+                    .and_then(|r| r.first())
+                    .map(|r| r.commit.id.clone());
+                let op = match action {
+                    Action::RestoreVersion => Op::Restore {
+                        note: history.note.clone(),
+                        at,
+                    },
+                    _ => Op::Revert { at },
+                };
+                self.reduce(state, Action::Apply(op))
             }
         }
     }

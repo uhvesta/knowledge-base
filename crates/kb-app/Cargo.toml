@@ -21,6 +21,7 @@ jiff.workspace = true
 kb-core.workspace = true
 notify.workspace = true
 pulldown-cmark.workspace = true
+similar = "2.7"
 tca-rust.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

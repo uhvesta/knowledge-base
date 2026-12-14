@@ -7,6 +7,7 @@
 //! Either way the window redraws once for the change.
 
 mod board;
+mod history;
 mod inspector;
 mod note;
 mod palette;
@@ -25,11 +26,22 @@ use tokio::sync::Notify;
 
 use crate::assets::icon;
 use crate::backend::Backend;
+use crate::format::plural;
 use crate::markdown::{self, Block};
 use crate::model::{Action, App as Model, Route, State};
 use crate::theme::*;
 
-actions!(kb, [OpenPalette, ToggleSidebar, ToggleInspector, ShowBoard, ShowNote]);
+actions!(
+    kb,
+    [
+        OpenPalette,
+        ToggleSidebar,
+        ToggleInspector,
+        ShowBoard,
+        ShowNote,
+        ShowHistory
+    ]
+);
 actions!(kb_palette, [SelectUp, SelectDown, RunSelected, ClosePalette]);
 
 const WORKSPACE: &str = "Workspace";
@@ -67,6 +79,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new(primary!("\\"), ToggleSidebar, Some(WORKSPACE)),
         KeyBinding::new(primary!("i"), ToggleInspector, Some(WORKSPACE)),
         KeyBinding::new(primary!("b"), ShowBoard, Some(WORKSPACE)),
+        KeyBinding::new(primary!("y"), ShowHistory, Some(WORKSPACE)),
         KeyBinding::new("up", SelectUp, Some(PALETTE)),
         KeyBinding::new("down", SelectDown, Some(PALETTE)),
         KeyBinding::new("enter", RunSelected, Some(PALETTE)),
@@ -107,6 +120,8 @@ pub struct Workspace {
     /// the field.
     commands: bool,
     parsed: Option<Parsed>,
+    /// The history screen's selected version, worked out.
+    shown: Option<history::Shown>,
     /// The inspector's status menu is open.
     status_menu: bool,
     /// The inspector's field for a new tag, while it's open.
@@ -148,6 +163,7 @@ impl Workspace {
             query,
             commands: false,
             parsed: None,
+            shown: None,
             status_menu: false,
             tag_input: None,
             tag_subscription: None,
@@ -254,6 +270,28 @@ impl Workspace {
         Some(blocks)
     }
 
+    /// The history screen's selected version, diffed again only when it
+    /// changed.
+    fn shown(&mut self) -> Option<&history::Shown> {
+        let version = self.store.with_state(|s| {
+            s.history
+                .as_ref()
+                .filter(|_| s.route == Route::History)
+                .and_then(|h| h.version.clone())
+        })?;
+        if self.shown.as_ref().map(|s| &s.commit) != Some(&version.commit) {
+            let body = kb_core::Note::parse(&version.after)
+                .map(|n| n.body().to_string())
+                .unwrap_or_else(|_| version.after.clone());
+            self.shown = Some(history::Shown {
+                commit: version.commit.clone(),
+                rows: Rc::new(crate::diff::unified(&version.before, &version.after)),
+                blocks: Rc::new(markdown::parse(&body)),
+            });
+        }
+        self.shown.as_ref()
+    }
+
     fn on_query(
         &mut self,
         input: &Entity<InputState>,
@@ -330,6 +368,17 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Opens the open note's history, or goes back to the note from it.
+    pub fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        if self.read(|s| s.route) == Route::History {
+            self.send(Action::ShowNote, cx)
+        } else {
+            self.send(Action::ShowHistory(None), cx)
+        }
+    }
+}
+
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
         self.focus.clone()
@@ -339,10 +388,14 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let blocks = self.blocks();
+        self.shown();
         let state = self.store.with_state(|s| s.clone());
-        let main = match state.route {
-            Route::Note => note::view(&state, blocks, cx).into_any_element(),
-            Route::Board => board::view(&state, cx).into_any_element(),
+        let main = match (state.route, &state.history) {
+            (Route::History, Some(history)) => {
+                history::view(&state, history, self.shown.as_ref(), cx).into_any_element()
+            }
+            (Route::Board, _) => board::view(&state, cx).into_any_element(),
+            _ => note::view(&state, blocks, cx).into_any_element(),
         };
         div()
             .id("workspace")
@@ -355,6 +408,7 @@ impl Render for Workspace {
                 cx.listener(|this, _: &ShowBoard, _, cx| this.send(Action::ShowScope(crate::model::Scope::All), cx)),
             )
             .on_action(cx.listener(|this, _: &ShowNote, _, cx| this.send(Action::ShowNote, cx)))
+            .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
             .relative()
             .size_full()
             .flex()
@@ -423,6 +477,7 @@ fn toolbar_button(
         .test_support()
         .role(Role::Button)
         .aria_label(label)
+        .aria_selected(pressed)
         .size(px(28.))
         .flex()
         .flex_none()
@@ -446,6 +501,16 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
             state.scope.title(),
             state.library.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
         ),
+        Route::History => match (state.selected_row(), &state.history) {
+            (Some(row), Some(history)) => (
+                row.summary.title.clone(),
+                format!(
+                    "History · {}",
+                    plural(history.revisions.as_ref().map_or(0, Vec::len), "version", "versions")
+                ),
+            ),
+            _ => ("History".into(), String::new()),
+        },
         Route::Note => match (state.selected_row(), &state.library) {
             (Some(row), Some(library)) => {
                 let trail = ancestors(&library.tree, &row.summary.id);
@@ -547,6 +612,13 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
                 .child("Search notes")
                 .child(div().ml_auto().child(shortcut("K"))),
         )
+        .child(toolbar_button(
+            "show-history",
+            "history",
+            "History",
+            state.route == Route::History,
+            cx.listener(|this, _, _, cx| this.toggle_history(cx)),
+        ))
         .child(toolbar_button(
             "toggle-inspector",
             "inspector",

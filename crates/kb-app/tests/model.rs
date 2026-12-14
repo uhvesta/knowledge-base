@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use kb_app::local::LocalBackend;
-use kb_app::model::{Action, App, ItemKind, Route, Scope, State, palette_items};
+use kb_app::model::{Action, App, HistoryFilter, ItemKind, Route, Scope, State, palette_items};
 use kb_core::{Actor, Status, Vault};
 use tca::TestStore;
 
@@ -170,4 +170,68 @@ fn ticking_a_task_rewrites_only_that_line() {
     assert!(saved.note.body().contains("- [x] Decide the push interval on iOS"));
     assert!(saved.note.body().contains("- [ ] Merge frontmatter lists"));
     assert_eq!(saved.summary.status, Status::Active);
+}
+
+#[test]
+fn history_lists_the_versions_and_shows_the_newest_change() {
+    let (_dir, mut store) = store();
+    store.send(Action::ShowHistory(None), |state| state.route = Route::History);
+    store.receive_matching(
+        "RevisionsLoaded",
+        |a| matches!(a, Action::RevisionsLoaded(_, Ok(_))),
+        |_| {},
+    );
+    store.receive_matching(
+        "VersionLoaded",
+        |a| matches!(a, Action::VersionLoaded(_, Ok(_))),
+        |_| {},
+    );
+    let history = store.state().history.clone().unwrap();
+    let revisions = history.revisions.as_ref().unwrap();
+    let subjects: Vec<&str> = revisions.iter().map(|r| r.commit.summary.as_str()).collect();
+    assert!(subjects[0].starts_with("edit: Sync engine design"), "{subjects:?}");
+    assert!(
+        subjects.last().unwrap().starts_with("new: Sync engine design"),
+        "{subjects:?}"
+    );
+    assert_eq!(history.selected.as_ref(), Some(&revisions[0].commit.id));
+    assert_eq!((revisions[0].added, revisions[0].removed), (7, 0));
+    let version = history.version.unwrap();
+    assert!(version.after.contains("sync.idle_ms") && !version.before.contains("sync.idle_ms"));
+}
+
+#[test]
+fn a_filter_that_hides_the_selected_version_moves_to_the_newest_it_lists() {
+    let (_dir, mut store) = store();
+    store.send(Action::ShowHistory(None), |_| {});
+    store.receive_matching(
+        "RevisionsLoaded",
+        |a| matches!(a, Action::RevisionsLoaded(_, Ok(_))),
+        |_| {},
+    );
+    store.receive_matching(
+        "VersionLoaded",
+        |a| matches!(a, Action::VersionLoaded(_, Ok(_))),
+        |_| {},
+    );
+    let revisions = store.state().history.as_ref().unwrap().revisions.clone().unwrap();
+    let status = revisions[1].commit.id.clone();
+
+    // The agent's edit is still listed under Agents.
+    store.send(Action::FilterHistory(HistoryFilter::Agents), |state| {
+        state.history.as_mut().unwrap().filter = HistoryFilter::Agents;
+    });
+    // Under Events it isn't, so the status change is selected and read.
+    store.send(Action::FilterHistory(HistoryFilter::Events), |state| {
+        let history = state.history.as_mut().unwrap();
+        history.filter = HistoryFilter::Events;
+        history.selected = Some(status.clone());
+    });
+    store.receive_matching(
+        "VersionLoaded",
+        |a| matches!(a, Action::VersionLoaded(_, Ok(v)) if v.commit == status),
+        |_| {},
+    );
+    let version = store.state().history.as_ref().unwrap().version.clone().unwrap();
+    assert!(version.before.contains("status: inbox") && version.after.contains("status: active"));
 }
