@@ -13,6 +13,9 @@ use crate::model::Layout;
 pub struct LocalBackend {
     root: Arc<PathBuf>,
     actor: Actor,
+    /// Where "Install agent skills" installs; this user's home folder
+    /// unless set.
+    skills_home: Option<kb_core::skills::Home>,
 }
 
 impl LocalBackend {
@@ -20,6 +23,15 @@ impl LocalBackend {
         LocalBackend {
             root: Arc::new(root),
             actor,
+            skills_home: None,
+        }
+    }
+
+    /// Installs the agent skills into this home folder rather than the user's.
+    pub fn with_skills_home(self, home: kb_core::skills::Home) -> LocalBackend {
+        LocalBackend {
+            skills_home: Some(home),
+            ..self
         }
     }
 
@@ -79,6 +91,27 @@ impl Backend for LocalBackend {
     fn layout(&self) -> Option<Layout> {
         let text = std::fs::read(self.layout_file()).ok()?;
         serde_json::from_slice(&text).ok()
+    }
+
+    fn can_install_skills(&self) -> bool {
+        true
+    }
+
+    fn install_skills(&self) -> Reply<String> {
+        let home = self.skills_home.clone();
+        Box::pin(async move {
+            let steps = tokio::task::spawn_blocking(move || {
+                let home = match home {
+                    Some(home) => home,
+                    None => kb_core::skills::Home::here()?,
+                };
+                kb_core::skills::install_at(&home, &[], false, false)
+            })
+            .await
+            .map_err(|e| format!("installing the skills stopped unexpectedly: {e}"))?
+            .map_err(|e| format!("Couldn't install the agent skills: {e}"))?;
+            Ok(kb_core::skills::summary(&steps))
+        })
     }
 
     fn keep_layout(&self, layout: Layout) -> Reply<()> {

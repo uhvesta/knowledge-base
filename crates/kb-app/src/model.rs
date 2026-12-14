@@ -277,6 +277,11 @@ pub struct State {
     pub palette: Option<Palette>,
     /// A failure to show until it's dismissed or the next success.
     pub error: Option<String>,
+    /// News that isn't a failure, like what installing the skills did,
+    /// shown until it's dismissed.
+    pub notice: Option<String>,
+    /// The palette offers to install kb for the coding agents here.
+    pub can_install_skills: bool,
     /// The error is the library failing to load, so the next load that
     /// works clears it. A failed write stays until it's dismissed.
     pub load_failed: bool,
@@ -457,6 +462,8 @@ impl Default for State {
             cursor: None,
             palette: None,
             error: None,
+            notice: None,
+            can_install_skills: false,
             load_failed: false,
             table: false,
             opening: None,
@@ -607,6 +614,7 @@ pub enum Action {
     PalettePick(usize),
     PaletteHits(String, Vec<SearchHit>),
     DismissError,
+    SkillsInstalled(Result<String, String>),
     /// Shows the open note's history, at a commit or its newest version.
     ShowHistory(Option<String>),
     RevisionsLoaded(String, Result<Vec<Revision>, String>),
@@ -679,6 +687,8 @@ pub enum Command {
     },
     /// Attaches a web link to the open note.
     AttachUrl(String),
+    /// Installs kb for the coding agents on this computer.
+    InstallSkills,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -900,6 +910,17 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
         },
         "hide show details",
     ));
+    if state.can_install_skills {
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::InstallSkills),
+                label: "Install agent skills".into(),
+                detail: "Claude Code, Codex, Copilot, Antigravity".into(),
+                shortcut: "",
+            },
+            "skills plugin agents claude codex copilot antigravity gemini ai install update",
+        ));
+    }
     let query = words(query);
     if query.is_empty() {
         return all.into_iter().map(|(item, _)| item).collect();
@@ -1258,6 +1279,10 @@ impl App {
                 }
                 None => Effect::none(),
             },
+            ItemKind::Command(Command::InstallSkills) => {
+                let backend = self.backend.clone();
+                Effect::future(async move { Action::SkillsInstalled(backend.install_skills().await) })
+            }
         }
     }
 
@@ -1850,6 +1875,15 @@ impl Reducer for App {
             }
             Action::DismissError => {
                 state.error = None;
+                state.notice = None;
+                Effect::none()
+            }
+            Action::SkillsInstalled(Ok(done)) => {
+                state.notice = Some(done);
+                Effect::none()
+            }
+            Action::SkillsInstalled(Err(e)) => {
+                state.error = Some(e);
                 Effect::none()
             }
             Action::ShowHistory(at) => {

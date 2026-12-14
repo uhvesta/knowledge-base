@@ -35,4 +35,14 @@ pub trait Backend: Send + Sync + 'static {
     fn keep_layout(&self, _layout: crate::model::Layout) -> Reply<()> {
         Box::pin(async { Ok(()) })
     }
+    /// Whether this backend can install kb for the coding agents on this
+    /// computer: the desktop app can, the web app can't.
+    fn can_install_skills(&self) -> bool {
+        false
+    }
+    /// Installs or updates kb for the coding agents set up on this
+    /// computer, as `kb install-skills` does, and says what it did.
+    fn install_skills(&self) -> Reply<String> {
+        Box::pin(async { Err("Installing agent skills works in the desktop app or with `kb install-skills`.".into()) })
+    }
 }

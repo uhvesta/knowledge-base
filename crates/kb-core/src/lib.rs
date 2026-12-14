@@ -10,6 +10,7 @@ mod events;
 mod graph;
 mod history;
 mod links;
+mod lock;
 mod note;
 mod search;
 mod status;
@@ -21,6 +22,8 @@ pub mod clock;
 pub mod ops;
 pub mod screens;
 pub mod share;
+#[cfg(not(target_family = "wasm"))]
+pub mod skills;
 
 pub use actor::Actor;
 pub use attachments::{Attachment, Kind as AttachmentKind, LinkInfo, Place, Placement};

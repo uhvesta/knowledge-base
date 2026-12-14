@@ -236,6 +236,15 @@ impl Vault {
         Ok(())
     }
 
+    /// Holds off other writes to this vault, from any process, until the
+    /// guard drops. A dry run writes nothing, so it doesn't wait.
+    fn lock(&self) -> Result<Option<crate::lock::WriteLock>, Error> {
+        if self.dry_run {
+            return Ok(None);
+        }
+        crate::lock::WriteLock::acquire(&self.root).map(Some)
+    }
+
     /// Whether writes only report what they would change.
     pub fn is_dry_run(&self) -> bool {
         self.dry_run
@@ -365,6 +374,7 @@ impl Vault {
     }
 
     pub fn create(&self, new: NewNote) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let title = new.title.trim();
         if title.is_empty() {
             return Err(Error::Invalid("a note needs a title.".into()));
@@ -420,6 +430,7 @@ impl Vault {
     }
 
     pub fn set_status(&self, query: &str, status: Status, reason: Option<&str>) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         let from = stored.note.status().ok().flatten();
@@ -440,6 +451,7 @@ impl Vault {
     }
 
     pub fn add_tags(&self, query: &str, tags: &[String]) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         let added = stored.note.add_tags(tags.iter().map(String::as_str));
@@ -452,6 +464,7 @@ impl Vault {
     }
 
     pub fn remove_tags(&self, query: &str, tags: &[String]) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         let removed = stored.note.remove_tags(tags.iter().map(String::as_str));
@@ -466,6 +479,7 @@ impl Vault {
     /// Adds an edge from one note to another, with an optional label such
     /// as "blocked by". Edges show in the graph and as backlinks.
     pub fn link(&self, from: &str, to: &str, label: Option<&str>) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let notes = self.notes()?;
         let mut stored = resolve_in(&notes, from)?.clone();
         self.check_write(&stored)?;
@@ -496,6 +510,7 @@ impl Vault {
     /// list: all of them, or only the one with `label`. Links in the body
     /// stay, since they're part of the text.
     pub fn unlink(&self, from: &str, to: &str, label: Option<&str>) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let notes = self.notes()?;
         let mut stored = resolve_in(&notes, from)?.clone();
         self.check_write(&stored)?;
@@ -534,6 +549,7 @@ impl Vault {
     /// The file stays where it is. A parent that would make a loop is
     /// refused.
     pub fn move_to(&self, query: &str, parent: Option<&str>) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let notes = self.notes()?;
         let mut stored = resolve_in(&notes, query)?.clone();
         self.check_write(&stored)?;
@@ -583,6 +599,7 @@ impl Vault {
     /// removes the field. Fields kb manages, such as `status`, have their
     /// own commands and are refused here.
     pub fn set_meta(&self, query: &str, fields: &[(String, String)]) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         let mut changed = Vec::new();
@@ -615,6 +632,7 @@ impl Vault {
 
     /// Adds text under a heading in the body.
     pub fn append(&self, query: &str, heading: &str, text: &str) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         stored.note.append_to_section(heading, text);
@@ -631,6 +649,7 @@ impl Vault {
     /// Replaces a note's body and keeps its frontmatter, as the app saves a
     /// ticked task.
     pub fn write_body(&self, query: &str, body: &str) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         if stored.note.body() == body {
@@ -650,6 +669,7 @@ impl Vault {
     /// Replaces a note's whole text, as an editor saves it. The id stays
     /// the same even if the new text drops it.
     pub fn write(&self, query: &str, text: &str) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let stored = self.resolve(query)?;
         self.check_write(&stored)?;
         let mut note = Note::parse(text).map_err(|source| Error::Parse {
@@ -691,6 +711,7 @@ impl Vault {
     /// Renames or moves a note's file on disk. Links by title and id keep
     /// working, and its place in the tree doesn't change.
     pub fn rename(&self, query: &str, new_path: &str) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let stored = self.resolve(query)?;
         self.check_write(&stored)?;
         let mut new_path = new_path.trim_start_matches("./").trim_start_matches('/').to_string();
@@ -724,6 +745,7 @@ impl Vault {
     /// Deletes a note. Its history stays in git, so it can be restored.
     /// Agents can't delete.
     pub fn delete(&self, query: &str) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         if matches!(self.actor, Actor::Agent { .. }) {
             return Err(Error::Refused(
                 "agents can't delete notes. Set the status to done instead.".into(),
@@ -761,6 +783,7 @@ impl Vault {
 
     /// Puts back a note's text from an earlier commit, as a new commit.
     pub fn restore(&self, query: &str, rev: &str) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let stored = self.resolve(query)?;
         self.check_write(&stored)?;
         let full_rev = self.history.resolve(rev)?;
@@ -807,6 +830,7 @@ impl Vault {
     /// `work/`, sets it to shelved and appends a dated "Where I left off"
     /// entry, all in one commit.
     pub fn shelve(&self, handoff: Handoff) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         let notes = self.notes()?;
         let (mut stored, created) = match resolve_in(&notes, &handoff.title) {
             Ok(found) => (found.clone(), false),
@@ -1031,6 +1055,7 @@ impl Vault {
     /// Starts a thread on a passage of a note. The quote must be in the
     /// note's body as written.
     pub fn add_comment(&self, query: &str, quote: &str, body: &str) -> Result<Thread, Error> {
+        let _lock = self.lock()?;
         let stored = self.resolve(query)?;
         let text = stored.note.body();
         let start = text.find(quote).filter(|_| !quote.trim().is_empty()).ok_or_else(|| {
@@ -1068,6 +1093,7 @@ impl Vault {
 
     /// Replies to a thread, and resolves it with `resolve`.
     pub fn reply(&self, thread: &str, body: &str, resolve: bool) -> Result<Thread, Error> {
+        let _lock = self.lock()?;
         if body.trim().is_empty() {
             return Err(Error::Invalid("a reply needs some text.".into()));
         }
@@ -1105,6 +1131,7 @@ impl Vault {
 
     /// Resolves a thread, with an optional closing note, or reopens it.
     pub fn resolve_thread(&self, thread: &str, resolved: bool, note: Option<&str>) -> Result<Thread, Error> {
+        let _lock = self.lock()?;
         let (note_id, id) = self.comments.find(thread)?;
         let now = crate::clock::now();
         let (kind, note_kind) = if resolved {
@@ -1201,6 +1228,7 @@ impl Vault {
     /// Attaches a file to a note, replacing one with the same name, and
     /// mentions it in the body as `place` says.
     pub fn attach(&self, query: &str, name: &str, bytes: &[u8], place: Place) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         self.attach_as(query, name, bytes, place, None)
     }
 
@@ -1260,6 +1288,7 @@ impl Vault {
         name: Option<&str>,
         place: Place,
     ) -> Result<(Change, String), Error> {
+        let _lock = self.lock()?;
         let stored = self.resolve(query)?;
         let url = attachments::check_url(url).map_err(Error::Invalid)?.to_string();
         let existing = self.attachments_of(&stored)?;
@@ -1300,6 +1329,7 @@ impl Vault {
 
     /// Removes an attached file, and the body's mentions of it.
     pub fn detach(&self, query: &str, name: &str) -> Result<Change, Error> {
+        let _lock = self.lock()?;
         Ok(self.detach_all(query, &[name.to_string()])?.0)
     }
 
@@ -1309,6 +1339,7 @@ impl Vault {
     /// earlier version, brings them back. Returns the change and the names
     /// it removed.
     pub fn detach_all(&self, query: &str, names: &[String]) -> Result<(Change, Vec<String>), Error> {
+        let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         if names.is_empty() {
@@ -1375,6 +1406,7 @@ impl Vault {
 
     /// Reverts this actor's most recent commit, as a new commit.
     pub fn undo(&self) -> Result<Commit, Error> {
+        let _lock = self.lock()?;
         let mine = self.actor.to_string();
         let last = self
             .history
@@ -1395,6 +1427,7 @@ impl Vault {
     /// Reverts one commit, whoever made it, as a new commit. Fails if
     /// later changes touch the same lines.
     pub fn revert(&self, rev: &str) -> Result<Commit, Error> {
+        let _lock = self.lock()?;
         let full = self.history.resolve(rev)?;
         let commit = self
             .history
@@ -1413,6 +1446,7 @@ impl Vault {
     /// Commits whatever changed in the folder outside kb, such as edits made
     /// in another editor.
     pub fn commit_outside_changes(&self, message: &str) -> Result<Option<String>, Error> {
+        let _lock = self.lock()?;
         self.history.commit_all(message, &self.actor)
     }
 

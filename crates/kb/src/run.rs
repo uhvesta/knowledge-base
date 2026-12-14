@@ -9,8 +9,8 @@ use kb_core::{
 use serde_json::{Value, json};
 
 use crate::cli::{
-    Cli, Command, CommentsCommand, MetaCommand, NewArgs, NoteCommand, ShelveArgs, SkillCommand, StatusCommand,
-    TagCommand,
+    Cli, Command, CommentsCommand, InstallSkillsArgs, MetaCommand, NewArgs, NoteCommand, ShelveArgs, SkillCommand,
+    StatusCommand, TagCommand,
 };
 use crate::output;
 use crate::skills::{self, SkillError, Step};
@@ -55,7 +55,7 @@ impl CliError {
             )
             | CliError::BadField(_)
             | CliError::Serve(crate::serve::ServeError::BadHost(_)) => 4,
-            CliError::Vault(Error::Refused(_)) => 5,
+            CliError::Vault(Error::Refused(_)) | CliError::Serve(crate::serve::ServeError::Running { .. }) => 5,
             _ => 1,
         }
     }
@@ -65,7 +65,7 @@ impl CliError {
             CliError::Vault(Error::NotAVault { .. }) => "not_a_vault",
             CliError::Vault(Error::NotFound { .. }) => "not_found",
             CliError::Vault(Error::Ambiguous { .. }) => "ambiguous",
-            CliError::Vault(Error::Refused(_)) => "refused",
+            CliError::Vault(Error::Refused(_)) | CliError::Serve(crate::serve::ServeError::Running { .. }) => "refused",
             _ if self.exit_code() == 4 => "invalid",
             _ => "failed",
         }
@@ -175,9 +175,10 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
             }
         }
         Command::Skill(command) => skill(command, cli.dry_run, json)?,
-        Command::Serve(args) => {
+        Command::InstallSkills(args) => print_steps(&install_skills(args, cli.dry_run)?, json),
+        Command::Serve(serve) => {
             let vault = open(&cli, actor)?;
-            crate::serve::run(vault.root(), args, json)?;
+            crate::serve::command(vault.root(), serve, json)?;
         }
         command => {
             let vault = open(&cli, actor)?;
@@ -189,7 +190,7 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
 
 fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliError> {
     match command {
-        Command::Init { .. } | Command::Whoami | Command::Skill(_) | Command::Serve(_) => {
+        Command::Init { .. } | Command::Whoami | Command::Skill(_) | Command::InstallSkills(_) | Command::Serve(_) => {
             unreachable!("handled before opening a vault")
         }
         Command::New(args) => change(vault.create(new_note(args)?)?, json, "Created"),
@@ -715,11 +716,11 @@ fn print_thread(thread: &Thread, json: bool) {
 
 fn skill(command: &SkillCommand, dry_run: bool, json: bool) -> Result<(), CliError> {
     let steps = match command {
-        SkillCommand::Install { agents, project, force } => {
-            skills::install(agents, project.as_deref(), *force, dry_run)?
+        SkillCommand::Install(args) => install_skills(args, dry_run)?,
+        SkillCommand::Uninstall { agents, project } => {
+            kb_core::skills::uninstall(&skills::agents(agents), project.as_deref(), dry_run)?
         }
-        SkillCommand::Uninstall { agents, project } => skills::uninstall(agents, project.as_deref(), dry_run)?,
-        SkillCommand::Status { project } => skills::status(project.as_deref())?,
+        SkillCommand::Status { project } => kb_core::skills::status(project.as_deref())?,
         SkillCommand::Show { name } => {
             let (_, text) = skills::SKILLS
                 .iter()
@@ -737,6 +738,16 @@ fn skill(command: &SkillCommand, dry_run: bool, json: bool) -> Result<(), CliErr
     Ok(())
 }
 
+fn install_skills(args: &InstallSkillsArgs, dry_run: bool) -> Result<Vec<Step>, CliError> {
+    let agents = skills::agents(&args.agents);
+    Ok(kb_core::skills::install(
+        &agents,
+        args.project.as_deref(),
+        args.force,
+        dry_run,
+    )?)
+}
+
 fn print_steps(steps: &[Step], json: bool) {
     if json {
         output::json(steps);
@@ -748,15 +759,23 @@ fn print_steps(steps: &[Step], json: bool) {
             skills::Outcome::Installed => "installed",
             skills::Outcome::Updated => "updated",
             skills::Outcome::UpToDate => "up to date",
+            skills::Outcome::Outdated => "from an older kb (`kb install-skills` updates it)",
             skills::Outcome::KeptEdited => "edited by you, left alone (--force replaces it)",
             skills::Outcome::Removed => "removed",
             skills::Outcome::NotInstalled => "not installed",
         };
+        let kind = match step.kind {
+            skills::Kind::Plugin => "plugin",
+            skills::Kind::Skill => "skill",
+        };
         output::line(format_args!(
-            "{:<10} {}: {what}  ({})",
+            "{:<10} {kind:<6} {}: {what}  ({})",
             step.skill,
             agents.join(", "),
             step.path.display()
         ));
+        for note in &step.notes {
+            output::line(format_args!("    {note}"));
+        }
     }
 }

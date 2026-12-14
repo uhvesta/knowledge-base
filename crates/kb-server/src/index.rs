@@ -96,6 +96,9 @@ impl Index {
             path: path.into(),
             conn,
         };
+        // Another process can hold the cache for a moment (a server that
+        // is shutting down as the next starts), so wait rather than fail.
+        index.sql(index.conn.busy_timeout(std::time::Duration::from_secs(5)))?;
         index.migrate()?;
         Ok(index)
     }

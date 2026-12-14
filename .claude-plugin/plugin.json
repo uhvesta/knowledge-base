@@ -1,0 +1,13 @@
+{
+  "name": "kb",
+  "displayName": "Knowledge Base",
+  "description": "Read and write your Knowledge Base, a git-backed store of markdown notes with statuses, links and history, through the kb CLI; and shelve and resume work with handoffs.",
+  "author": {
+    "name": "Knowledge Base contributors"
+  },
+  "homepage": "https://github.com/uhvesta/knowledge-base",
+  "repository": "https://github.com/uhvesta/knowledge-base",
+  "license": "Apache-2.0",
+  "keywords": ["notes", "knowledge-base", "markdown", "handoff", "status"],
+  "skills": ["./skills/kb", "./skills/kb-handoff"]
+}

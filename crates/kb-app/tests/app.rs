@@ -298,6 +298,52 @@ fn the_palettes_arrow_keys_move_the_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn command_shift_p_opens_the_palette_to_its_commands(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.press(&primary("shift-p"), cx));
+    app.until(cx, "the palette's commands", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l.starts_with("Set status")))
+            .unwrap_or(false)
+    });
+    app.act(cx, |window, cx| window.input("show board", cx));
+    app.until(cx, "Show board", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l == "Show board"))
+            .unwrap_or(false)
+    });
+    // The desktop app offers to install the agent skills.
+    app.act(cx, |window, cx| {
+        window.press(select_all_key(), cx);
+        window.input("install skills", cx);
+    });
+    app.until(cx, "Install agent skills", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l == "Install agent skills"))
+            .unwrap_or(false)
+    });
+}
+
+#[gpui_kit::test]
+fn command_shift_o_finds_notes_like_command_k(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.press(&primary("shift-o"), cx));
+    app.until(cx, "the palette", |window, _| window.try_find("palette").is_some());
+    app.act(cx, |window, cx| window.input("primer", cx));
+    app.until(cx, "Git primer to be listed", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l == "Git primer"))
+            .unwrap_or(false)
+    });
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until_open(cx, "Git primer");
+}
+
+#[gpui_kit::test]
 fn escape_closes_the_palette(cx: &mut TestAppContext) {
     let app = open(cx);
     app.act(cx, |window, cx| window.press(palette_key(), cx));

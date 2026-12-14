@@ -61,24 +61,32 @@ Every command takes `--json`, `--vault <path>` (or `KB_VAULT`), `--agent <name>`
 
 ## Agent skills
 
-`kb` ships two skills that teach coding agents to use it: `kb` (reading and writing notes, answering comments) and `kb-handoff` (shelving work with a handoff and resuming it).
+`kb` ships two skills that teach coding agents to use it: `kb` (reading and writing notes, answering comments) and `kb-handoff` (shelving work with a handoff and resuming it). `kb install-skills` installs them as a plugin for the agents that have plugins, and as skills for Codex:
 
 ```sh
-kb skill install                 # every agent set up on this machine
-kb skill install --for claude    # or name them: claude, codex, antigravity, copilot
-kb skill install --project .     # into this repository instead of your home folder
-kb skill status
+kb install-skills                  # every agent set up on this computer
+kb install-skills --for claude     # or name them: claude, codex, antigravity, copilot
+kb install-skills --project .      # the skills into this repository instead
+kb skill status                    # where kb is installed, and whether it's up to date
 kb skill uninstall
 ```
 
-| Agent | Your home folder | A repository |
+| Agent | What it gets | Where |
 |---|---|---|
-| Claude Code | `~/.claude/skills` | `.claude/skills` |
-| Codex | `~/.agents/skills` | `.agents/skills` |
-| Antigravity | `~/.gemini/config/skills` | `.agents/skills` |
-| Copilot CLI | `~/.copilot/skills` | `.github/skills` |
+| Claude Code | the `kb` plugin, turned on with `claude plugin` as `kb@kb` | `~/.claude/plugins/kb` |
+| Copilot CLI | the `kb` plugin, installed with `copilot plugin install` | Copilot's own plugin folder |
+| Antigravity | the `kb` plugin | `~/.gemini/config/plugins/kb` |
+| Codex | the two skills | `~/.agents/skills` |
 
-Installing again updates copies kb wrote and leaves alone any you've edited (`--force` replaces them). The skills' text is in `crates/kb/skills/`.
+Where `claude` or `copilot` isn't on this computer, the plugin is written and kb prints the one command that turns it on. Running it again updates what it installed, keeps files you added to a plugin's folder, and removes the plain skill copies older versions of kb put in `~/.claude/skills` and the like (ones you edited stay unless you pass `--force`). The desktop app does the same from its palette: **Install agent skills**. `kb skill install` is another name for `kb install-skills`.
+
+This repository is a plugin marketplace too, so an agent can install the plugin without `kb` doing it:
+
+```sh
+claude plugin marketplace add uhvesta/knowledge-base && claude plugin install kb@knowledge-base
+```
+
+With `--project`, the skills go where each agent reads a repository's skills: `.claude/skills`, `.agents/skills` (Codex and Antigravity) and `.github/skills` (Copilot). The skills' text is in `skills/`.
 
 ## The web app
 
@@ -87,11 +95,24 @@ kb serve            # prints http://127.0.0.1:7420/?token=…
 kb serve --open     # and opens it in your browser
 ```
 
+To keep it running after you close the terminal, start it in the background. One server runs per vault, and a second start says where the first one is:
+
+```sh
+kb serve start      # or `kb serve --background`; prints the link
+kb serve status     # its link, process and log
+kb serve logs -f    # follow what it prints
+kb serve stop
+```
+
+The link's token is kept in `.kb/cache/server.json`, readable only by you, so `kb serve status` can print the link again later.
+
 `kb serve` runs the web app and a JSON API for the vault. The web app is the desktop app's window, with the same screens and shortcuts (⌘ on a Mac, Ctrl elsewhere), running in the browser. Add a note's title after `#` in the address, as in `/#Sync engine design`, to open it first. Edits from the browser are recorded as `human:<you>`, and edits made anywhere else (another editor, `kb` in a terminal, `git pull`) show up in open tabs straight away.
 
 It listens on this computer only, and every API call needs the token in the printed link. `--host 0.0.0.0` makes it reachable from other computers; `--token` or `KB_SERVE_TOKEN` fixes the token instead of making a new one each time.
 
 The server keeps an index in `.kb/cache/index.sqlite`: note summaries for fast lists, a full-text index for search, and every note's text compressed with zstd, along with versions read from history. The markdown files and git stay the source of truth, and the index can be deleted at any time; it's rebuilt on the next start.
+
+`kb`, `kb serve` and the desktop app can all be open on one vault at once. They read and write the same markdown files and git history, and take turns through a lock in `.kb/cache/write.lock`, so writes made at the same moment all land, each as its own commit. The server and the desktop app both watch the vault's folder, so a change made in any of them shows in the others straight away.
 
 The API, for scripts that prefer HTTP to the CLI:
 
@@ -133,7 +154,8 @@ cargo run --release -p knowledge-base-app -- ~/notes "Sync"     # and a note in 
 
 The window has the library and the note tree on the left, the note in the middle (headings, lists, ticking tasks, code, links you can follow, and mermaid flowcharts drawn natively), and its status, tags, links, backlinks and latest history on the right. Edits are saved and committed as you, `human:<login>`, and changes made outside the app (another editor, `kb`, a `git pull`) show up on their own.
 
-- **⌘K** (Ctrl K elsewhere): the palette. Type to jump to a note, `#` for tags, `>` for commands, or a new title to make a note.
+- **⌘K** or **⌘⇧O** (Ctrl K or Ctrl Shift O elsewhere): the palette. Type to jump to a note, `#` for tags, `>` for commands, or a new title to make a note.
+- **⌘⇧P** (Ctrl Shift P elsewhere): the palette, opened straight to its commands, such as **Install agent skills**.
 - **⌘⇧B**: the board, a column per status. Drag a card to change its status, or press **+** on a column to make a note in it. The same notes show as a table.
 - **⌘Y**: the note's history. Each version shows who made it and what it changed, unified, side by side or as the note read then. Filter to your changes, agents' or events such as status changes, then undo one change (keeping the ones after it) or restore a whole version. Both are new commits, so nothing is lost.
 - **⌘G**: the graph, every note as a dot sized by its links. Pick one to see its card and light up its links, double click to open it, or show only the notes a few links from it. Filter by status, type or tag, show each note's line to its parent, and drag or scroll to move and zoom.

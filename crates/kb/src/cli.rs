@@ -196,30 +196,40 @@ pub(crate) enum Command {
     Comments(CommentsCommand),
     /// Commit edits made to the vault outside kb.
     Sync,
-    /// Install the kb skills for coding agents.
+    /// Install kb for your coding agents: a plugin for Claude Code, Copilot CLI and Antigravity, skills for Codex.
+    ///
+    /// Without --for, installs for every agent set up on this computer.
+    /// Running it again updates what it installed and keeps your edits.
+    InstallSkills(InstallSkillsArgs),
+    /// The kb skills: install, uninstall, status, show.
     #[command(subcommand)]
     Skill(SkillCommand),
     /// Open the vault in a browser: the web app and its JSON API.
     ///
     /// Prints a link with a one-time access token. The server listens on
-    /// this computer only unless you pass --host.
-    Serve(ServeArgs),
+    /// this computer only unless you pass --host. `kb serve start` (or
+    /// --background) keeps it running after you close the terminal; `kb
+    /// serve status`, `logs` and `stop` look after it.
+    Serve(ServeCmd),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct InstallSkillsArgs {
+    /// The agents to install for. Repeat for more than one.
+    #[arg(long = "for", value_name = "AGENT")]
+    pub(crate) agents: Vec<Agent>,
+    /// Put the skills in this repository's skill folders instead of a plugin in your home folder.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) project: Option<PathBuf>,
+    /// Replace copies you've edited.
+    #[arg(long)]
+    pub(crate) force: bool,
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum SkillCommand {
-    /// Install or update the skills. Without --for, installs for every agent set up on this machine.
-    Install {
-        /// The agents to install for. Repeat for more than one.
-        #[arg(long = "for", value_name = "AGENT")]
-        agents: Vec<Agent>,
-        /// Install into this repository's skill folders instead of your home folder.
-        #[arg(long, value_name = "DIR")]
-        project: Option<PathBuf>,
-        /// Replace copies you've edited.
-        #[arg(long)]
-        force: bool,
-    },
+    /// Install or update kb for your coding agents; the same as `kb install-skills`.
+    Install(InstallSkillsArgs),
     /// Remove the skills kb installed. Without --for, from every agent.
     Uninstall {
         #[arg(long = "for", value_name = "AGENT")]
@@ -227,7 +237,7 @@ pub(crate) enum SkillCommand {
         #[arg(long, value_name = "DIR")]
         project: Option<PathBuf>,
     },
-    /// Show where the skills are installed.
+    /// Show where kb is installed, and whether it's up to date.
     Status {
         #[arg(long, value_name = "DIR")]
         project: Option<PathBuf>,
@@ -390,7 +400,42 @@ pub(crate) enum CommentsCommand {
 }
 
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub(crate) struct ServeCmd {
+    #[command(subcommand)]
+    pub(crate) command: Option<ServeCommand>,
+    #[command(flatten)]
+    pub(crate) args: ServeArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ServeCommand {
+    /// Start the server in the background, print its link and return. It
+    /// keeps running after you close the terminal, until `kb serve stop`.
+    Start(ServeArgs),
+    /// Stop the vault's server, in the background or in another terminal.
+    Stop,
+    /// Whether the vault's server is running, and its link.
+    Status,
+    /// Print the background server's log.
+    Logs {
+        /// How many of the last lines to print.
+        #[arg(long, short = 'n', default_value_t = 40)]
+        lines: usize,
+        /// Keep printing new lines as they're written, until Ctrl+C.
+        #[arg(long, short)]
+        follow: bool,
+    },
+}
+
+#[derive(Debug, Args)]
 pub(crate) struct ServeArgs {
+    /// Run in the background, as `kb serve start` does.
+    #[arg(long, short = 'd')]
+    pub(crate) background: bool,
+    /// Set by `kb serve start` on the server it starts.
+    #[arg(long, hide = true)]
+    pub(crate) detached: bool,
     #[arg(long, default_value_t = 7420)]
     pub(crate) port: u16,
     /// Listen on this address instead of 127.0.0.1. Anyone who can reach

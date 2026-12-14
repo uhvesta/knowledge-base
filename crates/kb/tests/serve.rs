@@ -101,3 +101,105 @@ fn serve_needs_a_vault() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+fn json_of(out: &std::process::Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{e}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+/// Stops the vault's background server even when the test fails.
+struct Stop<'a>(&'a std::path::Path);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        let _ = kb(self.0).args(["serve", "stop"]).output();
+    }
+}
+
+#[test]
+fn serve_runs_in_the_background_once_per_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(kb(dir.path()).args(["init"]).output().unwrap().status.success());
+    assert!(
+        kb(dir.path())
+            .args(["new", "First note"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let out = kb(dir.path())
+        .args(["serve", "start", "--port", "0", "--json"])
+        .output()
+        .unwrap();
+    let _stop = Stop(dir.path());
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let started = json_of(&out);
+    let addr = started["address"].as_str().unwrap().to_string();
+    let token = started["token"].as_str().unwrap().to_string();
+
+    // It answers, from its own process, after the command that started it returned.
+    let request =
+        format!("GET /api/notes HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n");
+    assert!(http(&addr, &request).contains("First note"));
+
+    let status = json_of(&kb(dir.path()).args(["serve", "status", "--json"]).output().unwrap());
+    assert_eq!(status["running"], true);
+    assert_eq!(status["server"]["background"], true);
+    assert_eq!(status["server"]["pid"], started["pid"]);
+    assert_eq!(status["server"]["url"], started["url"]);
+
+    // A second server on the same vault, in the background or not, says
+    // where the first one is.
+    for args in [
+        &["serve", "start", "--port", "0", "--json"][..],
+        &["serve", "--port", "0", "--json"],
+    ] {
+        let again = kb(dir.path()).args(args).output().unwrap();
+        assert_eq!(again.status.code(), Some(5), "{args:?}");
+        let error: Value = serde_json::from_slice(&again.stderr).unwrap();
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(started["url"].as_str().unwrap())
+        );
+    }
+
+    // A change made with the CLI reaches the running server.
+    assert!(
+        kb(dir.path())
+            .args(["new", "Second note"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let begun = std::time::Instant::now();
+    while !http(&addr, &request).contains("Second note") {
+        assert!(begun.elapsed().as_secs() < 10, "the server never saw the new note");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    let logs = kb(dir.path()).args(["serve", "logs"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&logs.stdout).contains("Running in the background"));
+
+    let stopped = json_of(&kb(dir.path()).args(["serve", "stop", "--json"]).output().unwrap());
+    assert_eq!(stopped["stopped"], true);
+    assert!(TcpStream::connect(&addr).is_err(), "still listening after stop");
+    let status = json_of(&kb(dir.path()).args(["serve", "status", "--json"]).output().unwrap());
+    assert_eq!(status["running"], false);
+
+    // Once it's stopped, another can start.
+    let out = kb(dir.path())
+        .args(["serve", "--background", "--port", "0", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}

@@ -40,6 +40,7 @@ actions!(
     kb,
     [
         OpenPalette,
+        OpenCommands,
         ToggleSidebar,
         ToggleInspector,
         ShowBoard,
@@ -128,6 +129,9 @@ pub fn shortcut(key: &str) -> String {
 pub fn bind_keys(cx: &mut gpui_kit::App) {
     cx.bind_keys([
         KeyBinding::new(primary!("k"), OpenPalette, Some(WORKSPACE)),
+        // As in VS Code: Shift-O finds a note, Shift-P lists the commands.
+        KeyBinding::new(primary!("shift-o"), OpenPalette, Some(WORKSPACE)),
+        KeyBinding::new(primary!("shift-p"), OpenCommands, Some(WORKSPACE)),
         KeyBinding::new(primary!("b"), ToggleSidebar, Some(WORKSPACE)),
         KeyBinding::new(primary!("\\"), ToggleSidebar, Some(WORKSPACE)),
         KeyBinding::new(primary!("i"), ToggleInspector, Some(WORKSPACE)),
@@ -280,6 +284,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(backend: Arc<dyn Backend>, spawn: crate::Spawner, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let layout = backend.layout();
+        let can_install_skills = backend.can_install_skills();
         let wake = Arc::new(Notify::new());
         let palette_wake = Arc::new(Notify::new());
         let model = Watched {
@@ -290,10 +295,11 @@ impl Workspace {
             wake: wake.clone(),
             palette_wake: palette_wake.clone(),
         };
-        let start = match layout {
+        let mut start = match layout {
             Some(layout) => State::default().with_layout(layout),
             None => State::default(),
         };
+        start.can_install_skills = can_install_skills;
         let sidebar_shown = start.sidebar;
         let store = LocalStore::with_spawner(move |future| spawn(future), start, model);
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes"));
@@ -1089,7 +1095,12 @@ impl Workspace {
                     .and_then(|s| s.at),
                 |d, at| d.child(selection_toolbar(at, cx)),
             )
-            .when_some(state.error.clone(), |d, error| d.child(error_banner(error, cx)))
+            .when_some(state.error.clone(), |d, error| d.child(error_banner(error, DANGER, cx)))
+            .when(state.error.is_none(), |d| {
+                d.when_some(state.notice.clone(), |d, notice| {
+                    d.child(error_banner(notice, ACCENT, cx))
+                })
+            })
             .into_any_element()
     }
 }
@@ -1258,6 +1269,9 @@ impl Render for Shell {
             .key_context(WORKSPACE)
             .on_action(cx.listener(move |this, action: &OpenPalette, window, cx| {
                 this.workspace.update(cx, |w, cx| w.open_palette(action, window, cx));
+            }))
+            .on_action(cx.listener(move |this, _: &OpenCommands, window, cx| {
+                this.workspace.update(cx, |w, cx| w.open_palette_with(">", window, cx));
             }))
             .child(workspace.cached(StyleRefinement::default().size_full()))
             .when(open, |d| d.child(self.palette.clone()))
@@ -1608,7 +1622,9 @@ fn selection_toolbar(at: Point<Pixels>, cx: &mut Context<Workspace>) -> impl Int
         )
 }
 
-fn error_banner(error: String, cx: &mut Context<Workspace>) -> impl IntoElement {
+/// A message over the bottom of the window until it's dismissed: a failure,
+/// with a red dot, or news, with a blue one.
+fn error_banner(error: String, dot: u32, cx: &mut Context<Workspace>) -> impl IntoElement {
     div()
         .absolute()
         .bottom(px(FOOTER + 12.))
@@ -1618,9 +1634,9 @@ fn error_banner(error: String, cx: &mut Context<Workspace>) -> impl IntoElement 
         .justify_center()
         .child(
             div()
-                .id("error")
+                .id(if dot == DANGER { "error" } else { "notice" })
                 .test_support()
-                .role(Role::Alert)
+                .role(if dot == DANGER { Role::Alert } else { Role::Status })
                 .aria_label(error.clone())
                 .max_w(px(560.))
                 .flex()
@@ -1639,7 +1655,7 @@ fn error_banner(error: String, cx: &mut Context<Workspace>) -> impl IntoElement 
                     spread_radius: px(0.),
                     inset: false,
                 }])
-                .child(div().size(px(8.)).flex_none().rounded_full().bg(color(DANGER)))
+                .child(div().size(px(8.)).flex_none().rounded_full().bg(color(dot)))
                 .child(div().flex_1().child(error))
                 .child(
                     div()

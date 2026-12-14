@@ -556,3 +556,46 @@ fn agents_attach_links_and_prune_attachments_without_a_prompt() {
     let run = kb_in(path, &["detach", "Merge fix", "--agent", "claude"], None);
     assert_ne!(run.code, 0);
 }
+
+#[test]
+fn writes_from_many_processes_at_once_all_land() {
+    let dir = vault();
+    let d = dir.path();
+    ok(d, &["new", "Shared", "--json"]);
+    // The CLI, kb serve and the desktop app each write with their own
+    // process; none of their changes may be lost when they overlap.
+    let writers: Vec<_> = (0..8)
+        .map(|i| {
+            Command::new(env!("CARGO_BIN_EXE_kb"))
+                .args([
+                    "note",
+                    "append",
+                    "Shared",
+                    "--section",
+                    "Log",
+                    "--body",
+                    &format!("entry {i}"),
+                    "--json",
+                ])
+                .current_dir(d)
+                .env("HOSTNAME", "test")
+                .env_remove("KB_AGENT")
+                .env_remove("KB_VAULT")
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for writer in writers {
+        let out = writer.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let shown = ok(d, &["show", "Shared", "--json"]);
+    let text = shown.to_string();
+    for i in 0..8 {
+        assert!(text.contains(&format!("entry {i}")), "entry {i} was lost: {text}");
+    }
+    let log = ok(d, &["log", "Shared", "--json"]);
+    assert_eq!(log.as_array().unwrap().len(), 9, "{log}");
+}

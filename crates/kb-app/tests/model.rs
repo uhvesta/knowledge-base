@@ -657,3 +657,46 @@ fn the_sidebars_width_stays_in_its_range() {
     };
     assert_eq!(State::default().with_layout(odd).sidebar_width, SIDEBAR_WIDTH);
 }
+
+#[test]
+fn the_palette_installs_the_agent_skills_on_the_desktop() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join(".claude")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    kb_app::fixture::fill(dir.path());
+    let backend = LocalBackend::new(dir.path().to_path_buf(), Actor::Human("jeff".into())).with_skills_home(
+        kb_core::skills::Home {
+            dir: home.path().to_path_buf(),
+            commands: Some(Vec::new()),
+        },
+    );
+    let state = State {
+        can_install_skills: backend.can_install_skills(),
+        ..State::default()
+    };
+    let mut store = TestStore::new(state, App::new(Arc::new(backend))).non_exhaustive();
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">skills".into()), |_| {});
+    let first = palette_items(store.state()).into_iter().next().unwrap();
+    assert_eq!(first.label, "Install agent skills");
+    store.send(Action::PaletteRun, |state| state.palette = None);
+    store.receive_matching(
+        "SkillsInstalled",
+        |a| matches!(a, Action::SkillsInstalled(Ok(_))),
+        |state| state.notice = Some("Installed the kb skills for Claude Code.".into()),
+    );
+    assert!(home.path().join(".claude/plugins/kb/skills/kb/SKILL.md").is_file());
+    store.send(Action::DismissError, |state| state.notice = None);
+}
+
+#[test]
+fn the_web_app_doesnt_offer_to_install_skills() {
+    let (_dir, mut store) = store();
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">skills".into()), |_| {});
+    assert!(
+        palette_items(store.state())
+            .iter()
+            .all(|item| item.label != "Install agent skills")
+    );
+}
