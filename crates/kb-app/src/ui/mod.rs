@@ -127,6 +127,9 @@ pub struct Workspace {
     /// The inspector's field for a new tag, while it's open.
     tag_input: Option<Entity<InputState>>,
     tag_subscription: Option<Subscription>,
+    /// The title bar was pressed somewhere other than a control, so moving
+    /// the pointer moves the window.
+    titlebar_press: bool,
     watch: Option<crate::watch::Watch>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -167,6 +170,7 @@ impl Workspace {
             status_menu: false,
             tag_input: None,
             tag_subscription: None,
+            titlebar_press: false,
             watch: None,
             _tasks: tasks,
             _subscriptions: subscriptions,
@@ -486,6 +490,7 @@ fn toolbar_button(
         .rounded(px(6.))
         .when(pressed, |d| d.bg(color(PRESSED)))
         .hover(|s| s.bg(color(PRESSED)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
         .child(
             svg()
@@ -544,12 +549,32 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
         .border_color(color(HAIRLINE))
         // On macOS the app draws the title bar, so it moves the window and
         // zooms it on a double click, as the system's would.
+        // A press on a control prevents the default, so its click never
+        // turns into a window move.
         .when(cfg!(target_os = "macos"), |d| {
-            d.on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
-                1 => window.start_window_move(),
-                2 => window.titlebar_double_click(),
-                _ => {}
-            })
+            d.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, _| {
+                    this.titlebar_press = false;
+                    if window.default_prevented() {
+                        return;
+                    }
+                    match event.click_count {
+                        1 => this.titlebar_press = true,
+                        2 => window.titlebar_double_click(),
+                        _ => {}
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.titlebar_press = false),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
+                if std::mem::take(&mut this.titlebar_press) && event.pressed_button == Some(MouseButton::Left) {
+                    window.start_window_move();
+                }
+            }))
         })
         // Room for the window's own buttons.
         .child(div().w(px(52.)).h(px(12.)).flex_none())
@@ -607,6 +632,7 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
                 .bg(color(SEARCH_FIELD))
                 .text_color(color(MUTED))
                 .cursor_text()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(open)
                 .child(svg().path(icon("search")).size(px(14.)).text_color(color(MUTED)))
                 .child("Search notes")
