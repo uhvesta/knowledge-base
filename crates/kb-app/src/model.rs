@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kb_core::ops::Op;
-use kb_core::{SearchHit, Status, TreeNode};
+use kb_core::{SearchHit, Status, ThreadState, TreeNode};
 use tca::{Effect, Reducer};
 
 use crate::backend::{Backend, Detail, Library, NoteRow, Revision, Version};
@@ -227,6 +227,19 @@ pub struct Palette {
     pub status: Option<Status>,
 }
 
+/// The comments panel beside a note.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommentsView {
+    /// The panel shows in place of the inspector.
+    pub open: bool,
+    /// It lists resolved threads rather than open ones.
+    pub resolved: bool,
+    /// The thread picked in the panel or on its passage in the note.
+    pub picked: Option<String>,
+    /// A passage chosen for a new comment, until it's posted or dropped.
+    pub quote: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub library: Option<Library>,
@@ -251,6 +264,7 @@ pub struct State {
     pub opening: Option<String>,
     pub history: Option<History>,
     pub graph: GraphView,
+    pub comments: CommentsView,
 }
 
 impl Default for State {
@@ -271,6 +285,7 @@ impl Default for State {
             opening: None,
             history: None,
             graph: GraphView::default(),
+            comments: CommentsView::default(),
         }
     }
 }
@@ -322,6 +337,24 @@ pub enum Action {
     ToggleTask(String, usize),
     Apply(Op),
     Applied(Result<(), String>),
+    /// Shows or hides the comments panel.
+    ToggleComments,
+    /// Lists resolved threads (true) or open ones.
+    ShowResolved(bool),
+    PickThread(Option<String>),
+    /// Starts a comment on a passage of the open note.
+    StartComment(String),
+    CancelComment,
+    /// Posts the started comment.
+    PostComment(String),
+    ReplyTo {
+        thread: String,
+        body: String,
+    },
+    ResolveThread {
+        thread: String,
+        resolved: bool,
+    },
     OpenPalette,
     /// Opens the palette to make a note in a status.
     NewNote(Status),
@@ -375,6 +408,7 @@ pub enum Command {
     ShowBoard,
     ShowGraph,
     ShowHistory,
+    ShowComments,
     ToggleSidebar,
     ToggleInspector,
 }
@@ -518,6 +552,15 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
                 shortcut: "⌘Y",
             },
             "versions changes diff restore undo",
+        ));
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::ShowComments),
+                label: "Show comments".into(),
+                detail: "this note".into(),
+                shortcut: "⌘⇧M",
+            },
+            "threads replies discuss review resolve",
         ));
     }
     all.push((
@@ -679,6 +722,10 @@ impl App {
         state.route = Route::Note;
         reveal(state, &id);
         let changed = state.selected.as_ref() != Some(&id);
+        if changed {
+            state.comments.picked = None;
+            state.comments.quote = None;
+        }
         state.selected = Some(id.clone());
         if changed || state.open_detail().is_none() {
             self.fetch(id)
@@ -717,6 +764,11 @@ impl App {
             }
             ItemKind::Command(Command::ShowGraph) => self.reduce(state, Action::ShowGraph),
             ItemKind::Command(Command::ShowHistory) => self.reduce(state, Action::ShowHistory(None)),
+            ItemKind::Command(Command::ShowComments) => {
+                state.route = Route::Note;
+                state.comments.open = true;
+                Effect::none()
+            }
             ItemKind::Command(Command::ToggleSidebar) => self.reduce(state, Action::ToggleSidebar),
             ItemKind::Command(Command::ToggleInspector) => self.reduce(state, Action::ToggleInspector),
         }
@@ -902,6 +954,83 @@ impl Reducer for App {
             Action::ToggleSidebar => {
                 state.sidebar = !state.sidebar;
                 Effect::none()
+            }
+            Action::ToggleComments => {
+                state.comments.open = !state.comments.open;
+                if !state.comments.open {
+                    state.comments.quote = None;
+                }
+                Effect::none()
+            }
+            Action::ShowResolved(resolved) => {
+                state.comments.resolved = resolved;
+                Effect::none()
+            }
+            Action::PickThread(thread) => {
+                if let Some(id) = &thread {
+                    state.comments.open = true;
+                    if let Some(found) = state.open_detail().and_then(|d| d.threads.iter().find(|t| &t.id == id)) {
+                        state.comments.resolved = found.state == ThreadState::Resolved;
+                    }
+                }
+                state.comments.picked = thread;
+                Effect::none()
+            }
+            Action::StartComment(quote) => {
+                let quote = quote.trim().to_string();
+                if quote.is_empty() || state.open_detail().is_none() {
+                    return Effect::none();
+                }
+                state.comments.open = true;
+                state.comments.resolved = false;
+                state.comments.picked = None;
+                state.comments.quote = Some(quote);
+                Effect::none()
+            }
+            Action::CancelComment => {
+                state.comments.quote = None;
+                Effect::none()
+            }
+            Action::PostComment(body) => {
+                let body = body.trim().to_string();
+                let Some(note) = state.open_detail().map(|d| d.view.note.id.clone()) else {
+                    return Effect::none();
+                };
+                if body.is_empty() {
+                    return Effect::none();
+                }
+                let Some(quote) = state.comments.quote.take() else {
+                    return Effect::none();
+                };
+                self.reduce(state, Action::Apply(Op::Comment { note, quote, body }))
+            }
+            Action::ReplyTo { thread, body } => {
+                let body = body.trim().to_string();
+                if body.is_empty() {
+                    return Effect::none();
+                }
+                state.comments.picked = Some(thread.clone());
+                self.reduce(
+                    state,
+                    Action::Apply(Op::Reply {
+                        thread,
+                        body,
+                        resolve: false,
+                    }),
+                )
+            }
+            Action::ResolveThread { thread, resolved } => {
+                if state.comments.picked.as_ref() == Some(&thread) {
+                    state.comments.picked = None;
+                }
+                self.reduce(
+                    state,
+                    Action::Apply(Op::ResolveThread {
+                        thread,
+                        resolved,
+                        note: None,
+                    }),
+                )
             }
             Action::ToggleInspector => {
                 state.inspector = !state.inspector;

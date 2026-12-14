@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kb_core::ops::{Op, apply};
-use kb_core::{Actor, SearchHit, Vault};
+use kb_core::{Actor, SearchHit, ThreadState, Vault};
 
 use crate::backend::{Backend, Detail, Handoff, Library, NoteRow, Reply, Revision, Version, snippet};
 use crate::diff;
@@ -113,10 +113,13 @@ impl Backend for LocalBackend {
                     Some((link.note.id.clone(), text))
                 })
                 .collect();
+            let mut threads = vault.comments(&view.note.id)?;
+            threads.sort_by_key(|t| (t.state == ThreadState::Resolved, t.position.unwrap_or(usize::MAX)));
             Ok(Detail {
                 view,
                 history,
                 snippets,
+                threads,
             })
         })
     }

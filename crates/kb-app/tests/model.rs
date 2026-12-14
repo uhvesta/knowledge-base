@@ -4,8 +4,10 @@
 use std::sync::Arc;
 
 use kb_app::local::LocalBackend;
-use kb_app::model::{Action, App, GraphScope, GraphView, HistoryFilter, ItemKind, Route, Scope, State, palette_items};
-use kb_core::{Actor, Status, Vault};
+use kb_app::model::{
+    Action, App, CommentsView, GraphScope, GraphView, HistoryFilter, ItemKind, Route, Scope, State, palette_items,
+};
+use kb_core::{Actor, Status, ThreadState, Vault};
 use tca::TestStore;
 
 fn store() -> (tempfile::TempDir, TestStore<App>) {
@@ -336,4 +338,95 @@ fn graph_filters_keep_notes_by_status_type_and_tag() {
     let logseq = id(&store, "Read the Logseq DB post");
     let shown = kb_app::graph::visible(&library, &store.state().graph);
     assert_eq!(shown.ids, [logseq]);
+}
+
+/// Waits for the write and the reload after it.
+fn saved(store: &mut TestStore<App>) {
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    // The library and the note reload side by side, in either order.
+    for _ in 0..2 {
+        store.receive_matching(
+            "Loaded or DetailLoaded",
+            |a| matches!(a, Action::Loaded(Ok(_)) | Action::DetailLoaded(_, Ok(_))),
+            |_| {},
+        );
+    }
+}
+
+#[test]
+fn a_comment_starts_on_a_passage_and_is_saved_with_the_note() {
+    let (dir, mut store) = store();
+    let note = id(&store, "Sync engine design");
+    store.send(Action::StartComment(" every edit is in history ".into()), |state| {
+        state.comments = CommentsView {
+            open: true,
+            quote: Some("every edit is in history".into()),
+            ..CommentsView::default()
+        };
+    });
+    // An empty comment posts nothing and keeps the passage.
+    store.send(Action::PostComment("  ".into()), |_| {});
+    store.send(Action::PostComment("Even a draft?".into()), |state| {
+        state.comments.quote = None;
+    });
+    saved(&mut store);
+
+    let threads = vault(&dir).comments(&note).unwrap();
+    let thread = threads.iter().find(|t| t.quote == "every edit is in history").unwrap();
+    assert_eq!(thread.comments[0].body, "Even a draft?");
+    assert_eq!(thread.comments[0].actor, Actor::Human("jeff".into()));
+    let shown = &store.state().open_detail().unwrap().threads;
+    assert!(shown.iter().any(|t| t.id == thread.id), "the panel lists it");
+}
+
+#[test]
+fn replying_and_resolving_a_thread() {
+    let (dir, mut store) = store();
+    let detail = store.state().open_detail().unwrap();
+    let open = detail.threads.iter().filter(|t| t.state == ThreadState::Open).count();
+    assert_eq!(open, 2);
+    let thread = detail
+        .threads
+        .iter()
+        .find(|t| t.comments.len() == 1 && t.state == ThreadState::Open)
+        .unwrap()
+        .id
+        .clone();
+
+    store.send(Action::PickThread(Some(thread.clone())), |state| {
+        state.comments.open = true;
+        state.comments.picked = Some(thread.clone());
+    });
+    store.send(
+        Action::ReplyTo {
+            thread: thread.clone(),
+            body: "The newer one wins.".into(),
+        },
+        |_| {},
+    );
+    saved(&mut store);
+    let (stored, _) = vault(&dir).thread(&thread).unwrap();
+    assert_eq!(stored.comments.last().unwrap().body, "The newer one wins.");
+
+    store.send(
+        Action::ResolveThread {
+            thread: thread.clone(),
+            resolved: true,
+        },
+        |state| state.comments.picked = None,
+    );
+    saved(&mut store);
+    assert_eq!(vault(&dir).thread(&thread).unwrap().0.state, ThreadState::Resolved);
+
+    // Picking a resolved thread shows the resolved list.
+    store.send(Action::PickThread(Some(thread.clone())), |state| {
+        state.comments.resolved = true;
+        state.comments.picked = Some(thread.clone());
+    });
+    // Another note drops the pick.
+    let other = id(&store, "Git primer");
+    store.send(Action::Select(other.clone()), |state| {
+        state.selected = Some(other.clone());
+        state.comments.picked = None;
+    });
 }

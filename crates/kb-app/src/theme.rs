@@ -29,6 +29,8 @@ pub const ACCENT: u32 = 0x0066CC;
 pub const SELECTION: u32 = 0x0A63CE;
 /// Secondary text on the selection.
 pub const ON_SELECTION: u32 = 0xD6E7FA;
+/// Text selected in a note, to comment on.
+pub const SELECTED_TEXT: u32 = 0xCFE3FA;
 pub const LINK: u32 = 0x0066CC;
 pub const SYNCED: u32 = 0x1F7A3A;
 pub const PENDING: u32 = 0xB25E00;

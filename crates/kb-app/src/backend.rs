@@ -7,7 +7,7 @@ use std::pin::Pin;
 
 use jiff::Timestamp;
 use kb_core::ops::Op;
-use kb_core::{Commit, Edge, NoteSummary, NoteView, SearchHit, TreeNode};
+use kb_core::{Commit, Edge, NoteSummary, NoteView, SearchHit, Thread, TreeNode};
 
 /// A reply from the backend. Errors are messages for the person, written
 /// to say what failed and what to do.
@@ -119,6 +119,8 @@ pub struct Detail {
     /// For each backlink, by the linking note's id, the words around the
     /// link.
     pub snippets: BTreeMap<String, String>,
+    /// The comment threads on the note, open ones first.
+    pub threads: Vec<Thread>,
 }
 
 /// One commit of a note, with how many of its lines it changed.

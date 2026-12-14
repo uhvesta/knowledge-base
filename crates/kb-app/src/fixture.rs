@@ -206,4 +206,31 @@ pub fn fill(root: &Path) {
     agent
         .write_body("Sync engine design", &sync_engine_edited(&body))
         .expect("edit");
+
+    // Comments: one answered, one waiting on a reply, one resolved.
+    let idle = me
+        .add_comment(
+            "Sync engine design",
+            "commits after a few seconds of idle time",
+            "Should the idle time be configurable per vault? On the laptop I want it longer.",
+        )
+        .expect("comment");
+    agent
+        .reply(
+            &idle.id,
+            "Added `sync.idle_ms` to the vault config with 3000 as the default, and noted it in this section.",
+            false,
+        )
+        .expect("reply");
+    agent
+        .add_comment(
+            "Sync engine design",
+            "Merge frontmatter lists field by field",
+            "When both sides change the status in frontmatter, should the newer timestamp win, or should it count as a conflict?",
+        )
+        .expect("comment");
+    let typo = agent
+        .add_comment("Sync engine design", "Open questions", "Typo in this heading, fixed.")
+        .expect("comment");
+    me.resolve_thread(&typo.id, true, None).expect("resolve");
 }
