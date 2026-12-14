@@ -155,9 +155,14 @@ On macOS or Linux:
 ```sh
 brew install uhvesta/tap/kb                      # the CLI, with `kb serve` for the web app
 brew install --cask uhvesta/tap/knowledge-base   # the desktop app, on macOS
+
+brew upgrade uhvesta/tap/kb && brew upgrade --cask uhvesta/tap/knowledge-base
+brew uninstall uhvesta/tap/kb && brew uninstall --cask uhvesta/tap/knowledge-base
 ```
 
-`brew upgrade` picks up new releases: the release workflow updates [uhvesta/homebrew-tap](https://github.com/uhvesta/homebrew-tap) after each one (it needs the tap's deploy key as the `HOMEBREW_TAP_DEPLOY_KEY` secret), then installs both from the tap on Linux and macOS and uses them. `scripts/homebrew.sh` writes the formula and the cask.
+The [tap's README](https://github.com/uhvesta/homebrew-tap#knowledge-base) walks through first steps: a vault, `kb serve`, the agent skills, and opening the app.
+
+The tap is updated after each release. With the tap's deploy key set as the `HOMEBREW_TAP_DEPLOY_KEY` secret, the release workflow does it and then installs both from the tap on Linux and macOS and uses them; without it, that step is skipped and the tap is updated by hand. The Homebrew workflow can also be run by hand to check the tap. `scripts/homebrew.sh` writes the formula and the cask.
 
 ## Downloads
 
