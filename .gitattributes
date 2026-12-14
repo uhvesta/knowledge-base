@@ -1,0 +1,6 @@
+# Keep LF line endings on every platform. The shipped skills and test
+# fixtures are compared byte for byte, and Windows checkouts would
+# otherwise turn them into CRLF.
+* text=auto eol=lf
+*.png binary
+*.svg text eol=lf
