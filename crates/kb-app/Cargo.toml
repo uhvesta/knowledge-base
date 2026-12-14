@@ -36,6 +36,10 @@ kb-core = { workspace = true, features = ["git"] }
 notify.workspace = true
 tokio.workspace = true
 
+[build-dependencies]
+# The Windows app's icon.
+embed-resource = "3.0.12"
+
 [dev-dependencies]
 axum.workspace = true
 http-body-util.workspace = true

@@ -14,6 +14,8 @@ mod inspector;
 mod note;
 mod palette;
 mod sidebar;
+#[cfg(not(target_family = "wasm"))]
+pub mod welcome;
 
 use std::rc::Rc;
 use std::sync::Arc;

@@ -1,0 +1,180 @@
+name: Release
+
+# Every push to main whose version in Cargo.toml has no release yet builds
+# every download, tags that commit vX.Y.Z and publishes the GitHub Release.
+# So bumping the version in a pull request and merging it is how a release
+# is made. Running the workflow by hand, or a pull request that changes how
+# downloads are made, builds the same files as workflow artifacts, with no
+# release.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package.sh
+      - scripts/build-web.sh
+      - crates/kb-app/bundle/**
+
+permissions:
+  contents: read
+
+# One release at a time, and never cancel one half way.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          release=false
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              echo "v$version is already released, so there is nothing to do."
+            else
+              echo "v$version has no release yet, so this push makes it."
+              release=true
+            fi
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != push ] || [ "$release" = true ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  web:
+    name: Web app
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - run: scripts/build-web.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: target/web
+
+  build:
+    name: ${{ matrix.what }} (${{ matrix.target }})
+    needs: web
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, what: kb and app }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, what: kb and app }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, what: kb and app }
+          - { os: macos-latest, target: aarch64-apple-darwin, what: kb }
+          - { os: macos-latest, target: x86_64-apple-darwin, what: kb }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install the desktop app's Linux libraries
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype-dev
+          libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libwayland-dev
+      - uses: actions/download-artifact@v5
+        with:
+          name: web
+          path: target/web
+      - run: scripts/package.sh cli ${{ matrix.target }}
+      - name: kb runs and serves the web app it carries
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: |
+          kb=$PWD/target/${{ matrix.target }}/release/kb
+          "$kb" --version
+          vault=$(mktemp -d)
+          cd "$vault"
+          "$kb" init
+          "$kb" serve --port 47900 --token release-check &
+          server=$!
+          for _ in $(seq 30); do curl -sf -o /dev/null http://127.0.0.1:47900/ && break; sleep 1; done
+          curl -sf -H "Accept-Encoding: gzip" -o /dev/null -w "%{content_type}\n" http://127.0.0.1:47900/kb_bg.wasm \
+            | grep -q application/wasm
+          kill "$server"
+      - if: runner.os != 'macOS'
+        run: scripts/package.sh app ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  macos-app:
+    name: Desktop app (macOS)
+    needs: web
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v5
+        with:
+          name: web
+          path: target/web
+      - run: scripts/package.sh macos-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-app
+          path: dist/*
+
+  release:
+    name: Release
+    if: needs.version.outputs.release == 'true'
+    needs: [version, build, macos-app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+      - name: Tag this commit and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: >-
+          gh release create "v$VERSION" dist/*
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          --title "Knowledge Base $VERSION" --generate-notes

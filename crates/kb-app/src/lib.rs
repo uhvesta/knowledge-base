@@ -9,6 +9,8 @@ pub mod fixture;
 pub mod format;
 pub mod graph;
 #[cfg(not(target_family = "wasm"))]
+pub mod launch;
+#[cfg(not(target_family = "wasm"))]
 pub mod local;
 pub mod markdown;
 pub mod model;

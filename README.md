@@ -123,6 +123,8 @@ kb serve --web-dir target/web
 
 ## The desktop app
 
+The first time it opens, the app asks for the folder that holds your notes, and makes it a vault (with its own git history) if it isn't one yet. After that it reopens the last vault, and **File › Open Vault…** (⌘O) opens another in a new window. From a checkout:
+
 ```sh
 cargo run --release -p knowledge-base-app -- ~/notes            # open a vault
 cargo run --release -p knowledge-base-app -- ~/notes "Sync"     # and a note in it
@@ -141,6 +143,17 @@ The window has the library and the note tree on the left, the note in the middle
 `scripts/demo-vault.sh <folder>` makes a small vault to try it with, and `cargo run -p knowledge-base-app --example screenshots -- <folder>` renders the main screens offscreen.
 
 On Linux, building needs `libxkbcommon-dev` and `libxkbcommon-x11-dev`.
+
+## Downloads
+
+Each release on GitHub has:
+
+- **kb** for macOS (Apple silicon and Intel), Linux (x86-64 and ARM) and Windows, with the web app built in.
+- **Knowledge Base** for macOS as a `.dmg` (one app for both kinds of Mac), and for Linux and Windows as an archive.
+
+The macOS app is signed ad hoc, not by an Apple developer ID, so the first time macOS says it can't check it. Right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine "/Applications/Knowledge Base.app"`. `SHA256SUMS` lists each file's checksum.
+
+CI makes the releases. When a push to `main` carries a version in `Cargo.toml` that has no release yet, the release workflow builds everything, tags that commit `v<version>` and publishes the GitHub Release with the downloads and `SHA256SUMS`. So a release is a pull request that bumps the version, merged. `scripts/package.sh` builds the same files locally.
 
 ## Building
 
