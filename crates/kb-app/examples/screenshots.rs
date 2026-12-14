@@ -71,7 +71,7 @@ fn main() {
     let handle = runtime.handle().clone();
     let window: AnyWindowHandle = cx
         .open_window(size(px(1280.), px(800.)), |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(backend, &handle, window, cx));
+            let workspace = cx.new(|cx| Workspace::new(backend, kb_app::spawn_on(&handle), window, cx));
             cx.new(|cx| gpui_kit::base::Root::new(workspace, window, cx))
         })
         .expect("open an offscreen window")
@@ -195,4 +195,18 @@ fn main() {
         window.try_find("board-table").is_some()
     });
     shoot(&mut cx, "table");
+
+    let welcome: AnyWindowHandle = cx
+        .open_window(size(px(560.), px(400.)), |window, cx| {
+            let welcome = cx.new(|_| kb_app::ui::welcome::Welcome::new(Actor::Human("jeff".into()), |_, _, _| {}));
+            cx.new(|cx| gpui_kit::base::Root::new(welcome, window, cx))
+        })
+        .expect("open an offscreen window")
+        .into();
+    cx.update_window(welcome, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let image = cx.capture_screenshot(welcome).expect("offscreen rendering");
+    let path = out.join("welcome.png");
+    image.save(&path).expect("save the screenshot");
+    println!("{}", path.display());
 }

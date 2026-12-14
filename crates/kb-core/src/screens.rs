@@ -1,0 +1,339 @@
+//! What the app's screens show of a vault: the notes as lists, the board
+//! and the graph show them, one note open, and a note's versions. The
+//! desktop app reads them from the vault itself; the browser asks `kb
+//! serve`, which reads them the same way.
+
+use std::collections::BTreeMap;
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use similar::{ChangeTag, TextDiff};
+
+use crate::{Commit, Edge, Error, NoteSummary, NoteView, Thread, ThreadState, TreeNode, Vault};
+
+/// How many of a note's commits the inspector lists.
+const HISTORY: usize = 200;
+
+/// A note as the sidebar, lists and board show it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoteRow {
+    pub summary: NoteSummary,
+    /// When the file last changed.
+    pub updated: Option<Timestamp>,
+    pub pinned: bool,
+    pub open_comments: usize,
+    /// The newest handoff, for a shelved note.
+    pub handoff: Option<Handoff>,
+}
+
+/// A handoff as a card shows it: who shelved the note, when, and where to
+/// pick it up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handoff {
+    pub by: String,
+    pub on: Option<jiff::civil::Date>,
+    pub resume: String,
+}
+
+impl Handoff {
+    /// Reads an entry of the "Where I left off" section: a `### date ·
+    /// actor` heading, then `**Summary:**` and maybe `**Next:**`.
+    pub fn parse(entry: &str) -> Option<Handoff> {
+        let mut lines = entry.lines();
+        let (date, actor) = lines.next()?.strip_prefix("### ")?.split_once(" · ")?;
+        let field = |name: &str| {
+            entry.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix(&format!("**{name}:**"))
+                    .map(|v| v.trim().to_string())
+            })
+        };
+        let resume = field("Next").or_else(|| field("Summary")).filter(|r| !r.is_empty())?;
+        Some(Handoff {
+            by: actor_name(actor.trim()),
+            on: date.trim().parse().ok(),
+            resume,
+        })
+    }
+}
+
+/// An actor as a person reads it: `Claude Code via cli`, `cli on laptop`,
+/// `Jeff`.
+pub fn actor_name(actor: &str) -> String {
+    fn words(name: &str) -> String {
+        name.split(['-', '_', ' '])
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let mut chars = w.chars();
+                chars
+                    .next()
+                    .map(|c| c.to_uppercase().chain(chars).collect::<String>())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    if let Some(rest) = actor.strip_prefix("agent:") {
+        let name = rest.split(" via ").next().unwrap_or(rest);
+        return format!("{} via cli", words(name));
+    }
+    if let Some(machine) = actor.strip_prefix("cli:") {
+        return format!("cli on {machine}");
+    }
+    words(actor.strip_prefix("human:").unwrap_or(actor))
+}
+
+/// Everything the window shows that isn't one note.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Library {
+    /// The vault's folder name.
+    pub name: String,
+    pub notes: Vec<NoteRow>,
+    pub tree: Vec<TreeNode>,
+    /// The links between notes, as the graph draws them.
+    pub links: Vec<Edge>,
+    /// Each note's parent, by id.
+    pub parents: BTreeMap<String, String>,
+    pub branch: Option<String>,
+    /// Who the app writes as, as commits record it (`human:jeff`).
+    pub actor: String,
+    /// Files changed since the last commit.
+    pub uncommitted: usize,
+}
+
+impl Library {
+    pub fn note(&self, id: &str) -> Option<&NoteRow> {
+        self.notes.iter().find(|n| n.summary.id == id)
+    }
+
+    pub fn by_title(&self, title: &str) -> Option<&NoteRow> {
+        self.notes.iter().find(|n| n.summary.title.eq_ignore_ascii_case(title))
+    }
+}
+
+/// One note, open.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Detail {
+    pub view: NoteView,
+    /// The note's commits, newest first.
+    pub history: Vec<Commit>,
+    /// For each backlink, by the linking note's id, the words around the
+    /// link.
+    pub snippets: BTreeMap<String, String>,
+    /// The comment threads on the note, open ones first.
+    pub threads: Vec<Thread>,
+    /// The note's whole file, frontmatter and all, as the vault writes it.
+    pub source: String,
+}
+
+/// One commit of a note, with how many of its lines it changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revision {
+    pub commit: Commit,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// A note's text at a commit, and at the commit before that one changed
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub commit: String,
+    /// Empty for the note's first version.
+    pub before: String,
+    pub after: String,
+}
+
+/// The words around the first mention of `title` in `body`, as
+/// `…words [[title]] words…` reads without its brackets.
+pub fn snippet(body: &str, title: &str) -> Option<String> {
+    const AROUND: usize = 40;
+    let plain: String = body
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("[[", "")
+        .replace("]]", "");
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    let at = plain.to_lowercase().find(&title.to_lowercase())?;
+    let mut start = at.saturating_sub(AROUND);
+    while !plain.is_char_boundary(start) {
+        start -= 1;
+    }
+    if start > 0 {
+        start = plain[start..at].find(' ').map_or(start, |space| start + space + 1);
+    }
+    let mut end = (at + title.len() + AROUND).min(plain.len());
+    while !plain.is_char_boundary(end) {
+        end += 1;
+    }
+    if end < plain.len() {
+        end = plain[..end]
+            .rfind(' ')
+            .filter(|&space| space > at + title.len())
+            .unwrap_or(end);
+    }
+    let text = plain[start..end].trim().trim_end_matches(['.', ',', ';', ':']);
+    let lead = if start > 0 { "…" } else { "" };
+    let tail = if end < plain.len() { "…" } else { "" };
+    Some(format!("{lead}{text}{tail}"))
+}
+
+/// The notes, tree, links and state of `vault`.
+pub fn library(vault: &Vault) -> Result<Library, Error> {
+    let graph = vault.graph()?;
+    let notes = vault
+        .notes()?
+        .into_iter()
+        .map(|stored| {
+            let updated = std::fs::metadata(vault.root().join(&stored.summary.path))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| jiff::Timestamp::try_from(t).ok());
+            let pinned = stored.note.get_str("pinned").is_some_and(|v| v == "true")
+                || stored
+                    .note
+                    .frontmatter()
+                    .get("pinned")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            let open_comments = vault
+                .comments(&stored.summary.id)
+                .map(|threads| threads.iter().filter(|t| t.state == crate::ThreadState::Open).count())
+                .unwrap_or(0);
+            let handoff = (stored.summary.status == crate::Status::Shelved)
+                .then(|| crate::latest_handoff(stored.note.body()))
+                .flatten()
+                .and_then(|entry| Handoff::parse(&entry));
+            NoteRow {
+                summary: stored.summary,
+                updated,
+                pinned,
+                open_comments,
+                handoff,
+            }
+        })
+        .collect();
+    Ok(Library {
+        name: vault
+            .root()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        notes,
+        tree: graph.tree(),
+        links: graph.edges,
+        parents: graph.parents,
+        branch: vault.branch(),
+        actor: vault.actor().to_string(),
+        uncommitted: vault.uncommitted()?,
+    })
+}
+
+/// One note, open: `note` is its id, path or title.
+pub fn detail(vault: &Vault, note: &str) -> Result<Detail, Error> {
+    let stored = vault.resolve(note)?;
+    let history = vault.log(Some(&stored), HISTORY)?;
+    let view = vault.view(note)?;
+    let snippets = view
+        .backlinks
+        .iter()
+        .filter_map(|link| {
+            let other = vault.resolve(&link.note.id).ok()?;
+            let text = snippet(other.note.body(), &view.note.title)?;
+            Some((link.note.id.clone(), text))
+        })
+        .collect();
+    let mut threads = vault.comments(&view.note.id)?;
+    threads.sort_by_key(|t| (t.state == ThreadState::Resolved, t.position.unwrap_or(usize::MAX)));
+    Ok(Detail {
+        view,
+        history,
+        snippets,
+        threads,
+        source: stored.note.to_markdown(),
+    })
+}
+
+/// A note's commits, newest first, with what each changed.
+pub fn revisions(vault: &Vault, note: &str) -> Result<Vec<Revision>, Error> {
+    let stored = vault.resolve(note)?;
+    let commits = vault.log(Some(&stored), HISTORY)?;
+    let texts = commits
+        .iter()
+        .map(|c| Ok(vault.note_at(&stored, &c.id)?.unwrap_or_default()))
+        .collect::<Result<Vec<String>, crate::Error>>()?;
+    Ok(commits
+        .into_iter()
+        .enumerate()
+        .map(|(i, commit)| {
+            let before = texts.get(i + 1).map_or("", String::as_str);
+            let (added, removed) = line_stat(before, &texts[i]);
+            Revision { commit, added, removed }
+        })
+        .collect())
+}
+
+/// A note at one of its commits, beside the version before it.
+pub fn version(vault: &Vault, note: &str, commit: &str) -> Result<Version, Error> {
+    let stored = vault.resolve(note)?;
+    let commits = vault.log(Some(&stored), HISTORY)?;
+    let at = commits
+        .iter()
+        .position(|c| c.id == commit || c.short_id == commit)
+        .ok_or_else(|| crate::Error::NotFound {
+            query: format!("version {commit} of {}", stored.summary.title),
+        })?;
+    let after = vault.note_at(&stored, &commits[at].id)?.unwrap_or_default();
+    let before = match commits.get(at + 1) {
+        Some(older) => vault.note_at(&stored, &older.id)?.unwrap_or_default(),
+        None => String::new(),
+    };
+    Ok(Version {
+        commit: commits[at].id.clone(),
+        before,
+        after,
+    })
+}
+
+/// How many lines `new` adds to `old`, and how many it takes out.
+pub fn line_stat(old: &str, new: &str) -> (usize, usize) {
+    TextDiff::from_lines(old, new)
+        .iter_all_changes()
+        .fold((0, 0), |(added, removed), change| match change.tag() {
+            ChangeTag::Insert => (added + 1, removed),
+            ChangeTag::Delete => (added, removed + 1),
+            ChangeTag::Equal => (added, removed),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snippet;
+
+    #[test]
+    fn handoffs_read_their_heading_and_next_step() {
+        let entry = "### 2026-12-14 · agent:claude-code via cli:laptop\n\n**Summary:** Wired the resolver.\n\n**Next:** wire the merge driver into the commit loop.";
+        let handoff = super::Handoff::parse(entry).unwrap();
+        assert_eq!(handoff.by, "Claude Code via cli");
+        assert_eq!(handoff.on, Some(jiff::civil::date(2026, 12, 14)));
+        assert_eq!(handoff.resume, "wire the merge driver into the commit loop.");
+        assert_eq!(super::actor_name("human:jeff"), "Jeff");
+        assert_eq!(super::actor_name("cli:laptop"), "cli on laptop");
+        assert!(super::Handoff::parse("no heading").is_none());
+    }
+
+    #[test]
+    fn snippets_show_the_words_around_a_link() {
+        let body = "# Weekly review\n\nA long and busy week with plenty going on. In the end I moved the [[Sync engine design]] to active after the spike landed and the plan was clear.";
+        let got = snippet(body, "sync engine design").unwrap();
+        assert!(got.starts_with('…') && got.ends_with('…'), "{got}");
+        assert!(got.contains("moved the Sync engine design to active"), "{got}");
+        assert_eq!(
+            snippet("See [[Git primer]].", "Git primer").as_deref(),
+            Some("See Git primer")
+        );
+        assert_eq!(snippet("nothing here", "Git primer"), None);
+    }
+}

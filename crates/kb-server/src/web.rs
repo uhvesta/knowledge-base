@@ -1,6 +1,7 @@
 //! The web app's files: built into `kb` at release time, read from a
 //! folder while developing, or a short placeholder page when neither.
 
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use axum::body::Bytes;
@@ -21,10 +22,44 @@ impl WebAssets {
         (!EMBEDDED.is_empty()).then_some(WebAssets::Embedded)
     }
 
-    /// Looks up a file by its URL path; `""` is `index.html`.
-    pub fn get(&self, path: &str) -> Option<(Bytes, &'static str)> {
+    /// Looks up a file by its URL path; `""` is `index.html`. A build may
+    /// keep a large file only gzipped, as `name.gz`: it goes out as is to a
+    /// browser that takes gzip, and unpacked to anything else.
+    pub fn get(&self, path: &str, takes_gzip: bool) -> Option<Asset> {
         let path = if path.is_empty() { "index.html" } else { path };
-        let found = match self {
+        let mime = mime(path);
+        if let Some(bytes) = self.file(path) {
+            return Some(Asset {
+                bytes,
+                mime,
+                gzipped: false,
+            });
+        }
+        if let Some(packed) = self.file(&format!("{path}.gz")) {
+            if takes_gzip {
+                return Some(Asset {
+                    bytes: packed,
+                    mime,
+                    gzipped: true,
+                });
+            }
+            let mut bytes = Vec::new();
+            flate2::read::GzDecoder::new(&packed[..]).read_to_end(&mut bytes).ok()?;
+            return Some(Asset {
+                bytes: Bytes::from(bytes),
+                mime,
+                gzipped: false,
+            });
+        }
+        (path == "index.html").then(|| Asset {
+            bytes: Bytes::from_static(PLACEHOLDER.as_bytes()),
+            mime: "text/html; charset=utf-8",
+            gzipped: false,
+        })
+    }
+
+    fn file(&self, path: &str) -> Option<Bytes> {
+        match self {
             WebAssets::Embedded => EMBEDDED
                 .iter()
                 .find(|(name, _)| *name == path)
@@ -37,15 +72,16 @@ impl WebAssets {
                 }
                 std::fs::read(root.join(relative)).ok().map(Bytes::from)
             }
-        };
-        match found {
-            Some(bytes) => Some((bytes, mime(path))),
-            None if path == "index.html" => {
-                Some((Bytes::from_static(PLACEHOLDER.as_bytes()), "text/html; charset=utf-8"))
-            }
-            None => None,
         }
     }
+}
+
+/// One of the web app's files, ready to send.
+pub struct Asset {
+    pub bytes: Bytes,
+    pub mime: &'static str,
+    /// The bytes are gzipped: send `Content-Encoding: gzip`.
+    pub gzipped: bool,
 }
 
 fn mime(path: &str) -> &'static str {

@@ -108,7 +108,7 @@ fn open(cx: &mut TestAppContext) -> Harness {
     let handle = runtime.handle().clone();
     let mut content = None;
     let window = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(backend, &handle, window, cx));
+        let workspace = cx.new(|cx| Workspace::new(backend, kb_app::spawn_on(&handle), window, cx));
         content = Some(workspace.clone());
         gpui_kit::base::Root::new(workspace, window, cx)
     });
