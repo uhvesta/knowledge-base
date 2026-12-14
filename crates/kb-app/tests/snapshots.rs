@@ -87,11 +87,14 @@ impl Snapshots {
         }
         let mut diff = RgbaImage::new(image.width(), image.height());
         let mut changed = 0;
+        let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
         for (x, y, now) in image.enumerate_pixels() {
             let was = expected.get_pixel(x, y);
             let far = now.0.iter().zip(was.0).any(|(a, b)| a.abs_diff(b) > CHANNEL_TOLERANCE);
             if far {
                 changed += 1;
+                (left, top) = (left.min(x), top.min(y));
+                (right, bottom) = (right.max(x), bottom.max(y));
                 diff.put_pixel(x, y, Rgba([230, 30, 30, 255]));
             } else {
                 let [r, g, b, _] = now.0;
@@ -101,7 +104,16 @@ impl Snapshots {
         }
         if changed > PIXEL_TOLERANCE {
             diff.save(output().join(format!("{name}.diff.png"))).unwrap();
-            self.failures.push(format!("{name}: {changed} pixels changed"));
+            // Where on the screen, in the window's own points, so a failure
+            // on CI says which part changed without the pictures.
+            let scale = image.width() / 1280;
+            self.failures.push(format!(
+                "{name}: {changed} pixels changed, within x {}..{} and y {}..{}",
+                left / scale,
+                right / scale + 1,
+                top / scale,
+                bottom / scale + 1
+            ));
         }
     }
 
