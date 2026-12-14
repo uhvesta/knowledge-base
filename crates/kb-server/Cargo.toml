@@ -12,6 +12,7 @@ name = "kb_server"
 
 [dependencies]
 axum.workspace = true
+flate2 = "1.1"
 kb-core = { workspace = true, features = ["git"] }
 notify.workspace = true
 rusqlite.workspace = true
@@ -23,6 +24,7 @@ tokio-stream.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+flate2 = "1.1"
 tempfile.workspace = true
 http-body-util.workspace = true
 tower.workspace = true

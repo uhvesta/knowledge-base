@@ -299,6 +299,28 @@ async fn serves_the_web_app_with_a_fallback_to_index() {
 }
 
 #[tokio::test]
+async fn a_gzipped_file_goes_out_gzipped_or_unpacked() {
+    use std::io::Write;
+    let web = tempfile::tempdir().unwrap();
+    std::fs::write(web.path().join("index.html"), "<html>app</html>").unwrap();
+    let mut packer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    packer.write_all(b"\0asm module").unwrap();
+    std::fs::write(web.path().join("kb_bg.wasm.gz"), packer.finish().unwrap()).unwrap();
+    let s = server_with(WebAssets::Dir(web.path().into()));
+
+    let request = Request::get("/kb_bg.wasm").header(header::ACCEPT_ENCODING, "br, gzip;q=0.9");
+    let (status, headers, body) = s.send(request.body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(headers[header::CONTENT_TYPE], "application/wasm");
+    assert_ne!(body, b"\0asm module");
+
+    let (_, headers, body) = s.send(Request::get("/kb_bg.wasm").body(Body::empty()).unwrap()).await;
+    assert!(headers.get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(body, b"\0asm module");
+}
+
+#[tokio::test]
 async fn without_a_web_build_it_says_how_to_get_one() {
     let s = server();
     let (status, _, body) = s.send(Request::get("/").body(Body::empty()).unwrap()).await;

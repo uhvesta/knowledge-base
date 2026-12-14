@@ -18,14 +18,16 @@ Knowledge Base is a structured markdown store, kept simple on purpose.
 ## Stack
 
 - **Language:** Rust.
-- **UI:** [gpui-fast](https://crates.io/crates/gpui-fast) for the desktop app, with the web UI made to look the same.
+- **UI:** [gpui-fast](https://crates.io/crates/gpui-fast). The web app is the desktop app's own window, built to WebAssembly and drawn on a canvas.
 - **Architecture:** [tca-rs](https://github.com/uhvesta/tca-rs), a Rust implementation of The Composable Architecture (TCA): state, actions, reducers and effects, composed per feature and tested end to end.
 
 ## Layout
 
 - `crates/kb-core`: the vault itself (`knowledge-base-core`). Notes with frontmatter, statuses, links and backlinks, the parent tree, comments, handoffs, the git history and the event log.
 - `crates/kb`: the `kb` command line tool, published as the `knowledge-base` crate (`cargo install knowledge-base` installs the `kb` binary).
-- `crates/kb-app`: the desktop app (`knowledge-base-app`), built with GPUI on tca-rust.
+- `crates/kb-app`: the app's window (`knowledge-base-app`), built with GPUI on tca-rust, and the desktop app around it.
+- `crates/kb-server`: `kb serve`, the web server and JSON API (`knowledge-base-server`).
+- `crates/kb-web`: the same window in the browser (`knowledge-base-web`), reading the vault through `kb serve`.
 
 ## How a vault works
 
@@ -84,7 +86,7 @@ kb serve            # prints http://127.0.0.1:7420/?token=…
 kb serve --open     # and opens it in your browser
 ```
 
-`kb serve` runs the web app and a JSON API for the vault. Edits from the browser are recorded as `human:<you>`, and edits made anywhere else (another editor, `kb` in a terminal, `git pull`) show up in open tabs straight away.
+`kb serve` runs the web app and a JSON API for the vault. The web app is the desktop app's window, with the same screens and shortcuts (⌘ on a Mac, Ctrl elsewhere), running in the browser. Add a note's title after `#` in the address, as in `/#Sync engine design`, to open it first. Edits from the browser are recorded as `human:<you>`, and edits made anywhere else (another editor, `kb` in a terminal, `git pull`) show up in open tabs straight away.
 
 It listens on this computer only, and every API call needs the token in the printed link. `--host 0.0.0.0` makes it reachable from other computers; `--token` or `KB_SERVE_TOKEN` fixes the token instead of making a new one each time.
 
@@ -105,6 +107,19 @@ The API, for scripts that prefer HTTP to the CLI:
 | `POST /api/op` | one change, such as `{"op": "set_status", "note": "Sync", "status": "done"}` |
 
 Errors use the same JSON shape and codes as `kb --json`, with HTTP statuses 404, 409, 422, 403 and 400.
+
+The app's own screens come from `GET /api/screens/library`, `/detail?note=`, `/search?q=`, `/revisions?note=` and `/version?note=&at=`, which return what the desktop app reads from the vault.
+
+Release builds of `kb` carry the web app. From a checkout, build it into `target/web` and serve it from there:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+scripts/build-web.sh
+kb serve --web-dir target/web
+```
+
+`KB_WEB_DIST=target/web cargo build --release -p knowledge-base` builds it into `kb`. The module is about 5.5 MB gzipped, and the browser keeps it for five minutes between visits.
 
 ## The desktop app
 
@@ -138,7 +153,7 @@ Rust 1.100 or newer.
 
 ## Status
 
-The vault, the `kb` CLI, the skill installer, the web server and the desktop app's main screens, history, graph, comments and source editing work. The same screens in the browser are next.
+The vault, the `kb` CLI, the skill installer, the web server, and the app's main screens, history, graph, comments and source editing work, on the desktop and in the browser. Release builds and downloads are next.
 
 ## Contributing
 

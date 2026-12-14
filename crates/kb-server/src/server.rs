@@ -330,6 +330,7 @@ async fn static_file(
     State(state): State<Arc<AppState>>,
     Query(q): Query<TokenQuery>,
     uri: axum::http::Uri,
+    headers: HeaderMap,
 ) -> Response {
     if let Some(token) = q.token {
         if token_matches(&token, &state.token) {
@@ -347,14 +348,43 @@ async fn static_file(
             .into_response();
     }
     let path = uri.path().trim_start_matches('/');
-    match state.web.get(path).or_else(|| state.web.get("index.html")) {
-        Some((bytes, mime)) => {
+    let takes_gzip = headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|coding| {
+            coding
+                .split(';')
+                .next()
+                .is_some_and(|c| c.trim().eq_ignore_ascii_case("gzip"))
+        });
+    match state
+        .web
+        .get(path, takes_gzip)
+        .or_else(|| state.web.get("index.html", takes_gzip))
+    {
+        Some(asset) => {
             let cache = if path.is_empty() || path == "index.html" {
                 "no-cache"
             } else {
                 "public, max-age=300"
             };
-            ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)], bytes).into_response()
+            let mut response = (
+                [
+                    (header::CONTENT_TYPE, asset.mime),
+                    (header::CACHE_CONTROL, cache),
+                    (header::VARY, "Accept-Encoding"),
+                ],
+                asset.bytes,
+            )
+                .into_response();
+            if asset.gzipped {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            }
+            response
         }
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
     }

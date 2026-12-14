@@ -4244,6 +4244,7 @@ name = "knowledge-base-server"
 version = "0.0.1"
 dependencies = [
  "axum",
+ "flate2",
  "http-body-util",
  "knowledge-base-core",
  "notify",

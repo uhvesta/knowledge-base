@@ -36,3 +36,13 @@ similar = "2.7"
 tempfile = "3"
 thiserror = "2"
 ulid = "1"
+
+# The browser build: one module, optimised for size since every visit
+# downloads it. build-web.sh drops its names.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
