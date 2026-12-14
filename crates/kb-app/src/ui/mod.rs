@@ -55,10 +55,24 @@ actions!(
         CopyForAgent
     ]
 );
-actions!(kb_palette, [SelectUp, SelectDown, RunSelected, ClosePalette]);
+actions!(
+    kb_palette,
+    [
+        SelectUp,
+        SelectDown,
+        SelectFirst,
+        SelectLast,
+        SelectPageUp,
+        SelectPageDown,
+        RunSelected,
+        ClosePalette
+    ]
+);
 
 const WORKSPACE: &str = "Workspace";
 const PALETTE: &str = "Palette";
+/// The palette's search field, inside the palette.
+const PALETTE_FIELD: &str = "Palette > Input";
 
 /// The window's sizes, from the mockups.
 pub const TITLEBAR: f32 = 52.;
@@ -99,6 +113,16 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new(primary!("s"), Save, Some(WORKSPACE)),
         KeyBinding::new("up", SelectUp, Some(PALETTE)),
         KeyBinding::new("down", SelectDown, Some(PALETTE)),
+        KeyBinding::new("ctrl-p", SelectUp, Some(PALETTE)),
+        KeyBinding::new("ctrl-n", SelectDown, Some(PALETTE)),
+        KeyBinding::new("shift-tab", SelectUp, Some(PALETTE)),
+        KeyBinding::new("tab", SelectDown, Some(PALETTE)),
+        KeyBinding::new("pageup", SelectPageUp, Some(PALETTE)),
+        KeyBinding::new("pagedown", SelectPageDown, Some(PALETTE)),
+        // Bound on the field itself, so they outrank its own Home and End,
+        // which have nothing to do in a field of one short line.
+        KeyBinding::new("home", SelectFirst, Some(PALETTE_FIELD)),
+        KeyBinding::new("end", SelectLast, Some(PALETTE_FIELD)),
         KeyBinding::new("enter", RunSelected, Some(PALETTE)),
         KeyBinding::new("escape", ClosePalette, Some(PALETTE)),
         KeyBinding::new("escape", Dismiss, Some(WORKSPACE)),
@@ -121,7 +145,11 @@ struct Watched {
 fn palette_only(action: &Action) -> bool {
     matches!(
         action,
-        Action::PaletteQuery(_) | Action::PaletteMove(_) | Action::PaletteHits(..)
+        Action::PaletteQuery(_)
+            | Action::PaletteMove(_)
+            | Action::PaletteSelect(_)
+            | Action::PalettePage(_)
+            | Action::PaletteHits(..)
     )
 }
 
@@ -530,6 +558,7 @@ impl Workspace {
         self.commands = text.starts_with('>');
         let value = text.trim_start_matches('>').to_string();
         self.send(Action::OpenPalette, cx);
+        self.palette.update(cx, |palette, _| palette.opened(window));
         self.query.update(cx, |input, cx| {
             input.set_value(value.clone(), window, cx);
             input.focus(window, cx);

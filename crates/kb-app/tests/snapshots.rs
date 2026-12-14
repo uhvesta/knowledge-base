@@ -319,6 +319,27 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     screen.shoot(snapshots, "palette");
     screen.act(|window, cx| window.press("escape", cx));
 
+    // The commands run past a page: Page Down scrolls to the ninth, and
+    // the pointer, once it moves, picks the row under it.
+    screen.click("search");
+    screen.act(|window, cx| window.input(">", cx));
+    screen.until("the commands", |window, _| window.try_find("palette-count").is_some());
+    screen.act(|window, cx| window.press("pagedown", cx));
+    screen.until("the ninth command", |window, _| {
+        window
+            .try_find(("palette-row", 8usize))
+            .is_some_and(|r| r.selected() == Some(true))
+    });
+    screen.shoot(snapshots, "palette-scrolled");
+    screen.act(|window, cx| window.hover(("palette-row", 5usize), cx));
+    screen.until("the hovered command", |window, _| {
+        window
+            .try_find(("palette-row", 5usize))
+            .is_some_and(|r| r.selected() == Some(true))
+    });
+    screen.shoot(snapshots, "palette-hover");
+    screen.act(|window, cx| window.press("escape", cx));
+
     screen.click("show-comments");
     screen.until("the comments", |window, _| {
         window.try_find("comments").is_some() && window.try_find("show-resolved").is_some()

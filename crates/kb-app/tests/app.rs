@@ -1381,3 +1381,193 @@ fn the_inspector_moves_a_note_and_adds_a_labelled_link(cx: &mut TestAppContext) 
         })
     });
 }
+
+/// Opens the palette's command list, which runs past a page.
+fn open_commands(cx: &mut TestAppContext) -> Harness {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.press(palette_key(), cx));
+    app.act(cx, |window, cx| window.input(">", cx));
+    // The commands list as soon as the > is typed, before any more keys.
+    app.until(cx, "more commands than a page", |window, _| {
+        window.try_find("palette-count").is_some()
+            && window
+                .try_find(("palette-row", 0usize))
+                .and_then(|r| r.label().map(|l| l.starts_with("Set status")))
+                .unwrap_or(false)
+    });
+    app
+}
+
+/// How many rows the palette lists, from its count under the list: the
+/// rows far out of view aren't drawn.
+fn palette_count(app: &Harness, cx: &mut TestAppContext) -> usize {
+    app.act(cx, |window, _| {
+        let label = window.find("palette-count").label().unwrap().to_string();
+        label.rsplit(' ').next().unwrap().parse().unwrap()
+    })
+}
+
+/// The palette row that's selected, and whether all of it shows.
+fn palette_selection(window: &Window) -> (usize, bool) {
+    let rows = window.find("palette-rows").bounds();
+    let selected: Vec<usize> = (0..50usize)
+        .filter(|&n| {
+            window
+                .try_find(("palette-row", n))
+                .is_some_and(|r| r.selected() == Some(true))
+        })
+        .collect();
+    assert_eq!(selected.len(), 1, "one row selected: {selected:?}");
+    let row = window.find(("palette-row", selected[0])).bounds();
+    let shown = row.top() >= rows.top() && row.bottom() <= rows.bottom();
+    (selected[0], shown)
+}
+
+#[track_caller]
+fn until_selected(app: &Harness, cx: &mut TestAppContext, index: usize) {
+    app.until(cx, &format!("row {index} to be selected and in view"), |window, _| {
+        palette_selection(window) == (index, true)
+    });
+}
+
+#[gpui_kit::test]
+fn the_palette_scrolls_to_keep_the_selection_in_view(cx: &mut TestAppContext) {
+    let app = open_commands(cx);
+    let count = palette_count(&app, cx);
+    assert!(count > 12, "{count} commands");
+    // The ninth row shows only its top half, to say there are more, until
+    // the selection gets there.
+    let ninth_cut = app.act(cx, |window, _| {
+        window.find(("palette-row", 8usize)).bounds().bottom() > window.find("palette-rows").bounds().bottom()
+    });
+    assert!(ninth_cut, "the list shows eight rows and a half");
+    for _ in 0..8 {
+        app.act(cx, |window, cx| window.press("down", cx));
+    }
+    until_selected(&app, cx, 8);
+    // Up from the first row goes round to the last, scrolled into view.
+    app.act(cx, |window, cx| window.press("home", cx));
+    until_selected(&app, cx, 0);
+    app.act(cx, |window, cx| window.press("up", cx));
+    until_selected(&app, cx, count - 1);
+    app.act(cx, |window, cx| window.press("down", cx));
+    until_selected(&app, cx, 0);
+    // Enter runs the row picked past the first page.
+    for _ in 0..10 {
+        app.act(cx, |window, cx| window.press("down", cx));
+    }
+    until_selected(&app, cx, 10);
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until(cx, "the palette to close", |window, _| {
+        window.try_find("palette").is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn the_palette_takes_the_usual_list_keys(cx: &mut TestAppContext) {
+    let app = open_commands(cx);
+    let count = palette_count(&app, cx);
+    assert!(count > 12, "{count} commands");
+    let steps: [(&str, usize); 10] = [
+        ("ctrl-n", 1),
+        ("tab", 2),
+        ("ctrl-p", 1),
+        ("shift-tab", 0),
+        ("pagedown", 8),
+        ("pagedown", (16).min(count - 1)),
+        ("pageup", (16).min(count - 1) - 8),
+        ("end", count - 1),
+        ("pagedown", count - 1),
+        ("home", 0),
+    ];
+    for (key, index) in steps {
+        app.act(cx, |window, cx| window.press(key, cx));
+        until_selected(&app, cx, index);
+    }
+    // None of them typed into the field or moved focus away from it.
+    let query = app.act(cx, |window, _| window.find("palette-query").value().map(str::to_string));
+    assert_eq!(query.as_deref(), Some(""));
+    app.act(cx, |window, cx| window.input("board", cx));
+    app.until(cx, "the board command", |window, _| {
+        (0..8usize).any(|n| {
+            window
+                .try_find(("palette-row", n))
+                .is_some_and(|r| r.label() == Some("Show board"))
+        }) && window.try_find("palette-count").is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn hovering_a_palette_row_selects_it_but_a_still_pointer_does_not(cx: &mut TestAppContext) {
+    let app = open_commands(cx);
+    // A little below the row's middle, so that once the list scrolls the
+    // pointer is over a row and not the gap between two.
+    app.act(cx, |window, cx| {
+        let row = window.find(("palette-row", 2usize)).bounds();
+        move_mouse(window, point(row.center().x, row.center().y + px(8.)), cx);
+    });
+    until_selected(&app, cx, 2);
+    // One row picked at a time: the keyboard takes it from the pointer.
+    app.act(cx, |window, cx| window.press("down", cx));
+    until_selected(&app, cx, 3);
+    // The list scrolls under the pointer, which hasn't moved: the
+    // keyboard's row stays picked, even when the window reports the pointer
+    // where it was.
+    for _ in 0..9 {
+        app.act(cx, |window, cx| window.press("down", cx));
+    }
+    until_selected(&app, cx, 12);
+    app.act(cx, |window, cx| {
+        let position = window.mouse_position();
+        let under = (0..50usize).find(|&n| {
+            window
+                .try_find(("palette-row", n))
+                .is_some_and(|r| r.bounds().contains(&position))
+        });
+        assert!(
+            under.is_some_and(|n| n != 12),
+            "another row is under the pointer: {under:?}"
+        );
+        move_mouse(window, position, cx);
+    });
+    until_selected(&app, cx, 12);
+    // Moving it again picks the row under it.
+    app.act(cx, |window, cx| window.hover(("palette-row", 11usize), cx));
+    until_selected(&app, cx, 11);
+}
+
+/// Moves the pointer, as the window reports a move.
+fn move_mouse(window: &mut Window, position: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut App) {
+    window.dispatch_event(
+        gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Default::default(),
+        }),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn the_mouse_wheel_scrolls_the_palette(cx: &mut TestAppContext) {
+    let app = open_commands(cx);
+    let top = |window: &Window| window.find(("palette-row", 0usize)).bounds().top();
+    let before = app.act(cx, |window, _| top(window));
+    app.act(cx, |window, cx| {
+        window.scroll(
+            "palette-rows",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-200.))),
+            cx,
+        )
+    });
+    app.until(cx, "the list to scroll", |window, _| top(window) < before - px(100.));
+    // The ninth row has scrolled into view, and the pointer can pick it.
+    app.act(cx, |window, cx| window.hover(("palette-row", 8usize), cx));
+    app.until(cx, "the ninth row to be selected", |window, _| {
+        window.find(("palette-row", 8usize)).selected() == Some(true)
+    });
+    app.act(cx, |window, cx| window.click(("palette-row", 8usize), cx));
+    app.until(cx, "the palette to close", |window, _| {
+        window.try_find("palette").is_none()
+    });
+}

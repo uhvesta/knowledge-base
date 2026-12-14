@@ -240,6 +240,30 @@ fn the_palette_searches_on_the_server(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_palettes_list_keys_work_on_the_web_too(cx: &mut TestAppContext) {
+    let app = opened(cx);
+    let key = if kb_app::mac_keys() { "cmd-k" } else { "ctrl-k" };
+    app.act(cx, |window, cx| window.press(key, cx));
+    app.until(cx, "the palette", |window, _| window.try_find("palette").is_some());
+    app.act(cx, |window, cx| window.input(">", cx));
+    app.until(cx, "the commands", |window, _| {
+        window.try_find("palette-count").is_some()
+    });
+    let count = |window: &Window| label(window, "palette-count").unwrap_or_default();
+    let total = app.act(cx, |window, _| count(window).rsplit(' ').next().unwrap().to_string());
+    app.act(cx, |window, cx| window.press("end", cx));
+    app.until(cx, "the last command", |window, _| {
+        count(window) == format!("{total} of {total}")
+    });
+    app.act(cx, |window, cx| window.press("pageup", cx));
+    app.act(cx, |window, cx| window.press("ctrl-p", cx));
+    app.until(cx, "a page and a row up", |window, _| {
+        let total: usize = total.parse().unwrap();
+        count(window) == format!("{} of {total}", total - 9)
+    });
+}
+
+#[gpui_kit::test]
 fn history_reads_versions_and_diffs_from_the_server(cx: &mut TestAppContext) {
     let app = opened(cx);
     app.act(cx, |window, cx| window.click("open-history", cx));

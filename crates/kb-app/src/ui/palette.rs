@@ -7,9 +7,20 @@ use gpui_kit::*;
 
 use tca::LocalStore;
 
-use super::{ClosePalette, PALETTE, RunSelected, SelectDown, SelectUp, Watched, Workspace, listener, palette_only};
+use super::{
+    ClosePalette, PALETTE, RunSelected, SelectDown, SelectFirst, SelectLast, SelectPageDown, SelectPageUp, SelectUp,
+    Watched, Workspace, listener, palette_only,
+};
 use crate::assets::icon;
 use crate::model::{Action, Command, ItemKind, PALETTE_ROWS, Pick, Scope, State, palette_items};
+
+/// A row's height, and the gap between rows.
+const ROW: f32 = 36.;
+const ROW_GAP: f32 = 2.;
+const ROWS_PADDING: f32 = 6.;
+/// The list's height at most: eight rows and half of the next, to say
+/// there's more.
+const ROWS_HEIGHT: f32 = ROWS_PADDING + PALETTE_ROWS as f32 * (ROW + ROW_GAP) + ROW / 2.;
 use crate::theme::*;
 
 /// The palette as a view of its own, so that a key typed in it, or a
@@ -21,6 +32,16 @@ pub struct PaletteView {
     workspace: WeakEntity<Workspace>,
     store: LocalStore<Watched>,
     query: Entity<InputState>,
+    /// The list's scroll, which follows the selection.
+    scroll: ScrollHandle,
+    /// Where the pointer was when it last picked a row, so a row that
+    /// scrolls under a still pointer doesn't take the selection from the
+    /// keyboard.
+    mouse: Option<Point<Pixels>>,
+    /// The query and selected row last drawn.
+    shown: Option<(String, usize)>,
+    /// The pointer picked the selected row, which is in view already.
+    hovered: bool,
     _subscription: Subscription,
 }
 
@@ -37,8 +58,21 @@ impl PaletteView {
             workspace,
             store,
             query,
+            scroll: ScrollHandle::new(),
+            mouse: None,
+            shown: None,
+            hovered: false,
             _subscription,
         }
+    }
+
+    /// The palette opened: its list starts at the top, and the pointer
+    /// picks a row once it moves.
+    pub(super) fn opened(&mut self, window: &Window) {
+        self.scroll = ScrollHandle::new();
+        self.mouse = Some(window.mouse_position());
+        self.shown = None;
+        self.hovered = false;
     }
 
     /// Sends a change only the palette shows.
@@ -46,6 +80,40 @@ impl PaletteView {
         debug_assert!(palette_only(&action));
         self.store.send(action);
         cx.notify();
+    }
+
+    fn selected(&self) -> usize {
+        self.store
+            .with_state(|state| state.palette.as_ref().map_or(0, |p| p.selected))
+    }
+
+    /// Scrolls the list just far enough to show all of a row, with the
+    /// list's padding around it, as the keyboard moves the selection.
+    fn follow(&self, index: usize) {
+        let offset = self.scroll.offset();
+        let top = ROWS_PADDING + index as f32 * (ROW + ROW_GAP);
+        let (first, last) = (top - ROWS_PADDING, top + ROW + ROWS_PADDING);
+        let shown = -f32::from(offset.y);
+        let to = if first < shown {
+            first
+        } else if last > shown + ROWS_HEIGHT {
+            last - ROWS_HEIGHT
+        } else {
+            return;
+        };
+        self.scroll.set_offset(point(offset.x, px(-to)));
+    }
+
+    /// The pointer moved over a row: that row is the selected one.
+    fn hover(&mut self, index: usize, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.mouse == Some(event.position) {
+            return;
+        }
+        self.mouse = Some(event.position);
+        if self.selected() != index {
+            self.hovered = true;
+            self.send(Action::PaletteSelect(index), cx);
+        }
     }
 
     /// The palette took a `>` and lists commands.
@@ -73,7 +141,10 @@ impl PaletteView {
                 if !commands && value.starts_with('>') {
                     self.set_commands(true, cx);
                     let rest = value[1..].trim_start().to_string();
-                    input.update(cx, |input, cx| input.set_value(rest, window, cx));
+                    input.update(cx, |input, cx| input.set_value(rest.clone(), window, cx));
+                    // Setting the value tells no one, so the commands list
+                    // here, and not only once the next key comes.
+                    self.send(Action::PaletteQuery(format!(">{rest}")), cx);
                     return;
                 }
                 let query = if commands { format!(">{value}") } else { value };
@@ -101,9 +172,24 @@ impl PaletteView {
 impl Render for PaletteView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commands = self.commands(cx);
+        // The selected row stays in view as the keyboard moves it, or as new
+        // results move it. The pointer picks only a row it can see.
+        let now = self
+            .store
+            .with_state(|state| state.palette.as_ref().map(|p| (p.query.clone(), p.selected)));
+        if now.is_some() && now != self.shown {
+            if let Some((_, selected)) = &now
+                && !self.hovered
+            {
+                self.follow(*selected);
+            }
+            self.shown = now;
+        }
+        self.hovered = false;
         let cx = &*cx;
-        self.store
-            .with_state(|state| view(state, &self.query, commands, &self.workspace, cx).into_any_element())
+        self.store.with_state(|state| {
+            view(state, &self.query, commands, &self.workspace, &self.scroll, cx).into_any_element()
+        })
     }
 }
 
@@ -112,12 +198,14 @@ pub fn view(
     query: &Entity<InputState>,
     commands: bool,
     workspace: &WeakEntity<Workspace>,
+    scroll: &ScrollHandle,
     cx: &Context<PaletteView>,
 ) -> impl IntoElement {
     let selected = state.palette.as_ref().map_or(0, |p| p.selected);
     let pick = state.palette.as_ref().and_then(|p| p.pick);
     let items = palette_items(state);
-    let rows = items.into_iter().take(PALETTE_ROWS).enumerate().map(|(index, item)| {
+    let count = items.len();
+    let rows = items.into_iter().enumerate().map(|(index, item)| {
         let chosen = index == selected;
         let glyph: AnyElement = match &item.kind {
             ItemKind::Command(Command::SetStatus(status) | Command::Open(Scope::Status(status))) => div()
@@ -148,12 +236,12 @@ pub fn view(
             .flex_none()
             .items_center()
             .gap(px(10.))
-            .h(px(36.))
+            .h(px(ROW))
             .px(px(12.))
             .rounded(px(7.))
             .cursor_pointer()
             .when(chosen, |d| d.bg(color(SELECTION)).text_color(color(WHITE)))
-            .when(!chosen, |d| d.hover(|s| s.bg(color(HOVER))))
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| this.hover(index, event, cx)))
             .on_click({
                 let workspace = workspace.clone();
                 move |_, window, cx| {
@@ -201,6 +289,10 @@ pub fn view(
                 .key_context(PALETTE)
                 .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.send(Action::PaletteMove(-1), cx)))
                 .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.send(Action::PaletteMove(1), cx)))
+                .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.send(Action::PaletteSelect(0), cx)))
+                .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.send(Action::PaletteSelect(usize::MAX), cx)))
+                .on_action(cx.listener(|this, _: &SelectPageUp, _, cx| this.send(Action::PalettePage(-1), cx)))
+                .on_action(cx.listener(|this, _: &SelectPageDown, _, cx| this.send(Action::PalettePage(1), cx)))
                 .on_action(listener(workspace, Workspace::run_selected))
                 .on_action(listener(workspace, Workspace::close_palette))
                 .capture_key_down(cx.listener(PaletteView::on_key))
@@ -288,12 +380,15 @@ pub fn view(
                         .aria_label("Results")
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
-                        .p(px(6.))
+                        .gap(px(ROW_GAP))
+                        .p(px(ROWS_PADDING))
+                        .max_h(px(ROWS_HEIGHT))
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
                         .when(empty, |d| {
                             d.child(
                                 div()
-                                    .h(px(36.))
+                                    .h(px(ROW))
                                     .px(px(12.))
                                     .flex()
                                     .items_center()
@@ -324,6 +419,17 @@ pub fn view(
                             Some(Pick::Parent) => "Pick the note to put this one under",
                             Some(Pick::Link) => "Type label: note for a labelled link, like blocked by: Sync",
                             None => "Type a note name to jump, > for commands, # for tags",
+                        })
+                        .when(count > PALETTE_ROWS, |d| {
+                            d.child(
+                                div()
+                                    .id("palette-count")
+                                    .test_support()
+                                    .aria_label(format!("{} of {count}", selected + 1))
+                                    .ml_auto()
+                                    .flex_none()
+                                    .child(format!("{} of {count}", selected + 1)),
+                            )
                         }),
                 ),
         )

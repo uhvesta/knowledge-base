@@ -5,14 +5,21 @@ use std::sync::Arc;
 
 use kb_app::local::LocalBackend;
 use kb_app::model::{
-    Action, App, CommentsView, GraphScope, GraphView, HistoryFilter, ItemKind, Route, Scope, State, palette_items,
+    Action, App, CommentsView, GraphScope, GraphView, HistoryFilter, ItemKind, PALETTE_LIMIT, PALETTE_ROWS, Route,
+    Scope, State, palette_items,
 };
 use kb_core::{Actor, Status, ThreadState, Vault};
 use tca::TestStore;
 
 fn store() -> (tempfile::TempDir, TestStore<App>) {
+    store_with(|_| {})
+}
+
+/// A store over the fixture, with whatever `more` writes beside it.
+fn store_with(more: impl FnOnce(&std::path::Path)) -> (tempfile::TempDir, TestStore<App>) {
     let dir = tempfile::tempdir().unwrap();
     kb_app::fixture::fill(dir.path());
+    more(dir.path());
     let backend = Arc::new(LocalBackend::new(dir.path().to_path_buf(), Actor::Human("jeff".into())));
     let mut store = TestStore::new(State::default(), App::new(backend)).non_exhaustive();
     store.send(Action::Load, |_| {});
@@ -139,6 +146,63 @@ fn matches_in_text_keep_the_picked_row_and_stay_until_the_next_ones_come() {
     // Clearing the field clears them.
     store.send(Action::PaletteQuery(String::new()), |_| {});
     assert!(store.state().palette.as_ref().unwrap().hits.is_empty());
+}
+
+fn selected(store: &TestStore<App>) -> usize {
+    store.state().palette.as_ref().unwrap().selected
+}
+
+#[test]
+fn the_palette_moves_by_rows_by_pages_and_to_either_end() {
+    let (_dir, mut store) = store();
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">".into()), |_| {});
+    let count = palette_items(store.state()).len();
+    assert!(count > 2 * PALETTE_ROWS, "more commands than two pages: {count}");
+
+    // A page down moves a whole page, and stops at the last row.
+    store.send(Action::PalettePage(1), |_| {});
+    assert_eq!(selected(&store), PALETTE_ROWS);
+    store.send(Action::PalettePage(10), |_| {});
+    assert_eq!(selected(&store), count - 1);
+    // A row down from the last wraps round to the first; a page up from
+    // the first stays there.
+    store.send(Action::PaletteMove(1), |_| {});
+    assert_eq!(selected(&store), 0);
+    store.send(Action::PalettePage(-1), |_| {});
+    assert_eq!(selected(&store), 0);
+    store.send(Action::PaletteMove(-1), |_| {});
+    assert_eq!(selected(&store), count - 1);
+    // Home and End, and the pointer, pick a row by its place.
+    store.send(Action::PaletteSelect(0), |_| {});
+    assert_eq!(selected(&store), 0);
+    store.send(Action::PaletteSelect(usize::MAX), |_| {});
+    assert_eq!(selected(&store), count - 1);
+    store.send(Action::PaletteSelect(3), |_| {});
+    assert_eq!(selected(&store), 3);
+    store.send(Action::PaletteRun, |_| {});
+    assert!(
+        store.state().palette.is_none(),
+        "the fourth command ran and closed the palette"
+    );
+}
+
+#[test]
+fn the_palette_lists_many_matches_and_keeps_the_new_note_row() {
+    let (_dir, mut store) = store_with(|root| {
+        for n in 0..80 {
+            let file = format!("---\nid: SPIKE{n:03}\ntitle: Spike {n}\nstatus: inbox\n---\n\n# Spike {n}\n");
+            std::fs::write(root.join(format!("spike-{n}.md")), file).unwrap();
+        }
+    });
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery("spike".into()), |_| {});
+    let items = palette_items(store.state());
+    assert_eq!(items.len(), PALETTE_LIMIT);
+    assert_eq!(items.last().unwrap().label, "New note: spike");
+    // The last of them is a keypress away, past the first page.
+    store.send(Action::PaletteMove(-1), |_| {});
+    assert_eq!(selected(&store), PALETTE_LIMIT - 1);
 }
 
 #[test]

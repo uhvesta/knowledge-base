@@ -404,7 +404,13 @@ pub enum Action {
     ClosePalette,
     SetTable(bool),
     PaletteQuery(String),
+    /// Moves the palette's selection by rows, wrapping round at either end.
     PaletteMove(isize),
+    /// Selects the palette's row at an index, or its last row past the end.
+    PaletteSelect(usize),
+    /// Moves the palette's selection by pages of [`PALETTE_ROWS`], stopping
+    /// at either end.
+    PalettePage(isize),
     PaletteRun,
     PalettePick(usize),
     PaletteHits(String, Vec<SearchHit>),
@@ -506,12 +512,22 @@ pub fn status_label(status: Status) -> &'static str {
     }
 }
 
-/// How many rows the palette shows.
+/// How many rows the palette shows at once, and how far Page Up and Page
+/// Down move.
 pub const PALETTE_ROWS: usize = 8;
 
+/// How many rows the palette lists at most; the rest are a scroll away.
+pub const PALETTE_LIMIT: usize = 50;
+
 /// The palette's rows for its query: commands after `>`, tags after `#`,
-/// notes otherwise.
+/// notes otherwise, [`PALETTE_LIMIT`] at most.
 pub fn palette_items(state: &State) -> Vec<Item> {
+    let mut items = all_items(state);
+    items.truncate(PALETTE_LIMIT);
+    items
+}
+
+fn all_items(state: &State) -> Vec<Item> {
     let Some(palette) = &state.palette else {
         return Vec::new();
     };
@@ -537,7 +553,9 @@ pub fn palette_items(state: &State) -> Vec<Item> {
             detail: format!("in {}", status_label(palette.status.unwrap_or(Status::Inbox))),
             shortcut: "",
         };
-        // Opened from a board column, making a note is the point.
+        // Opened from a board column, making a note is the point. Either
+        // way it stays in the list, however many notes match.
+        items.truncate(PALETTE_LIMIT - 1);
         if palette.status.is_some() {
             items.insert(0, create)
         } else {
@@ -1441,11 +1459,30 @@ impl Reducer for App {
                 self.search(query)
             }
             Action::PaletteMove(by) => {
-                let count = palette_items(state).len().min(PALETTE_ROWS);
+                let count = palette_items(state).len();
                 if let Some(palette) = &mut state.palette
                     && count > 0
                 {
                     palette.selected = (palette.selected as isize + by).rem_euclid(count as isize) as usize;
+                }
+                Effect::none()
+            }
+            Action::PaletteSelect(index) => {
+                let count = palette_items(state).len();
+                if let Some(palette) = &mut state.palette
+                    && count > 0
+                {
+                    palette.selected = index.min(count - 1);
+                }
+                Effect::none()
+            }
+            Action::PalettePage(pages) => {
+                let count = palette_items(state).len();
+                if let Some(palette) = &mut state.palette
+                    && count > 0
+                {
+                    let to = palette.selected as isize + pages * PALETTE_ROWS as isize;
+                    palette.selected = to.clamp(0, count as isize - 1) as usize;
                 }
                 Effect::none()
             }
@@ -1468,12 +1505,7 @@ impl Reducer for App {
                 if let Some(palette) = &mut state.palette {
                     palette.hits = hits;
                 }
-                let moved = picked.and_then(|kind| {
-                    palette_items(state)
-                        .into_iter()
-                        .take(PALETTE_ROWS)
-                        .position(|i| i.kind == kind)
-                });
+                let moved = picked.and_then(|kind| palette_items(state).into_iter().position(|i| i.kind == kind));
                 if let Some(palette) = &mut state.palette {
                     palette.selected = moved.unwrap_or(0);
                 }
