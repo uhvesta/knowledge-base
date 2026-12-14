@@ -1320,7 +1320,7 @@ fn nest_headings(body: &str) -> String {
 }
 
 pub(crate) fn resolve_in<'a>(notes: &'a [StoredNote], query: &str) -> Result<&'a StoredNote, Error> {
-    let q = query.trim();
+    let q = crate::share::link_id(query).unwrap_or(query).trim();
     let lookup = Lookup::new(notes);
     let exact = lookup.find(q);
     match exact.len() {

@@ -8,6 +8,7 @@
 
 mod board;
 mod comments;
+mod copy;
 mod graph;
 mod history;
 mod inspector;
@@ -47,7 +48,10 @@ actions!(
         ShowComments,
         ToggleSource,
         Save,
-        Dismiss
+        Dismiss,
+        CopyMarkdown,
+        CopyLink,
+        CopyForAgent
     ]
 );
 actions!(kb_palette, [SelectUp, SelectDown, RunSelected, ClosePalette]);
@@ -97,6 +101,9 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new("enter", RunSelected, Some(PALETTE)),
         KeyBinding::new("escape", ClosePalette, Some(PALETTE)),
         KeyBinding::new("escape", Dismiss, Some(WORKSPACE)),
+        KeyBinding::new(primary!("shift-c"), CopyMarkdown, Some(WORKSPACE)),
+        KeyBinding::new(primary!("alt-l"), CopyLink, Some(WORKSPACE)),
+        KeyBinding::new(primary!("alt-c"), CopyForAgent, Some(WORKSPACE)),
     ]);
 }
 
@@ -151,6 +158,12 @@ pub struct Workspace {
     source: Option<SourceEditor>,
     /// The inspector's status menu is open.
     status_menu: bool,
+    /// The title bar's Copy menu is open.
+    copy_menu: bool,
+    /// Where the press that last closed the Copy menu from outside was.
+    copy_closed_at: Option<Point<Pixels>>,
+    /// The Copy button says "Copied" for a moment after a copy.
+    copied: Option<Task<()>>,
     /// The inspector's field for a new tag, while it's open.
     tag_input: Option<Entity<InputState>>,
     tag_subscription: Option<Subscription>,
@@ -204,6 +217,9 @@ impl Workspace {
             reply_input: None,
             source: None,
             status_menu: false,
+            copy_menu: false,
+            copy_closed_at: None,
+            copied: None,
             tag_input: None,
             tag_subscription: None,
             titlebar_press: false,
@@ -288,6 +304,29 @@ impl Workspace {
     /// Reads the state.
     pub fn read<T>(&self, read: impl FnOnce(&State) -> T) -> T {
         self.store.with_state(read)
+    }
+
+    /// Puts the open note's markdown, link or agent line on the clipboard,
+    /// and has the Copy button say so for a moment.
+    fn copy(&mut self, what: copy::Copy, cx: &mut Context<Self>) {
+        let text = self.read(|state| {
+            state
+                .open_detail()
+                .map(|detail| what.text(&detail.source, &detail.view.note.id, &detail.view.note.title))
+        });
+        let Some(text) = text else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copy_menu = false;
+        self.copied = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// The open note's blocks, parsed again only when its body changed.
@@ -718,11 +757,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowComments, window, cx| this.toggle_comments(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSource, _, cx| this.toggle_source(cx)))
             .on_action(cx.listener(|this, _: &Save, _, cx| this.save_source(cx)))
+            .on_action(cx.listener(|this, _: &CopyMarkdown, _, cx| this.copy(copy::Copy::Markdown, cx)))
+            .on_action(cx.listener(|this, _: &CopyLink, _, cx| this.copy(copy::Copy::Link, cx)))
+            .on_action(cx.listener(|this, _: &CopyForAgent, _, cx| this.copy(copy::Copy::Agent, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
                 // Escape closes whichever small menu is open, and otherwise
                 // lets the key go on to whatever else wants it.
-                if this.status_menu || this.graph_menu.is_some() {
+                if this.status_menu || this.copy_menu || this.graph_menu.is_some() {
                     this.status_menu = false;
+                    this.copy_menu = false;
                     this.graph_menu = None;
                     cx.notify();
                 } else {
@@ -749,7 +792,7 @@ impl Render for Workspace {
             .text_size(px(13.))
             .line_height(relative(1.25))
             .text_color(color(TEXT))
-            .child(titlebar(&state, window, cx))
+            .child(titlebar(&state, self.copy_menu, self.copied.is_some(), window, cx))
             .child(
                 div()
                     .flex()
@@ -850,7 +893,13 @@ fn toolbar_button(
         )
 }
 
-fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) -> impl IntoElement {
+fn titlebar(
+    state: &State,
+    copy_menu: bool,
+    copied: bool,
+    _window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     let (title, crumbs) = match state.route {
         Route::Board => (
             state.scope.title(),
@@ -990,6 +1039,13 @@ fn titlebar(state: &State, _window: &mut Window, cx: &mut Context<Workspace>) ->
                             .child(crumbs),
                     )
                 }),
+        )
+        .when_some(
+            state
+                .open_detail()
+                .filter(|_| state.route == Route::Note)
+                .map(|d| (d.view.note.id.clone(), d.view.note.title.clone())),
+            |d, (id, title)| d.child(copy::button(copy_menu, copied, &id, &title, cx)),
         )
         .child(div().flex_1())
         .child(

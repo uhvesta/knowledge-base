@@ -243,6 +243,14 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     });
     screen.shoot(snapshots, "note");
 
+    screen.click("copy-button");
+    screen.until("the copy menu", |window, _| window.try_find("copy-menu").is_some());
+    screen.shoot(snapshots, "copy-menu");
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.until("the copy menu to close", |window, _| {
+        window.try_find("copy-menu").is_none()
+    });
+
     screen.click("status-button");
     screen.until("the status menu", |window, _| window.try_find("status-menu").is_some());
     screen.shoot(snapshots, "status-menu");

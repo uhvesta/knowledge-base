@@ -19,6 +19,7 @@ mod view;
 pub mod clock;
 pub mod ops;
 pub mod screens;
+pub mod share;
 
 pub use actor::Actor;
 pub use comments::{Comment, CommentEvent, CommentEventKind, Thread, ThreadState};

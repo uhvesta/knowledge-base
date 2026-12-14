@@ -1145,3 +1145,71 @@ fn the_source_follows_changes_made_outside_the_app(cx: &mut TestAppContext) {
             .is_some_and(|t| t.contains("what a shelved note syncs"))
     });
 }
+
+fn primary(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("cmd-{key}")
+    } else {
+        format!("ctrl-{key}")
+    }
+}
+
+fn clipboard(cx: &mut TestAppContext) -> String {
+    cx.read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("text on the clipboard")
+}
+
+#[gpui_kit::test]
+fn the_copy_menu_copies_the_markdown_a_link_and_an_agent_line(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let id = app.id("Sync engine design");
+
+    app.act(cx, |window, cx| window.click("copy-button", cx));
+    app.until(cx, "the copy menu", |window, _| window.try_find("copy-menu").is_some());
+    app.act(cx, |window, cx| window.click("copy-agent", cx));
+    app.until(cx, "the menu to close", |window, _| {
+        window.try_find("copy-menu").is_none()
+    });
+    let line = clipboard(cx);
+    assert_eq!(line, kb_core::share::agent_prompt("Sync engine design", &id));
+    assert!(line.contains(&format!("kb show {id} --json")), "{line}");
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("copy-button").label(), Some("Copied"));
+    });
+
+    app.act(cx, |window, cx| window.click("copy-button", cx));
+    app.until(cx, "the copy menu", |window, _| window.try_find("copy-menu").is_some());
+    app.act(cx, |window, cx| window.click("copy-link", cx));
+    let link = clipboard(cx);
+    assert_eq!(link, format!("kb://note/{id}"));
+    // kb takes the link wherever it takes a note.
+    assert_eq!(app.vault().resolve(&link).unwrap().summary.title, "Sync engine design");
+
+    // The shortcut copies the whole file, frontmatter and all.
+    app.act(cx, |window, cx| window.press(&primary("shift-c"), cx));
+    app.until(cx, "the markdown on the clipboard", |_, cx| {
+        cx.read_from_clipboard()
+            .and_then(|i| i.text())
+            .is_some_and(|t| t.starts_with("---"))
+    });
+    assert_eq!(clipboard(cx), app.file("Sync engine design"));
+}
+
+#[gpui_kit::test]
+fn escape_and_a_second_press_close_the_copy_menu(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("copy-button", cx));
+    app.until(cx, "the copy menu", |window, _| window.try_find("copy-menu").is_some());
+    app.act(cx, |window, cx| window.press("escape", cx));
+    app.until(cx, "escape to close it", |window, _| {
+        window.try_find("copy-menu").is_none()
+    });
+
+    app.act(cx, |window, cx| window.click("copy-button", cx));
+    app.until(cx, "the copy menu", |window, _| window.try_find("copy-menu").is_some());
+    app.act(cx, |window, cx| window.click("copy-button", cx));
+    app.until(cx, "a second press to close it", |window, _| {
+        window.try_find("copy-menu").is_none()
+    });
+}

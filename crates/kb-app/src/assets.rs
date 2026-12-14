@@ -19,6 +19,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "chevron-right",
     "clock",
     "comment",
+    "copy",
     "graph",
     "history",
     "inspector",
@@ -27,6 +28,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "search",
     "sidebar",
     "terminal",
+    "upload",
 ];
 
 pub struct Assets;
