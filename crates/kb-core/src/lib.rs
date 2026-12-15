@@ -5,6 +5,7 @@
 
 mod actor;
 mod comments;
+pub mod compact;
 mod error;
 mod events;
 mod graph;
@@ -28,14 +29,15 @@ pub mod skills;
 pub use actor::Actor;
 pub use attachments::{Attachment, Kind as AttachmentKind, LinkInfo, Place, Placement};
 pub use comments::{Comment, CommentEvent, CommentEventKind, Thread, ThreadState};
+pub use compact::{CompactError, Compaction};
 pub use error::Error;
 pub use events::{Event, EventKind};
 pub use graph::{BrokenLink, Edge, EdgeSource, Graph, TreeNode};
 pub use history::{Commit, unified_diff};
 pub use links::{BodyLink, body_links};
 pub use note::{
-    COMPACTED_FIELD, FrontmatterLink, LINKS_FIELD, LINKS_HEADING, Note, NoteSummary, PARENT_FIELD, ParseError,
-    RESERVED_FIELDS, TODO_HEADING, Todo, heading_key,
+    FrontmatterLink, LINKS_FIELD, LINKS_HEADING, Note, NoteSummary, PARENT_FIELD, ParseError, RESERVED_FIELDS,
+    TODO_HEADING, Todo, heading_key,
 };
 pub use search::SearchHit;
 pub use status::{Status, UnknownStatus};

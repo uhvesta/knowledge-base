@@ -2095,14 +2095,102 @@ fn the_sidebars_plus_makes_a_note(cx: &mut TestAppContext) {
 fn a_headings_chevron_compacts_its_section_and_opens_it_again(cx: &mut TestAppContext) {
     let app = open(cx);
     app.act(cx, |window, cx| window.click("compact-2", cx));
-    app.until_file(cx, "Sync engine design", "compacted:\n- Commit flow\n");
+    app.until_file(cx, "Sync engine design", "## Commit flow\n\n<!-- kb:compacted -->\n");
     app.until(cx, "the compacted line", |window, _| {
-        window.try_find("compacted-2").is_some() && window.find("compact-2").expanded() == Some(false)
+        window.try_find("compacted-1").is_some() && window.find("compact-2").expanded() == Some(false)
     });
-    // The line it leaves opens the section again.
-    app.act(cx, |window, cx| window.click("compacted-2", cx));
-    app.until(cx, "the section to open", |window, _| {
-        window.try_find("compacted-2").is_none() && window.find("compact-2").expanded() == Some(true)
+    // The line it leaves shows the part to read; the note keeps it
+    // compacted.
+    app.act(cx, |window, cx| window.click("compacted-1", cx));
+    app.until(cx, "the part to show", |window, _| {
+        window.try_find("compacted-1").is_none()
+            && window.find("compact-2").expanded() == Some(true)
+            && window.try_find("uncompact-1").is_some()
     });
-    assert!(!app.file("Sync engine design").contains("compacted"));
+    assert!(app.file("Sync engine design").contains("kb:compacted"));
+    // Its chevron hides it again, and so does Hide.
+    app.act(cx, |window, cx| window.click("compact-2", cx));
+    app.until(cx, "the part to close", |window, _| {
+        window.try_find("compacted-1").is_some()
+    });
+    app.act(cx, |window, cx| window.click("compacted-1", cx));
+    app.act(cx, |window, cx| window.click("hide-compacted-1", cx));
+    app.until(cx, "the part to close", |window, _| {
+        window.try_find("compacted-1").is_some()
+    });
+    // Uncompact puts the text back in the note.
+    app.act(cx, |window, cx| window.click("compacted-1", cx));
+    app.act(cx, |window, cx| window.click("uncompact-1", cx));
+    app.until(cx, "the section to open for good", |window, _| {
+        window.try_find("compaction-1").is_none() && window.find("compact-2").expanded() == Some(true)
+    });
+    app.until(cx, "the note to keep it open", |_, _| {
+        !app.file("Sync engine design").contains("compacted")
+    });
+}
+
+#[gpui_kit::test]
+fn compacting_the_note_hides_it_all_behind_its_summary_and_new_writing_follows(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("compact-note", cx));
+    app.until_file(cx, "Sync engine design", "<!-- kb:compacted -->");
+    app.until(cx, "the whole note compacted", |window, _| {
+        window.try_find("compacted-1").is_some() && window.try_find("compact-2").is_none()
+    });
+    // An agent's summary shows above it, and new writing below it.
+    app.vault()
+        .compact("Sync engine design", None, Some("Commits go through one queue."))
+        .unwrap();
+    app.vault()
+        .append("Sync engine design", "Next", "Try two queues.")
+        .unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    app.until_file(cx, "Sync engine design", "Try two queues.");
+    app.until(cx, "the note still compacted", |window, _| {
+        window.try_find("compacted-1").is_some()
+    });
+    let text = app.file("Sync engine design");
+    assert!(
+        text.contains("> **Compacted:** Commits go through one queue."),
+        "{text}"
+    );
+    assert!(
+        text.contains("<!-- kb:/compacted -->\n\n## Next\n\nTry two queues."),
+        "{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_bar_over_the_note_pins_the_heading_youre_scrolled_into(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let rows: String = (1..=60).map(|n| format!("- row {n}\n")).collect();
+    app.vault().append("Sync engine design", "Commit flow", &rows).unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    app.until(cx, "the long section", |window, _| {
+        // Open questions moved down past the new rows.
+        window.try_find("compact-6").is_none()
+    });
+    app.act(cx, |window, _| assert!(window.try_find("pinned-heading").is_none()));
+    app.act(cx, |window, cx| {
+        window.scroll(
+            "note-scroll",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-900.))),
+            cx,
+        )
+    });
+    app.until(cx, "the pinned heading", |window, _| {
+        window
+            .try_find("pinned-heading")
+            .is_some_and(|h| h.label().is_some_and(|l| l == "Commit flow"))
+    });
+    // Its chevron compacts the section and scrolls back to the heading.
+    app.act(cx, |window, cx| window.click("pinned-compact", cx));
+    app.until_file(cx, "Sync engine design", "## Commit flow\n\n<!-- kb:compacted -->\n");
+    app.until(cx, "the heading back in view", |window, _| {
+        window.try_find("pinned-heading").is_none() && window.try_find("compacted-1").is_some()
+    });
 }

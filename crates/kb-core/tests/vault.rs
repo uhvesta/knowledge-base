@@ -217,7 +217,7 @@ fn a_note_keeps_an_optional_todo_list() {
 }
 
 #[test]
-fn a_section_compacts_by_its_heading_and_opens_again() {
+fn a_section_compacts_behind_a_summary_and_opens_again() {
     let (_dir, vault) = vault();
     vault
         .create(NewNote {
@@ -226,18 +226,38 @@ fn a_section_compacts_by_its_heading_and_opens_again() {
             ..NewNote::default()
         })
         .unwrap();
-    let change = vault.compact("Run", "results", true).unwrap();
+    let change = vault.compact("Run", Some("results"), Some("Two rows.")).unwrap();
     assert!(change.commit.is_some());
-    assert_eq!(vault.read("run.md").unwrap().note.compacted(), ["Results"]);
-    assert!(vault.compact("Run", "Results", true).unwrap().commit.is_none());
-    let detail = kb_core::screens::detail(&vault, "Run").unwrap();
-    assert_eq!(detail.compacted, ["Results"]);
-    let Err(Error::Invalid(message)) = vault.compact("Run", "Nope", true) else {
+    let body = vault.read("run.md").unwrap().note.body().to_string();
+    let parts = kb_core::compact::compactions(&body);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].heading.as_deref(), Some("Results"));
+    assert_eq!(parts[0].summary.as_deref(), Some("Two rows."));
+    assert_eq!(parts[0].text(&body), "rows");
+    // The same summary again changes nothing.
+    assert!(
+        vault
+            .compact("Run", Some("Results"), Some("Two rows."))
+            .unwrap()
+            .commit
+            .is_none()
+    );
+    let Err(Error::Invalid(message)) = vault.compact("Run", Some("Nope"), None) else {
         panic!("a missing heading compacts nothing");
     };
     assert!(message.contains("Results, Next"), "{message}");
-    vault.compact("Run", "Results", false).unwrap();
-    assert!(vault.read("run.md").unwrap().note.compacted().is_empty());
+    // New writing under the heading goes after the compacted text.
+    vault.append("Run", "Results", "new rows").unwrap();
+    let body = vault.read("run.md").unwrap().note.body().to_string();
+    assert!(body.contains("<!-- kb:/compacted -->\n\nnew rows"), "{body}");
+    vault.uncompact("Run", "1").unwrap();
+    let body = vault.read("run.md").unwrap().note.body().to_string();
+    assert!(kb_core::compact::compactions(&body).is_empty());
+    assert!(body.contains("## Results\n\nrows\n\nnew rows\n"), "{body}");
+    let Err(Error::Invalid(message)) = vault.uncompact("Run", "1") else {
+        panic!("nothing is compacted");
+    };
+    assert!(message.contains("nothing compacted"), "{message}");
 }
 
 #[test]

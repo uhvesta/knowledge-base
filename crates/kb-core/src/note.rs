@@ -38,11 +38,7 @@ pub fn section(lines: &[&str], heading: &str) -> Option<(usize, usize)> {
 }
 
 /// Fields kb manages itself. Everything else is free metadata.
-/// The frontmatter field that lists the headings whose sections are
-/// compacted: drawn closed, with their text kept in the note.
-pub const COMPACTED_FIELD: &str = "compacted";
-
-pub const RESERVED_FIELDS: [&str; 9] = [
+pub const RESERVED_FIELDS: [&str; 8] = [
     "id",
     "title",
     "type",
@@ -51,7 +47,6 @@ pub const RESERVED_FIELDS: [&str; 9] = [
     "created",
     PARENT_FIELD,
     LINKS_FIELD,
-    COMPACTED_FIELD,
 ];
 
 /// An edge written in the frontmatter `links:` list.
@@ -229,13 +224,6 @@ impl Note {
         string_list(self.frontmatter.get("tags"))
     }
 
-    /// The headings whose sections are compacted, from the frontmatter
-    /// `compacted:` list. The text stays in the file; compacting only draws
-    /// the section closed until it's opened again.
-    pub fn compacted(&self) -> Vec<String> {
-        string_list(self.frontmatter.get(COMPACTED_FIELD))
-    }
-
     /// The text of each `#` heading in the body, outside code blocks.
     pub fn headings(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -257,83 +245,6 @@ impl Note {
             }
         }
         out
-    }
-
-    /// The body with each compacted section's text swapped for one line,
-    /// made by `placeholder` from the heading and how many lines it hides.
-    /// A section runs from its heading to the next heading of the same or a
-    /// higher level.
-    pub fn compact_body(&self, placeholder: impl Fn(&str, usize) -> String) -> String {
-        let keys: Vec<String> = self.compacted().iter().map(|h| heading_key(h)).collect();
-        if keys.is_empty() {
-            return self.body.clone();
-        }
-        let mut out: Vec<String> = Vec::new();
-        let mut fence = false;
-        // The level of the compacted section we're inside, and the lines it hid.
-        let mut hiding: Option<(usize, String, usize)> = None;
-        for line in self.body.lines() {
-            let trimmed = line.trim_start();
-            let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
-            let heading = if fence || is_fence { None } else { heading_level(line) };
-            if is_fence {
-                fence = !fence;
-            }
-            if let Some((at, ref title, count)) = hiding {
-                if heading.is_some_and(|(l, _)| l <= at) {
-                    out.push(placeholder(title, count));
-                    out.push(String::new());
-                    hiding = None;
-                } else {
-                    if !line.trim().is_empty() {
-                        hiding = Some((at, title.clone(), count + 1));
-                    }
-                    continue;
-                }
-            }
-            out.push(line.to_string());
-            if let Some((l, text)) = heading
-                && keys.contains(&heading_key(text))
-            {
-                out.push(String::new());
-                hiding = Some((l, text.trim().to_string(), 0));
-            }
-        }
-        if let Some((_, title, count)) = hiding {
-            out.push(placeholder(&title, count));
-        }
-        let mut text = out.join("\n");
-        if self.body.ends_with('\n') {
-            text.push('\n');
-        }
-        text
-    }
-
-    /// Compacts or opens the section under `heading`. Returns the heading
-    /// as the note writes it, and whether anything changed, or None if the
-    /// note has no such heading.
-    pub fn set_compacted(&mut self, heading: &str, compacted: bool) -> Option<(String, bool)> {
-        let wanted = heading_key(heading);
-        let found = self.headings().into_iter().find(|h| heading_key(h) == wanted)?;
-        let mut current = self.compacted();
-        let had = current.iter().any(|h| heading_key(h) == wanted);
-        if had == compacted {
-            return Some((found, false));
-        }
-        if compacted {
-            current.push(found.clone());
-        } else {
-            current.retain(|h| heading_key(h) != wanted);
-        }
-        if current.is_empty() {
-            self.remove(COMPACTED_FIELD);
-        } else {
-            self.set(
-                COMPACTED_FIELD,
-                Value::Sequence(current.into_iter().map(Value::from).collect()),
-            );
-        }
-        Some((found, true))
     }
 
     /// Adds tags that aren't there yet. Returns the ones added.
@@ -711,7 +622,7 @@ pub struct NoteSummary {
 }
 
 /// A `#` heading line's level and text.
-fn heading_level(line: &str) -> Option<(usize, &str)> {
+pub(crate) fn heading_level(line: &str) -> Option<(usize, &str)> {
     let trimmed = line.trim_start();
     let hashes = trimmed.chars().take_while(|c| *c == '#').count();
     let text = trimmed.get(hashes..)?.strip_prefix(' ')?;
@@ -832,37 +743,6 @@ mod tests {
         assert_eq!(note.remove_link("C", None), 1);
         // The link in the text stays; the emptied section goes.
         assert_eq!(note.body(), "# A\n\nSee [[C]] for more.\n");
-    }
-
-    #[test]
-    fn compacts_sections_by_heading_in_the_frontmatter() {
-        let mut note =
-            Note::parse("---\ntitle: A\n---\n# A\n\n## Data **run**\n\nrows\n\n```\n# not a heading\n```\n").unwrap();
-        assert_eq!(note.headings(), ["A", "Data **run**"]);
-        assert_eq!(
-            note.set_compacted("data RUN", true),
-            Some(("Data **run**".into(), true))
-        );
-        assert_eq!(note.compacted(), ["Data **run**"]);
-        assert!(note.to_markdown().contains("compacted:\n- Data **run**\n"));
-        assert_eq!(
-            note.set_compacted("Data run", true),
-            Some(("Data **run**".into(), false))
-        );
-        assert_eq!(note.set_compacted("not a heading", true), None);
-        assert_eq!(
-            note.set_compacted("## Data run", false),
-            Some(("Data **run**".into(), true))
-        );
-        assert!(!note.to_markdown().contains("compacted"));
-    }
-
-    #[test]
-    fn a_compacted_section_leaves_one_line_in_its_place() {
-        let mut note = Note::parse("---\ntitle: A\n---\n## Run\n\na\n\n### Detail\n\nb\n\n## Next\n\nc\n").unwrap();
-        note.set_compacted("Run", true);
-        let body = note.compact_body(|heading, lines| format!("({heading}: {lines} lines)"));
-        assert_eq!(body, "## Run\n\n(Run: 3 lines)\n\n## Next\n\nc\n");
     }
 
     #[test]

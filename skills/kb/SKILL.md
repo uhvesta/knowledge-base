@@ -1,6 +1,6 @@
 ---
 name: kb
-description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base", or to set or check a note's status (todo, active, shelved, blocked, done, archived). Also use it before starting work that may already have notes, to check what is recorded. For specific jobs, the specialist kb skills build on this one: kb-push (put a doc into kb), kb-pull (read a note and what changed), kb-design-review (review a doc and leave comments), kb-comments (work through comments left on a note), kb-capture (notes for the future), kb-child (child sessions), kb-handoff (pause and resume work) and kb-compact (compact finished sections of a note).
+description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base", or to set or check a note's status (todo, active, shelved, blocked, done, archived). Also use it before starting work that may already have notes, to check what is recorded. For specific jobs, the specialist kb skills build on this one: kb-push (put a doc into kb), kb-pull (read a note and what changed), kb-design-review (review a doc and leave comments), kb-comments (work through comments left on a note), kb-capture (notes for the future), kb-child (child sessions), kb-handoff (pause and resume work) and kb-compact (compact part of a note behind a summary, like compacting a chat).
 ---
 
 # Knowledge Base (`kb`)
@@ -22,7 +22,7 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | Note something for later: an idea, a decision, a lesson, a follow-up | kb-capture |
 | Split part of the work off to a child session, or work as one | kb-child |
 | Shelve work and hand it off, or pick it back up | kb-handoff |
-| Compact finished sections of a note, or open them again | kb-compact |
+| Compact part of a note behind a summary, or open it again | kb-compact |
 
 ## Ground rules
 
@@ -47,7 +47,7 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | Append to a section | `kb note append <note> --section "<heading>" --body - --agent <name>` |
 | Set status | `kb status set <note> <todo\|active\|shelved\|blocked\|done> --agent <name>` |
 | Archive, or bring back | `kb archive <note> --agent <name>`, `kb unarchive <note> --agent <name>`; `kb ls --status archived --json` lists them |
-| Compact a section, or open it again | `kb compact <note> "<heading>" --agent <name>`, `kb uncompact <note> "<heading>" --agent <name>`; `kb show <note> --full --json` reads compacted sections (use the kb-compact skill, which asks which sections first) |
+| Compact part of a note, or open it again | `kb compact <note> ["<heading>"] --summary "..." --agent <name>`, `kb uncompact <note> <number or heading> --agent <name>`; `kb show <note> --compacted <n>` reads one compacted part (use the kb-compact skill, which asks what to compact first) |
 | A note's to-do list | `kb todo ls <note> --json`, `kb todo add <note> "<text>"`, `kb todo done <note> <n>`, `kb todo undo <note> <n>`, `kb todo rm <note> <n>` (with `--agent <name>`; items count from 1) |
 | Add tags | `kb tag add <note> <tag> [<tag> ...] --agent <name>` |
 | Link two notes (an edge in the graph) | `kb link <a> <b> [--label "<text>"] --agent <name>` (writes `- [[b]]` or `- label:: [[b]]` under `## Links` in a's text) |
@@ -68,7 +68,7 @@ These skills cover common jobs step by step. They all follow the rules on this p
 - **Status:** new notes start in `todo` unless the user said otherwise. Use `active` for work in progress, `shelved` for paused work, `blocked` when something outside the note must happen first, and `done` when finished. `archived` is for notes the user wants put away; only archive when they ask.
 - **Tags:** two to four, lowercase, reusing existing tags where they fit (`kb ls --json` lists them). Do not invent near-duplicates such as `bug` and `bugs`.
 - **Tree and links:** notes relate in two ways. Give the note one parent, the note it belongs under, so it shows in the right place in the sidebar tree. Then link any other notes it touches. Links live in the markdown, as Obsidian keeps them: any `[[Other note]]` in the text is a link, and `kb link` adds a line under the note's `## Links` heading, `- [[Other note]]` or, with a label, `- blocked by:: [[Other note]]`. A short label such as "blocked by" or "replaces" helps when the relation isn't obvious. Add a parent whenever there is an obvious home, and at least one link when the note clearly relates to others. (Older vaults kept links in a frontmatter `links:` list; they still count, and `kb move-links` moves them into the text.)
-- **Compacted sections:** `kb show` prints a compacted section as one line saying how to read it. Pass `--full` when you need what's in it. Only compact after asking which sections (kb-compact).
+- **Compacted parts:** `kb show` prints a compacted part as its summary and a pointer like `[compacted #2: 40 lines hidden. Read them with kb show "Note" --compacted 2.]`. A summary is a lead: when your answer depends on the detail, chase the pointer and read the part. `--full` prints everything. Only compact after asking what to compact (kb-compact).
 - **To-dos:** a note can carry an optional checklist of what's left, kept as `- [ ]` lines under `## Todo`. Use `kb todo` to add and tick items rather than editing the lines by hand, and tick what you finish.
 - **Metadata:** facts a person would filter on, such as `repo=kb`, `branch=fix/merge`, `pr=142`, `due=2027-01-10`. Keep values short.
 - **Body:** markdown. Lead with what the note is for in one or two sentences. Prefer short sections with headings over one long block. Mermaid diagrams in ```mermaid blocks render in the app.

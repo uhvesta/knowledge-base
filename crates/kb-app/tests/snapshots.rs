@@ -299,12 +299,15 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     // opens it again.
     screen.click("compact-2");
     screen.until("the compacted section", |window, _| {
-        window.try_find("compacted-2").is_some()
+        window.try_find("compacted-1").is_some()
     });
     screen.shoot(snapshots, "note-compacted");
-    screen.click("compacted-2");
-    screen.until("the section to open", |window, _| {
-        window.try_find("compacted-2").is_none()
+    screen.click("compacted-1");
+    screen.until("the part to show", |window, _| window.try_find("compacted-1").is_none());
+    screen.shoot(snapshots, "note-compacted-open");
+    screen.click("uncompact-1");
+    screen.until("the section to open for good", |window, _| {
+        window.try_find("compaction-1").is_none()
     });
 
     screen.click("copy-button");

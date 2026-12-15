@@ -12,6 +12,7 @@ use serde_yaml_ng::Mapping;
 use crate::actor::Actor;
 use crate::attachments::{self, Attachment, Place};
 use crate::comments::{self, CommentEvent, CommentEventKind, Comments, Thread, ThreadState};
+use crate::compact::{self, CompactError};
 use crate::error::Error;
 use crate::events::{Event, EventKind, EventLog};
 use crate::graph::{Graph, Lookup};
@@ -763,39 +764,76 @@ impl Vault {
         self.change_todos(query, "remove", Some(index), |note| note.remove_todo(index))
     }
 
-    /// Compacts the section under one of a note's headings, or opens it
-    /// again. The text stays in the note; the app and the web app draw the
-    /// section closed until someone opens it.
-    pub fn compact(&self, query: &str, heading: &str, compacted: bool) -> Result<Change, Error> {
+    /// Compacts part of a note the way a chat compacts its history: the
+    /// section under `heading`, or with no heading everything so far, goes
+    /// out of sight behind an optional summary. The text stays in the note,
+    /// and new writing goes after it. Compacting a compacted part again
+    /// changes its summary.
+    pub fn compact(&self, query: &str, heading: Option<&str>, summary: Option<&str>) -> Result<Change, Error> {
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         self.check_open(&stored)?;
-        let Some((heading, changed)) = stored.note.set_compacted(heading, compacted) else {
-            let headings = stored.note.headings();
-            return Err(Error::Invalid(if headings.is_empty() {
-                format!("{} has no headings to compact.", stored.summary.title)
-            } else {
-                format!(
-                    "{} has no heading \"{}\". Its headings: {}.",
-                    stored.summary.title,
-                    heading.trim(),
-                    headings.join(", ")
-                )
-            }));
-        };
-        if !changed {
+        let title = stored.summary.title.clone();
+        let body = compact::compact(stored.note.body(), heading, summary, &title).map_err(|error| match error {
+            CompactError::NoHeading(headings) if headings.is_empty() => Error::Invalid(format!(
+                "{title} has no headings. Leave the heading out to compact the whole note."
+            )),
+            CompactError::NoHeading(headings) => Error::Invalid(format!(
+                "{title} has no heading \"{}\". Its headings: {}.",
+                heading.unwrap_or_default().trim(),
+                headings.join(", ")
+            )),
+            CompactError::Empty => Error::Invalid(match heading {
+                Some(heading) => format!("\"{}\" in {title} has nothing under it to compact.", heading.trim()),
+                None => format!("{title} has nothing to compact."),
+            }),
+            CompactError::Inside(part) => Error::Invalid(format!(
+                "\"{}\" in {title} is inside compacted part {}. Uncompact that first.",
+                heading.unwrap_or_default().trim(),
+                part.name()
+            )),
+            CompactError::NoCompaction(_) => Error::Invalid(format!("{title} has nothing compacted.")),
+        })?;
+        if body == stored.note.body() {
             return Ok(Change::unchanged(stored));
         }
-        let event = self.event(
-            &stored,
-            EventKind::Edited {
-                title: stored.summary.title.clone(),
-            },
-        );
-        let verb = if compacted { "compact" } else { "uncompact" };
-        let message = format!("{verb}: {} ({heading})", stored.summary.title);
+        stored.note.set_body(body);
+        let event = self.event(&stored, EventKind::Edited { title: title.clone() });
+        let message = match heading {
+            Some(heading) => format!("compact: {title} ({})", heading.trim()),
+            None => format!("compact: {title}"),
+        };
         self.save(stored, None, vec![event], &message)
+    }
+
+    /// Opens a compacted part again, named by its number or its heading:
+    /// its text goes back in place, and its summary goes.
+    pub fn uncompact(&self, query: &str, which: &str) -> Result<Change, Error> {
+        let _lock = self.lock()?;
+        let mut stored = self.resolve(query)?;
+        self.check_write(&stored)?;
+        self.check_open(&stored)?;
+        let title = stored.summary.title.clone();
+        let body = compact::uncompact(stored.note.body(), which).map_err(|error| match error {
+            CompactError::NoCompaction(parts) if parts.is_empty() => {
+                Error::Invalid(format!("{title} has nothing compacted."))
+            }
+            CompactError::NoCompaction(parts) => Error::Invalid(format!(
+                "{title} has no compacted part \"{}\". Its compacted parts: {}.",
+                which.trim(),
+                parts.iter().map(|part| part.name()).collect::<Vec<_>>().join(", ")
+            )),
+            _ => Error::Invalid(format!("{title} has nothing compacted.")),
+        })?;
+        stored.note.set_body(body);
+        let event = self.event(&stored, EventKind::Edited { title: title.clone() });
+        self.save(
+            stored,
+            None,
+            vec![event],
+            &format!("uncompact: {title} ({})", which.trim()),
+        )
     }
 
     fn change_todos(

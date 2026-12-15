@@ -36,7 +36,7 @@ A vault is a folder of markdown files in a git repository, with a `.kb/` folder 
 - **Notes** have YAML frontmatter (`id`, `title`, `type`, `status`, `tags`, `created`, `parent`) plus any other fields, which are the note's metadata.
 - **Status** is one of `todo`, `active`, `shelved`, `blocked`, `done` or `archived`. An archived note is put away: it leaves the tree, the board, the graph, search and `kb ls`, shows only in the app's Archive, and can't be changed until `kb unarchive` brings it back to the status it had. Notes from older versions that say `inbox` read as `todo`.
 - **Links** are free edges between notes, drawn in the graph, and they live in the markdown as Obsidian keeps them: any `[[wikilink]]` or markdown link to a note in the body is a link. `kb link` (and the app's Add link…) writes a line under the note's `## Links` heading, `- [[Spike]]`, or with a label, `- blocked by:: [[Spike]]`. Vaults made before 0.2.9 kept links in a frontmatter `links:` list; those still count, and `kb move-links` moves them into the text.
-- **Compacting:** a heading's section can be compacted, so the app draws it closed behind a chevron and `kb show` prints it as one line, while the text stays in the note. It's for finished work you want kept but out of the way, like an old data run. `kb compact <note> <heading>` and `kb uncompact` change it, `kb show --full` reads everything, and the heading's chevron in the app does the same.
+- **Compacting:** like compacting a chat. Part of a note, a heading's section or everything so far, goes out of sight behind a short summary, and new writing goes after it. The text stays in the note between two markers, so nothing is lost. `kb show` prints the summary and a pointer such as `[compacted #1: 40 lines hidden. Read them with kb show "Note" --compacted 1.]`, so agents chase the pointer when they need the detail. `kb compact <note> [heading] --summary "..."` compacts, `kb uncompact <note> <number|heading>` brings the text back, and `kb show --full` reads everything.
 - **To-dos:** any note can carry an optional checklist, kept as `- [ ]` lines under its `## Todo` heading. `kb todo add`, `done`, `undo` and `rm` change it, and the app ticks it from the inspector.
 - **The tree** comes from each note's one `parent:` field, and is separate from folders on disk. A parent that would make a loop is refused.
 - **History:** every change is a git commit with an `Actor:` trailer (`cli:<machine>`, or `agent:<name> via cli:<machine>`) and a line in `.kb/events/`.
@@ -52,7 +52,7 @@ kb new "Sync engine design" --type project --tag sync
 kb link "Sync conflict" "Spike" --label "blocked by"   # - blocked by:: [[Spike]] under ## Links
 kb todo add "Sync conflict" "Write the merge test"
 kb todo done "Sync conflict" 1
-kb compact "Sync conflict" "Run 1 results"
+kb compact "Sync conflict" "Run 1 results" --summary "B was 12% faster; superseded by Run 3."
 kb move "Sync conflict" --parent "Sync engine design"
 kb status set "Sync conflict" active
 kb find sync --json
@@ -78,7 +78,7 @@ Every command takes `--json`, `--vault <path>` (or `KB_VAULT`), `--agent <name>`
 | `kb-capture` | want an idea, a decision, a lesson or a follow-up noted for the future. |
 | `kb-child` | want part of the work split off to a child session, with a brief it starts from and a result it writes back. |
 | `kb-handoff` | want work shelved with a handoff, or picked back up. It asks where the handoff should go first. |
-| `kb-compact` | want finished sections of a note, like an old data run, compacted out of the way but kept. It asks which sections first, and opens them again with `kb uncompact`. |
+| `kb-compact` | want part of a note, like an old data run, compacted the way a chat compacts: kept, out of sight, behind a specific summary. It asks what to compact first, reads compacted parts when it needs the detail, and opens them again with `kb uncompact`. |
 
 `kb install-skills` installs them as a plugin for the agents that have plugins, and as skills for Codex:
 
@@ -185,7 +185,7 @@ The window has the library and the note tree on the left, the note in the middle
 - **The Archive**, at the end of the sidebar's Status list, holds archived notes. Opening one shows it read only, with **Unarchive** to bring it back; nothing else shows them.
 - **Drag** a note in the sidebar onto another note to put it under that note, or onto the **Notes** heading (or the space under the tree) to move it to the top level. A note can't go under one of its own children. This works in the web app too.
 - **Three ways to show a note**, switched at the top right of it. **Rendered** is for reading and commenting: select text to comment on it. **Source preview** (**⌘⇧E**) draws the note the same way, but click a paragraph, heading, list item, quote or code block to edit its markdown where it is, or click under the last block to add a paragraph, and tasks tick. It saves when you click away, on **⌘Enter** or **⌘S**; **Escape** puts it back as it was. **Source** (**⌘E**, or **Edit source** under a flowchart) is the whole file, frontmatter and all; it saves when you pause typing, on **⌘S**, and when you switch away. These work in the web app too.
-- **Compacting a section:** in Rendered and Source preview, each heading has a chevron in the margin. Clicking it compacts the section under it to one line, "3 blocks compacted · click to open", and clicking that line opens it again. It is saved in the note, so agents see it compacted too.
+- **Compacting:** in Rendered and Source preview, each heading has a chevron in the margin, and **Compact** at the top of the note compacts everything so far. The compacted text leaves one line, "40 lines compacted · click to show", under its summary if it has one. Clicking the line shows the text to read, with **Hide** and **Uncompact**; it stays compacted in the note until you press Uncompact. Agents write summaries with `kb compact --summary`; to write one yourself, add a quote that starts `> **Compacted:**` just above it in Source preview. When you scroll into a long section, a bar pinned at the top shows its heading and chevron.
 - **The inspector** on the right folds: click a section's name (Attachments, Status, Type and tags, To-do, Parent, Links, Backlinks, History) to fold it away, and the app remembers. **To-do** is the note's optional checklist: **Add…** adds an item, a click ticks one. **Links** lists every note this one links to; the ones under its Links heading can be removed there, and the ones in its sentences go when you edit the sentence.
 - **⌘B** (or `⌘\`): hide or show the sidebar, and **⌘I** the inspector. Drag the sidebar's edge to widen it, or double click the edge to put it back; the app keeps its width, which sections are folded and what's hidden for next time.
 - **The sidebar**: type in its filter to narrow the tree to the notes whose titles have those words, and press Enter for the first match. The arrow keys move through the tree, Left and Right fold a note's children or go to its parent or first child, and Enter opens the note. Click Library, Status or Notes to fold the section away, and **+** to make a note.

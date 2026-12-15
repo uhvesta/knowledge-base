@@ -2,6 +2,8 @@
 
 use std::io::Read;
 
+use kb_core::Compaction;
+use kb_core::compact;
 use kb_core::{
     Actor, Change, Commit, Error, Filter, Graph, Handoff, NewNote, Place, Placement, Thread, ThreadState, TreeNode,
     Vault,
@@ -208,7 +210,12 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
             unreachable!("handled before opening a vault")
         }
         Command::New(args) => change(vault.create(new_note(args)?)?, json, "Created"),
-        Command::Show { note, at, full } => show(vault, note, at.as_deref(), *full, json)?,
+        Command::Show {
+            note,
+            at,
+            full,
+            compacted,
+        } => show(vault, note, at.as_deref(), *full, compacted.as_deref(), json)?,
         Command::Ls { status, kind, tag } => {
             let notes = vault.list(&Filter {
                 status: *status,
@@ -255,8 +262,15 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
         }
         Command::Archive { note } => change(vault.archive(note)?, json, "Archived"),
         Command::Unarchive { note } => change(vault.unarchive(note)?, json, "Unarchived"),
-        Command::Compact { note, heading } => change(vault.compact(note, heading, true)?, json, "Compacted"),
-        Command::Uncompact { note, heading } => change(vault.compact(note, heading, false)?, json, "Uncompacted"),
+        Command::Compact { note, heading, summary } => {
+            let summary = summary.as_deref().map(text).transpose()?;
+            change(
+                vault.compact(note, heading.as_deref(), summary.as_deref())?,
+                json,
+                "Compacted",
+            )
+        }
+        Command::Uncompact { note, which } => change(vault.uncompact(note, which)?, json, "Uncompacted"),
         Command::Todo(TodoCommand::Ls { note }) => {
             let stored = vault.resolve(note)?;
             let todos = stored.note.todos();
@@ -654,7 +668,14 @@ fn commits(commits: &[Commit], json: bool) {
     }
 }
 
-fn show(vault: &Vault, query: &str, at: Option<&str>, full: bool, json: bool) -> Result<(), CliError> {
+fn show(
+    vault: &Vault,
+    query: &str,
+    at: Option<&str>,
+    full: bool,
+    compacted: Option<&str>,
+    json: bool,
+) -> Result<(), CliError> {
     if let Some(rev) = at {
         let stored = vault.resolve(query)?;
         let text = vault.note_at(&stored, rev)?.ok_or_else(|| Error::NotFound {
@@ -665,38 +686,63 @@ fn show(vault: &Vault, query: &str, at: Option<&str>, full: bool, json: bool) ->
         } else {
             print!("{text}");
         }
-    } else if json {
+        return Ok(());
+    }
+    let mut stored = vault.resolve(query)?;
+    let title = stored.summary.title.clone();
+    let parts = compact::compactions(stored.note.body());
+    if let Some(which) = compacted {
+        let part = compact::find(stored.note.body(), which).map_err(|_| {
+            Error::Invalid(if parts.is_empty() {
+                format!("{title} has nothing compacted.")
+            } else {
+                format!(
+                    "{title} has no compacted part \"{}\". Its compacted parts: {}.",
+                    which.trim(),
+                    parts.iter().map(Compaction::name).collect::<Vec<_>>().join(", ")
+                )
+            })
+        })?;
+        let text = part.text(stored.note.body()).to_string();
+        if json {
+            output::json(&json!({ "note": stored.summary, "compaction": part, "text": text }));
+        } else {
+            println!("{text}");
+        }
+        return Ok(());
+    }
+    let short = (!full).then(|| pointers(&title, stored.note.body()));
+    if json {
         let mut view = vault.view(query)?;
-        let stored = vault.resolve(&view.note.id)?;
-        if !full {
-            view.body = compact_body(&stored);
+        if let Some(short) = short {
+            view.body = short;
         }
         let files = vault.attachments(&view.note.id)?;
         let mut value = serde_json::to_value(&view).unwrap_or_default();
         if let Some(map) = value.as_object_mut() {
             map.insert("attachments".into(), serde_json::to_value(&files).unwrap_or_default());
-            map.insert("compacted".into(), json!(stored.note.compacted()));
+            map.insert("compactions".into(), json!(parts));
         }
         output::json(&value);
     } else {
-        let mut stored = vault.resolve(query)?;
-        if !full {
-            let body = compact_body(&stored);
-            stored.note.set_body(body);
+        if let Some(short) = short {
+            stored.note.set_body(short);
         }
         print!("{}", stored.note.to_markdown());
     }
     Ok(())
 }
 
-/// A note's text with its compacted sections each down to one line that
-/// says how to read them.
-fn compact_body(stored: &kb_core::StoredNote) -> String {
-    let title = stored.summary.title.clone();
-    stored.note.compact_body(|heading, lines| {
+/// A note's text with each compacted part's text down to one line that
+/// says what's there and how to read it.
+fn pointers(title: &str, body: &str) -> String {
+    compact::shorten(body, |part| {
         format!(
-            "> Compacted: {lines} {} hidden. `kb show \"{title}\" --full` reads them; `kb uncompact \"{title}\" \"{heading}\"` opens the section.",
-            if lines == 1 { "line" } else { "lines" }
+            "[compacted #{}: {} {} hidden. Read them with `kb show \"{title}\" --compacted {}`.]",
+            part.number,
+            part.lines,
+            if part.lines == 1 { "line" } else { "lines" },
+            part.number
         )
     })
 }

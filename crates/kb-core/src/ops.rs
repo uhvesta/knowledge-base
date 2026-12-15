@@ -50,11 +50,19 @@ pub enum Op {
         note: String,
         index: usize,
     },
-    /// Compacts the section under a heading, or opens it.
+    /// Compacts the section under a heading, or with none everything so
+    /// far, behind an optional summary.
     Compact {
         note: String,
-        heading: String,
-        compacted: bool,
+        #[serde(default)]
+        heading: Option<String>,
+        #[serde(default)]
+        summary: Option<String>,
+    },
+    /// Opens a compacted part again, by its number or its heading.
+    Uncompact {
+        note: String,
+        which: String,
     },
     /// Takes a note out of the archive, back to its status before.
     Unarchive {
@@ -210,11 +218,10 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
         Op::SetTodo { note, index, done } => change(vault.set_todo(&note, index, done)?),
         Op::RemoveTodo { note, index } => change(vault.remove_todo(&note, index)?),
         Op::Unarchive { note } => change(vault.unarchive(&note)?),
-        Op::Compact {
-            note,
-            heading,
-            compacted,
-        } => change(vault.compact(&note, &heading, compacted)?),
+        Op::Compact { note, heading, summary } => {
+            change(vault.compact(&note, heading.as_deref(), summary.as_deref())?)
+        }
+        Op::Uncompact { note, which } => change(vault.uncompact(&note, &which)?),
         Op::AddTags { note, tags } => change(vault.add_tags(&note, &tags)?),
         Op::RemoveTags { note, tags } => change(vault.remove_tags(&note, &tags)?),
         Op::Link { from, to, label } => change(vault.link(&from, &to, label.as_deref())?),

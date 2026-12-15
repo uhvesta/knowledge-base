@@ -149,9 +149,6 @@ pub struct Detail {
     /// Its to-do list, in order.
     #[serde(default)]
     pub todos: Vec<crate::Todo>,
-    /// The headings whose sections are compacted: drawn closed.
-    #[serde(default)]
-    pub compacted: Vec<String>,
 }
 
 /// One commit of a note, with how many of its lines it changed.
@@ -290,7 +287,6 @@ pub fn detail(vault: &Vault, note: &str) -> Result<Detail, Error> {
         source: stored.note.to_markdown(),
         attachments: vault.attachments_of(stored)?,
         todos: stored.note.todos(),
-        compacted: stored.note.compacted(),
     })
 }
 

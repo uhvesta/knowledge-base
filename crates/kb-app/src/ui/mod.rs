@@ -220,6 +220,8 @@ struct Parsed {
     blocks: Rc<Vec<Block>>,
     /// Where each block's markdown is in the body.
     ranges: Vec<std::ops::Range<usize>>,
+    /// Its compacted parts, by block.
+    regions: Rc<Vec<note::Region>>,
 }
 
 pub struct Workspace {
@@ -262,6 +264,9 @@ pub struct Workspace {
     source: Option<SourceEditor>,
     /// The block of the rendered note being edited in place.
     editing: Option<edit::BlockEditor>,
+    /// The open note's sections: which are opened to read, and where the
+    /// headings were drawn.
+    sections: note::Sections,
     /// The inspector's status menu is open.
     status_menu: bool,
     /// The title bar's Copy menu is open.
@@ -367,6 +372,7 @@ impl Workspace {
             reply_input: None,
             source: None,
             editing: None,
+            sections: note::Sections::default(),
             status_menu: false,
             copy_menu: false,
             copy_closed_at: None,
@@ -619,12 +625,14 @@ impl Workspace {
             return self.parsed.as_ref().map(|p| p.blocks.clone());
         };
         let (blocks, ranges) = markdown::parse_with_ranges(&body);
+        let regions = Rc::new(note::regions(&body, &ranges, &blocks));
         let blocks = Rc::new(blocks);
         self.parsed = Some(Parsed {
             id,
             body,
             blocks: blocks.clone(),
             ranges,
+            regions,
         });
         Some(blocks)
     }
@@ -1062,7 +1070,19 @@ impl Workspace {
                 };
                 let source = self.source.as_ref().map(|e| &e.input);
                 attachments::pictures(state, &mut self.pictures);
-                note::view(state, blocks, &marks, source, self.editing.as_ref(), &self.pictures, cx).into_any_element()
+                let regions = self.parsed.as_ref().map(|p| p.regions.clone()).unwrap_or_default();
+                note::view(
+                    state,
+                    blocks,
+                    &marks,
+                    source,
+                    self.editing.as_ref(),
+                    &self.pictures,
+                    &regions,
+                    &self.sections,
+                    cx,
+                )
+                .into_any_element()
             }
         };
         div()

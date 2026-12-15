@@ -660,25 +660,56 @@ fn a_note_keeps_a_todo_list_and_links_in_its_text() {
 }
 
 #[test]
-fn a_section_compacts_and_uncompacts_by_its_heading() {
+fn a_section_compacts_behind_a_summary_with_a_pointer_to_the_rest() {
     let dir = vault();
     ok(dir.path(), &["new", "Run", "--json"]);
     ok(dir.path(), &["todo", "add", "Run", "check the rows", "--json"]);
-    ok(dir.path(), &["compact", "Run", "todo", "--json"]);
+    ok(
+        dir.path(),
+        &[
+            "compact",
+            "Run",
+            "todo",
+            "--summary",
+            "One check, still open.",
+            "--json",
+        ],
+    );
     let text = std::fs::read_to_string(dir.path().join("run.md")).unwrap();
-    assert!(text.contains("compacted:\n- Todo\n"), "{text}");
+    assert!(
+        text.contains("> **Compacted:** One check, still open.\n\n<!-- kb:compacted -->\n"),
+        "{text}"
+    );
     let shown = ok(dir.path(), &["show", "Run", "--json"]);
-    assert_eq!(shown["compacted"][0], "Todo");
+    assert_eq!(shown["compactions"][0]["number"], 1);
+    assert_eq!(shown["compactions"][0]["heading"], "Todo");
+    assert_eq!(shown["compactions"][0]["summary"], "One check, still open.");
     let body = shown["body"].as_str().unwrap();
     assert!(
-        body.contains("Compacted: 1 line hidden") && !body.contains("check the rows"),
+        body.contains("One check, still open.")
+            && body.contains("[compacted #1: 1 line hidden. Read them with `kb show \"Run\" --compacted 1`.]")
+            && !body.contains("check the rows"),
         "{body}"
     );
+    let part = kb_in(dir.path(), &["show", "Run", "--compacted", "1"], None);
+    assert!(part.stdout.contains("check the rows"), "{}", part.stdout);
     let full = ok(dir.path(), &["show", "Run", "--full", "--json"]);
     assert!(full["body"].as_str().unwrap().contains("check the rows"));
-    ok(dir.path(), &["uncompact", "Run", "Todo", "--json"]);
+    // The whole note compacts too, and new writing goes after it.
+    let all = kb_in(
+        dir.path(),
+        &["compact", "Run", "--summary", "-", "--json"],
+        Some("All of it."),
+    );
+    assert_eq!(all.code, 0, "{}", all.stderr);
     let text = std::fs::read_to_string(dir.path().join("run.md")).unwrap();
-    assert!(!text.contains("compacted"), "{text}");
+    assert!(text.contains("> **Compacted:** All of it."), "{text}");
+    ok(dir.path(), &["uncompact", "Run", "1", "--json"]);
+    let text = std::fs::read_to_string(dir.path().join("run.md")).unwrap();
+    assert!(!text.contains("kb:compacted"), "{text}");
+    assert!(text.contains("- [ ] check the rows"), "{text}");
     let bad = kb_in(dir.path(), &["compact", "Run", "Missing", "--json"], None);
+    assert_ne!(bad.code, 0);
+    let bad = kb_in(dir.path(), &["show", "Run", "--compacted", "4"], None);
     assert_ne!(bad.code, 0);
 }

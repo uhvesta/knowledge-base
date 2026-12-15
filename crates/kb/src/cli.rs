@@ -50,10 +50,13 @@ pub(crate) enum Command {
         /// Show the note as it was at this commit.
         #[arg(long, value_name = "COMMIT")]
         at: Option<String>,
-        /// Include compacted sections in full. Without it each one shows
-        /// as a single line.
-        #[arg(long)]
+        /// Include compacted parts in full. Without it each one shows as
+        /// its summary and a line that says how to read it.
+        #[arg(long, conflicts_with = "compacted")]
         full: bool,
+        /// Print only one compacted part's text, by its number or heading.
+        #[arg(long, value_name = "NUMBER|HEADING")]
+        compacted: Option<String>,
     },
     /// List notes, optionally filtered. Archived notes show only with
     /// --status archived.
@@ -81,15 +84,30 @@ pub(crate) enum Command {
     Archive { note: String },
     /// Take a note out of the archive, back to the status it had before.
     Unarchive { note: String },
-    /// Compact the section under one of a note's headings: the app and the
-    /// web app draw it closed behind a chevron, and `kb show --compact`
-    /// leaves it out. The text stays in the note, so `kb uncompact` brings
-    /// it back. Use it to set aside finished work, like an old data run.
+    /// Compact part of a note, the way a chat compacts its history: the
+    /// section under a heading, or with no heading everything so far, goes
+    /// out of sight behind a summary, and new writing goes after it. The
+    /// text stays in the note: `kb show` prints the summary and a pointer,
+    /// `kb show --compacted N` reads it, and `kb uncompact` brings it back.
+    /// Compacting a compacted part again changes its summary.
     #[command(alias = "fold")]
-    Compact { note: String, heading: String },
-    /// Open a compacted section again.
+    Compact {
+        note: String,
+        /// The heading whose section to compact. Leave it out to compact
+        /// everything in the note so far.
+        heading: Option<String>,
+        /// What the compacted text held: decisions, numbers, open questions
+        /// and where to look. `-` reads it from stdin.
+        #[arg(long, short)]
+        summary: Option<String>,
+    },
+    /// Open a compacted part again, by its number or its heading.
     #[command(alias = "unfold")]
-    Uncompact { note: String, heading: String },
+    Uncompact {
+        note: String,
+        #[arg(value_name = "NUMBER|HEADING")]
+        which: String,
+    },
     /// Add or remove tags.
     #[command(subcommand)]
     Tag(TagCommand),
