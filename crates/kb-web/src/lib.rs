@@ -36,6 +36,10 @@ pub fn start() {
     gpui_kit::platform::single_threaded_web()
         .with_assets(Assets)
         .run(move |cx| {
+            // The browser has no fonts of its own: the app's go in before
+            // gpui-kit looks for its monospace font, and before any text
+            // is laid out.
+            kb_app::fonts::register(cx);
             gpui_kit::init(cx);
             ui::bind_keys(cx);
             let options = WindowOptions {

@@ -21,6 +21,8 @@ gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fas
 gpui-kit-assets = { version = "0.13.0", default-features = false, features = ["gpui-fast"] }
 jiff.workspace = true
 kb-core.workspace = true
+# Only to report fonts the browser build couldn't add.
+log = "0.4"
 pulldown-cmark.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -41,6 +43,8 @@ tokio.workspace = true
 embed-resource = "3.0.12"
 
 [dev-dependencies]
+# The text system the browser build draws with, to test its fonts here.
+gpui-fast-wgpu = "0.1.22"
 axum.workspace = true
 http-body-util.workspace = true
 kb-server.workspace = true

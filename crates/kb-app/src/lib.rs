@@ -6,6 +6,7 @@ pub mod backend;
 pub mod diff;
 #[doc(hidden)]
 pub mod fixture;
+pub mod fonts;
 pub mod format;
 pub mod graph;
 #[cfg(not(target_family = "wasm"))]

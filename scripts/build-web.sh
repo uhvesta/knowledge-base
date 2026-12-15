@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds the browser app into target/web, which `kb serve --web-dir target/web`
 # serves, and which a release build of kb embeds with KB_WEB_DIST=target/web.
+# target/web is under the repository even when CARGO_TARGET_DIR puts cargo's
+# own output elsewhere.
 #
 # Needs the wasm32-unknown-unknown target (rustup target add
 # wasm32-unknown-unknown) and wasm-bindgen-cli at the version in Cargo.lock
@@ -20,7 +22,7 @@ fi
 cargo build --profile web --target wasm32-unknown-unknown -p knowledge-base-web --locked
 rm -rf "$out"
 wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$out" --out-name kb \
-  target/wasm32-unknown-unknown/web/kb_web.wasm
+  "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/web/kb_web.wasm"
 
 cat > "$out/index.html" <<'HTML'
 <!doctype html>

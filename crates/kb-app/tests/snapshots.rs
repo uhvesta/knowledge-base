@@ -230,11 +230,11 @@ impl Screen<'_> {
     }
 }
 
-/// Draws text only with the fonts in `tests/fonts/`, not the system's: the
+/// Draws text only with the fonts in `fonts/`, not the system's: the
 /// same font at another version draws its glyphs a little differently, and
 /// that would change every screen with text on it.
 fn pin_fonts() {
-    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts");
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
     let output = output();
     std::fs::create_dir_all(&output).unwrap();
     let config = output.join("fonts.conf");
