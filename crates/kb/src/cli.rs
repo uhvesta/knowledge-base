@@ -80,7 +80,8 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Status(StatusCommand),
     /// Archive a note: it leaves the tree, the board and the graph, and
-    /// can't be changed until it's unarchived.
+    /// can't be changed until it's unarchived. Every note under it has to
+    /// be archived first.
     Archive { note: String },
     /// Take a note out of the archive, back to the status it had before.
     Unarchive { note: String },

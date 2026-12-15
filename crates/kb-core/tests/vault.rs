@@ -167,23 +167,27 @@ fn an_archived_note_leaves_the_tree_and_lists_and_cant_be_changed() {
     new(&vault, "Child");
     vault.move_to("Child", Some("Parent")).unwrap();
     vault.set_status("Parent", Status::Active, None).unwrap();
+    // A note under it has to be archived first.
+    let Err(Error::Invalid(message)) = vault.archive("Parent") else {
+        panic!("a parent archives only after its children");
+    };
+    assert!(message.contains("Child"), "{message}");
+    let Err(Error::Invalid(_)) = vault.set_status("Parent", Status::Archived, None) else {
+        panic!("setting the status is archiving too");
+    };
+    vault.archive("Child").unwrap();
     vault.archive("Parent").unwrap();
-    // Its child moves up to where it was; the archived note is gone.
-    let tree = vault.graph().unwrap().tree();
-    assert_eq!(
-        tree.iter().map(|n| n.note.title.as_str()).collect::<Vec<_>>(),
-        ["Child"]
-    );
-    assert_eq!(vault.graph().unwrap().full_tree().len(), 1);
+    // Both leave the tree and the lists.
+    assert!(vault.graph().unwrap().tree().is_empty());
     let all = vault.list(&Filter::default()).unwrap();
-    assert_eq!(all.len(), 1);
+    assert!(all.is_empty());
     let archived = vault
         .list(&Filter {
             status: Some(Status::Archived),
             ..Filter::default()
         })
         .unwrap();
-    assert_eq!(archived[0].id, parent);
+    assert!(archived.iter().any(|n| n.id == parent));
     for refused in [
         vault.add_tags("Parent", &["x".into()]).map(|_| ()),
         vault.append("Parent", "Notes", "more").map(|_| ()),

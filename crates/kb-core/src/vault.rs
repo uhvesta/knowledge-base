@@ -454,6 +454,9 @@ impl Vault {
         if from == Some(status) {
             return Ok(Change::unchanged(stored));
         }
+        if status == Status::Archived {
+            self.check_children_archived(&stored)?;
+        }
         stored.note.set_status(status);
         let event = self.event(
             &stored,
@@ -467,8 +470,40 @@ impl Vault {
         self.save(stored, None, vec![event], &format!("status: {title} -> {status}"))
     }
 
+    /// A note is archived only after every note under it, so no note is
+    /// left under one that's out of sight.
+    fn check_children_archived(&self, stored: &StoredNote) -> Result<(), Error> {
+        let notes = self.notes()?;
+        let graph = Graph::build(&notes);
+        let under = graph.descendants(&stored.summary.id);
+        let mut open: Vec<&str> = notes
+            .iter()
+            .filter(|n| under.contains(&n.summary.id) && n.summary.status != Status::Archived)
+            .map(|n| n.summary.title.as_str())
+            .collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        open.sort_unstable();
+        let count = open.len();
+        let names = if count > 5 {
+            format!("{} and {} more", open[..5].join(", "), count - 5)
+        } else {
+            open.join(", ")
+        };
+        Err(Error::Invalid(format!(
+            "{} has {} under it that {} archived: {names}. Archive {} first, or move {} out from under it.",
+            stored.summary.title,
+            if count == 1 { "a note" } else { "notes" },
+            if count == 1 { "isn't" } else { "aren't" },
+            if count == 1 { "it" } else { "them" },
+            if count == 1 { "it" } else { "them" },
+        )))
+    }
+
     /// Archives a note: it leaves the tree, the board and the graph, and
-    /// can't be changed until it's unarchived.
+    /// can't be changed until it's unarchived. Every note under it has to
+    /// be archived first.
     pub fn archive(&self, query: &str) -> Result<Change, Error> {
         self.set_status(query, Status::Archived, None)
     }

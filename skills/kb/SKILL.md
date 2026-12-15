@@ -46,7 +46,7 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | Create a note | `kb new "<title>" --type <type> --body - --agent <name>` (body on stdin) |
 | Append to a section | `kb note append <note> --section "<heading>" --body - --agent <name>` |
 | Set status | `kb status set <note> <todo\|active\|shelved\|blocked\|done> --agent <name>` |
-| Archive, or bring back | `kb archive <note> --agent <name>`, `kb unarchive <note> --agent <name>`; `kb ls --status archived --json` lists them |
+| Archive, or bring back | `kb archive <note> --agent <name>`, `kb unarchive <note> --agent <name>`; `kb ls --status archived --json` lists them. Every note under a note has to be archived before it can be |
 | Compact part of a note, or open it again | `kb compact <note> ["<heading>"] --summary "..." --agent <name>`, `kb uncompact <note> <number or heading> --agent <name>`; `kb show <note> --compacted <n>` reads one compacted part (use the kb-compact skill, which asks what to compact first) |
 | A note's to-do list | `kb todo ls <note> --json`, `kb todo add <note> "<text>"`, `kb todo done <note> <n>`, `kb todo undo <note> <n>`, `kb todo rm <note> <n>` (with `--agent <name>`; items count from 1) |
 | Add tags | `kb tag add <note> <tag> [<tag> ...] --agent <name>` |
