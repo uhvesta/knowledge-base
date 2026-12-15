@@ -285,7 +285,7 @@ fn context() -> HeadlessAppContext {
     cx.allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
-        ui::bind_keys(cx);
+        ui::init(cx);
     });
     cx
 }

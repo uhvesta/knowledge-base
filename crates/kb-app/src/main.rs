@@ -46,7 +46,7 @@ fn main() {
 
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
-        ui::bind_keys(cx);
+        ui::init(cx);
         let (quit, open_vault_key) = if cfg!(target_os = "macos") {
             ("cmd-q", "cmd-o")
         } else {

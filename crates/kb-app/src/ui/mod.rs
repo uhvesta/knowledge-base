@@ -136,6 +136,16 @@ pub fn shortcut(key: &str) -> String {
     }
 }
 
+/// Sets the app up after `gpui_kit::init`: its fonts in gpui-kit's theme,
+/// and its keys.
+pub fn init(cx: &mut gpui_kit::App) {
+    // gpui-kit's components draw code in the theme's monospace family, which
+    // it otherwise picks from what each computer has installed; the app's own
+    // keeps the diff view the same on every computer and in the browser.
+    gpui_kit::component::Theme::global_mut(cx).mono_font_family = crate::theme::mono().into();
+    bind_keys(cx);
+}
+
 pub fn bind_keys(cx: &mut gpui_kit::App) {
     cx.bind_keys([
         KeyBinding::new(primary!("k"), OpenPalette, Some(WORKSPACE)),

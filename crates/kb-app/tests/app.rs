@@ -98,7 +98,7 @@ fn open(cx: &mut TestAppContext) -> Harness {
     cx.executor().allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
-        ui::bind_keys(cx);
+        ui::init(cx);
     });
     let dir = tempfile::tempdir().unwrap();
     kb_app::fixture::fill(dir.path());

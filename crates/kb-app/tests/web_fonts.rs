@@ -6,7 +6,16 @@
 use std::sync::Arc;
 
 use gpui_kit::{Font, FontStyle, FontWeight, TextSystem, font, px};
-use kb_app::theme::{mono, sans};
+use kb_app::theme::{OWN_MONO, OWN_SANS};
+
+/// What the browser build asks for, whichever system runs this test.
+fn sans() -> &'static str {
+    OWN_SANS
+}
+
+fn mono() -> &'static str {
+    OWN_MONO
+}
 
 /// The browser's text system, as gpui-fast-web 0.1.22 makes it.
 fn browser_text_system() -> TextSystem {

@@ -41,7 +41,7 @@ pub fn start() {
             // is laid out.
             kb_app::fonts::register(cx);
             gpui_kit::init(cx);
-            ui::bind_keys(cx);
+            ui::init(cx);
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Knowledge Base".into()),

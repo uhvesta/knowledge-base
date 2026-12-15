@@ -67,12 +67,17 @@ pub fn shadow(alpha: f32) -> Hsla {
     gpui_kit::hsla(0., 0., 0., alpha)
 }
 
+/// The interface font on Linux and in the browser, which has it built in.
+pub const OWN_SANS: &str = "Inter";
+/// The code font on Linux and in the browser, which has it built in.
+pub const OWN_MONO: &str = "DejaVu Sans Mono";
+
 /// The interface font.
 pub fn sans() -> &'static str {
     if cfg!(target_os = "macos") {
         ".SystemUIFont"
     } else {
-        "Inter"
+        OWN_SANS
     }
 }
 
@@ -83,7 +88,7 @@ pub fn mono() -> &'static str {
     } else if cfg!(target_os = "windows") {
         "Consolas"
     } else {
-        "DejaVu Sans Mono"
+        OWN_MONO
     }
 }
 
