@@ -2,6 +2,7 @@
 //! keeps note text zstd-compressed for fast search and listing.
 
 pub mod api;
+pub mod codec;
 pub mod index;
 mod server;
 mod web;

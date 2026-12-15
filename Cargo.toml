@@ -26,6 +26,12 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 getrandom = "0.3"
 zstd = "0.13"
+lz4_flex = "0.14"
+base64 = "0.22"
+tar = "0.4"
+sha2 = "0.10"
+flate2 = "1.1"
+ureq = { version = "3.1", default-features = false, features = ["rustls"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }
 jiff = { version = "0.2", features = ["serde"] }

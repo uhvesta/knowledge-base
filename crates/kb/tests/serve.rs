@@ -6,10 +6,17 @@ use std::process::{Child, Command, Stdio};
 
 use serde_json::Value;
 
+/// The folder kb keeps its list of vaults in: never the real one.
+fn home() -> &'static std::path::Path {
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| tempfile::tempdir().unwrap()).path()
+}
+
 fn kb(dir: &std::path::Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_kb"));
     cmd.current_dir(dir)
         .env("HOSTNAME", "test")
+        .env("KB_HOME", home())
         .env_remove("KB_AGENT")
         .env_remove("KB_VAULT")
         .env_remove("KB_SERVE_TOKEN");

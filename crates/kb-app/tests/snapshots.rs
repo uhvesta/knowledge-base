@@ -998,6 +998,7 @@ fn screens_match_their_snapshots() {
                 token: TOKEN.into(),
                 user: "jeff".into(),
                 web: WebAssets::Dir(PathBuf::from("/nonexistent")),
+                cli: None,
             })
             .unwrap()
         };

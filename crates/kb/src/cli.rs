@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use kb_core::Status;
+use serde::{Deserialize, Serialize};
 
 use crate::skills::Agent;
 
@@ -10,7 +11,7 @@ use crate::skills::Agent;
 /// Every command takes `--json` for output that scripts and agents can parse,
 /// and never prompts. Exit codes: 0 ok, 1 other error, 2 not found,
 /// 3 ambiguous, 4 invalid input, 5 refused.
-#[derive(Debug, Parser)]
+#[derive(Debug, Clone, Parser, Serialize, Deserialize)]
 #[command(name = "kb", version, propagate_version = true)]
 pub(crate) struct Cli {
     /// Print JSON instead of text.
@@ -21,9 +22,11 @@ pub(crate) struct Cli {
     #[arg(long, global = true, env = "KB_AGENT", value_name = "NAME")]
     pub(crate) agent: Option<String>,
 
-    /// The vault to use. Defaults to the vault containing the current folder.
-    #[arg(long, global = true, env = "KB_VAULT", value_name = "PATH")]
-    pub(crate) vault: Option<PathBuf>,
+    /// The vault to use: a folder, or a vault's name from `kb vaults`.
+    /// Defaults to the vault containing the current folder, else the
+    /// default vault.
+    #[arg(long, global = true, env = "KB_VAULT", value_name = "VAULT")]
+    pub(crate) vault: Option<String>,
 
     /// Show what would change, as a diff, and change nothing.
     #[arg(long, global = true)]
@@ -33,7 +36,7 @@ pub(crate) struct Cli {
     pub(crate) command: Command,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum Command {
     /// Make a folder a vault (a `.kb/` folder and a git repository).
     Init {
@@ -275,6 +278,37 @@ pub(crate) enum Command {
     /// Without --for, installs for every agent set up on this computer.
     /// Running it again updates what it installed and keeps your edits.
     InstallSkills(InstallSkillsArgs),
+    /// The vaults this computer knows, by name: the global store the app
+    /// and the CLI share. Every vault kb opens is added.
+    Vaults {
+        #[command(subcommand)]
+        command: Option<VaultsCommand>,
+    },
+    /// Settings for every vault on this computer: `kb config` lists them,
+    /// `kb config todos off` switches to-do lists off.
+    Config {
+        /// The setting: todos.
+        key: Option<String>,
+        /// on or off.
+        value: Option<String>,
+    },
+    /// Turn the kb plugin off or on for every coding agent on this
+    /// computer, in one step: `kb plugin off`. Off takes its skills out of
+    /// the agents and stops its hook; on puts them back. With no word, says
+    /// which it is. On another computer: `kb ssh <host> plugin off`.
+    Plugin {
+        /// on, off, or nothing to see which.
+        state: Option<PluginState>,
+    },
+    /// Use this computer's vault from another one over SSH.
+    ///
+    /// Puts a kb that fits the other computer there (in ~/.local/bin),
+    /// shares this vault's server with it through the SSH connection, and
+    /// makes it the default vault there. Then every kb command and agent on
+    /// that computer reads and writes this vault, as many sessions as you
+    /// like. With a command after the host, runs that kb command there
+    /// instead of opening a shell: `kb ssh devbox plugin off`.
+    Ssh(SshArgs),
     /// The kb skills: install, uninstall, status, show.
     #[command(subcommand)]
     Skill(SkillCommand),
@@ -290,7 +324,7 @@ pub(crate) enum Command {
     Hook(HookCommand),
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum HookCommand {
     /// Claude Code's Stop hook. Reads the hook's JSON on stdin; if the agent
     /// read a note this turn and wrote nothing back, prints a decision that
@@ -298,7 +332,7 @@ pub(crate) enum HookCommand {
     Stop,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub(crate) struct InstallSkillsArgs {
     /// The agents to install for. Repeat for more than one.
     #[arg(long = "for", value_name = "AGENT")]
@@ -311,7 +345,7 @@ pub(crate) struct InstallSkillsArgs {
     pub(crate) force: bool,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum SkillCommand {
     /// Install or update kb for your coding agents; the same as `kb install-skills`.
     Install(InstallSkillsArgs),
@@ -335,7 +369,7 @@ pub(crate) enum SkillCommand {
     },
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub(crate) struct NewArgs {
     pub(crate) title: String,
     #[arg(long = "type", value_name = "TYPE")]
@@ -356,7 +390,7 @@ pub(crate) struct NewArgs {
     pub(crate) body: Option<String>,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum NoteCommand {
     /// Add text under a `##` section, creating the section if needed.
     Append {
@@ -376,7 +410,7 @@ pub(crate) enum NoteCommand {
     },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum StatusCommand {
     /// Set the status: todo, active, shelved, blocked, done or archived.
     Set {
@@ -387,7 +421,7 @@ pub(crate) enum StatusCommand {
     },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum TodoCommand {
     /// List a note's to-dos.
     #[command(alias = "list")]
@@ -407,7 +441,45 @@ pub(crate) enum TodoCommand {
     Rm { note: String, number: usize },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+pub(crate) enum VaultsCommand {
+    /// List the known vaults, the one used last first.
+    #[command(alias = "list")]
+    Ls,
+    /// Add a vault: a folder (made a vault if it isn't one), or another
+    /// computer's `kb serve` by its address, such as http://devbox:7777.
+    Add {
+        /// A folder, or a server's address.
+        location: String,
+        /// Its name. Defaults to the folder's name or the server's host.
+        #[arg(long)]
+        name: Option<String>,
+        /// A server's access token. `-` reads it from stdin, which keeps it
+        /// out of the shell's history.
+        #[arg(long, value_name = "TOKEN")]
+        token: Option<String>,
+        /// Make it the vault kb opens when none is named.
+        #[arg(long)]
+        default: bool,
+    },
+    /// Forget a vault. Its folder and notes stay.
+    #[command(alias = "remove")]
+    Rm { name: String },
+    /// Give a vault another name.
+    Rename { name: String, new_name: String },
+    /// Set the vault kb opens outside any vault, or with no name go back
+    /// to the one used last.
+    Default {
+        name: Option<String>,
+        /// Go back to the vault used last.
+        #[arg(long, conflicts_with = "name")]
+        clear: bool,
+    },
+    /// Forget the vaults whose folders are gone.
+    Prune,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum TagCommand {
     Add {
         note: String,
@@ -422,7 +494,7 @@ pub(crate) enum TagCommand {
     },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum MetaCommand {
     /// Set fields as `key=value`. An empty value removes the field.
     Set {
@@ -438,7 +510,7 @@ pub(crate) enum MetaCommand {
     },
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub(crate) struct ShelveArgs {
     pub(crate) title: String,
     /// Two or three sentences: the goal and where it stands.
@@ -463,7 +535,7 @@ pub(crate) struct ShelveArgs {
     pub(crate) body: Option<String>,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum CommentsCommand {
     /// The threads on a note.
     List {
@@ -518,7 +590,7 @@ pub(crate) enum CommentsCommand {
     Log { thread: String },
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
 #[command(args_conflicts_with_subcommands = true)]
 pub(crate) struct ServeCmd {
     #[command(subcommand)]
@@ -527,7 +599,7 @@ pub(crate) struct ServeCmd {
     pub(crate) args: ServeArgs,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum ServeCommand {
     /// Start the server in the background, print its link and return. It
     /// keeps running after you close the terminal, until `kb serve stop`.
@@ -547,7 +619,7 @@ pub(crate) enum ServeCommand {
     },
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub(crate) struct ServeArgs {
     /// Run in the background, as `kb serve start` does.
     #[arg(long, short = 'd')]
@@ -592,4 +664,40 @@ fn parse_lines(value: &str) -> Result<(usize, usize), String> {
         return Err(format!("\"{value}\" ends before it starts."));
     }
     Ok((first, last))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+pub(crate) enum PluginState {
+    On,
+    Off,
+}
+
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub(crate) struct SshArgs {
+    /// The other computer, as you'd give it to ssh: a host, user@host or an
+    /// alias from ~/.ssh/config.
+    pub(crate) host: String,
+    /// The kb command to run there, after `--` if it has options.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "KB_ARGS")]
+    pub(crate) command: Vec<String>,
+    /// The port on the other computer that leads back to this vault.
+    #[arg(long, default_value_t = 7787)]
+    pub(crate) remote_port: u16,
+    /// The vault's name there. Defaults to this vault's name.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) name: Option<String>,
+    /// Use this kb binary there instead of downloading the release that
+    /// fits the other computer.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) binary: Option<PathBuf>,
+    /// Options for ssh, such as `--ssh-option "-p 2222"`. Split on spaces.
+    #[arg(long = "ssh-option", value_name = "OPTIONS", allow_hyphen_values = true)]
+    pub(crate) ssh_options: Vec<String>,
+    /// Set the other computer up and keep the connection open in the
+    /// background with no shell, until `kb ssh <host> --stop`.
+    #[arg(long, conflicts_with = "stop")]
+    pub(crate) detach: bool,
+    /// Close a connection that --detach opened.
+    #[arg(long)]
+    pub(crate) stop: bool,
 }

@@ -3,6 +3,7 @@
 use std::io::Read;
 
 use kb_core::compact;
+use kb_core::global::{self, Global, KnownVault, Location};
 use kb_core::{
     Actor, Change, Commit, Error, Filter, Graph, Handoff, NewNote, Place, Placement, Thread, ThreadState, TreeNode,
     Vault,
@@ -10,8 +11,8 @@ use kb_core::{
 use serde_json::{Value, json};
 
 use crate::cli::{
-    Cli, Command, CommentsCommand, HookCommand, InstallSkillsArgs, MetaCommand, NewArgs, NoteCommand, ShelveArgs,
-    SkillCommand, StatusCommand, TagCommand, TodoCommand,
+    Cli, Command, CommentsCommand, HookCommand, InstallSkillsArgs, MetaCommand, NewArgs, NoteCommand, PluginState,
+    ShelveArgs, SkillCommand, StatusCommand, TagCommand, TodoCommand, VaultsCommand,
 };
 use crate::output;
 use crate::skills::{self, SkillError, Step};
@@ -44,11 +45,25 @@ pub(crate) enum CliError {
 
     #[error("{0}")]
     Attach(String),
+
+    /// A vault's server, or getting to it, failed.
+    #[error("{0}")]
+    Remote(String),
+
+    #[error(transparent)]
+    Ssh(#[from] crate::ssh::SshError),
+
+    /// Another computer ran the command and printed why it failed; exit
+    /// with its code and print nothing more.
+    #[error("exit {0}")]
+    Exit(u8),
 }
 
 impl CliError {
     pub(crate) fn exit_code(&self) -> u8 {
         match self {
+            CliError::Exit(code) => *code,
+            CliError::Vault(Error::UnknownVault { .. }) => 2,
             CliError::Vault(Error::NotFound { .. } | Error::NotAVault { .. })
             | CliError::Skill(SkillError::NoAgents { .. })
             | CliError::NoSkill(_) => 2,
@@ -66,6 +81,7 @@ impl CliError {
     pub(crate) fn code(&self) -> &'static str {
         match self {
             CliError::Vault(Error::NotAVault { .. }) => "not_a_vault",
+            CliError::Vault(Error::UnknownVault { .. }) => "unknown_vault",
             CliError::Vault(Error::NotFound { .. }) => "not_found",
             CliError::Vault(Error::Ambiguous { .. }) => "ambiguous",
             CliError::Vault(Error::Refused(_)) | CliError::Serve(crate::serve::ServeError::Running { .. }) => "refused",
@@ -100,7 +116,7 @@ fn machine() -> String {
     if name.is_empty() { "local".into() } else { name }
 }
 
-fn actor(agent: Option<&str>) -> Actor {
+pub(crate) fn actor(agent: Option<&str>) -> Actor {
     let machine = machine();
     match agent.map(str::trim).filter(|a| !a.is_empty()) {
         Some(name) => Actor::Agent {
@@ -111,13 +127,92 @@ fn actor(agent: Option<&str>) -> Actor {
     }
 }
 
-fn open(cli: &Cli, actor: Actor) -> Result<Vault, CliError> {
-    let mut vault = match &cli.vault {
-        Some(path) => Vault::open(path, actor)?,
-        None => Vault::discover(&std::env::current_dir().map_err(CliError::CurrentDir)?, actor)?,
+/// The vault a command works on: a folder here, or a server.
+pub(crate) enum Target {
+    Folder(Vault),
+    Http(crate::remote::Client),
+}
+
+/// Where `--vault` (or `KB_VAULT`) points, or with neither, the vault
+/// around the current folder, else the default vault.
+fn locate(cli: &Cli, global: Option<&Global>) -> Result<Location, CliError> {
+    let named = cli.vault.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let known = |name: &str| -> Result<Option<KnownVault>, CliError> {
+        Ok(match global {
+            Some(global) => global.find(name)?,
+            None => None,
+        })
     };
-    vault.set_dry_run(cli.dry_run);
-    Ok(vault)
+    Ok(match named {
+        Some(url) if global::is_url(url) => {
+            let token = std::env::var("KB_TOKEN").ok().filter(|t| !t.is_empty());
+            match known(url)? {
+                Some(KnownVault {
+                    location: Location::Http { url, token: kept },
+                    ..
+                }) => Location::Http {
+                    url,
+                    token: token.or(kept),
+                },
+                _ => Location::Http {
+                    url: url.trim_end_matches('/').to_string(),
+                    token,
+                },
+            }
+        }
+        // A folder that's there wins over a vault's name.
+        Some(path) if std::path::Path::new(path).is_dir() => Location::Folder { root: path.into() },
+        Some(name) => match global {
+            Some(global) => global.get(name)?.location,
+            None => Location::Folder { root: name.into() },
+        },
+        None => {
+            let here = std::env::current_dir().map_err(CliError::CurrentDir)?;
+            match kb_core::find_root(&here) {
+                Some(root) => Location::Folder { root },
+                None => match global.map(Global::chosen_default).transpose()?.flatten() {
+                    Some(vault) => vault.location,
+                    None => {
+                        return Err(Error::NotAVault { path: here }.into());
+                    }
+                },
+            }
+        }
+    })
+}
+
+fn open(cli: &Cli, actor: Actor) -> Result<Target, CliError> {
+    let global = Global::open().ok();
+    match locate(cli, global.as_ref())? {
+        Location::Folder { root } => {
+            let mut vault = Vault::open(&root, actor)?;
+            vault.set_dry_run(cli.dry_run);
+            if let Some(global) = &global {
+                // Best effort: a store that can't be written only means the
+                // vault isn't listed.
+                let _ = global.add(vault.root(), None);
+                vault.set_settings(global.settings().unwrap_or_default());
+            }
+            Ok(Target::Folder(vault))
+        }
+        Location::Http { url, token } => {
+            if let Some(global) = &global {
+                let _ = global.add_http(&url, None, None);
+            }
+            Ok(Target::Http(crate::remote::Client::new(&url, token, actor)))
+        }
+    }
+}
+
+/// The vault as a folder here, for commands a server can't run.
+pub(crate) fn open_folder(cli: &Cli, actor: Actor, what: &str) -> Result<Vault, CliError> {
+    match open(cli, actor)? {
+        Target::Folder(vault) => Ok(vault),
+        Target::Http(client) => Err(CliError::Remote(format!(
+            "{what} works on a vault in a folder on this computer, and this one is at {}. Run it on that computer.",
+            client.url
+        ))),
+    }
 }
 
 /// `-` reads from stdin; anything else is the text itself.
@@ -145,7 +240,12 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
     let json = cli.json;
     match &cli.command {
         Command::Init { path } => {
-            let root = match path.clone().or_else(|| cli.vault.clone()) {
+            if path.is_none() && cli.vault.as_deref().is_some_and(global::is_url) {
+                return Err(CliError::Remote(
+                    "a server's vault is made on its own computer: run `kb init` there.".into(),
+                ));
+            }
+            let root = match path.clone().or_else(|| cli.vault.clone().map(Into::into)) {
                 Some(path) => path,
                 None => std::env::current_dir().map_err(CliError::CurrentDir)?,
             };
@@ -154,6 +254,9 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
                 source,
             })?;
             let vault = Vault::init(&root, actor)?;
+            if let Ok(global) = Global::open() {
+                let _ = global.add(vault.root(), None);
+            }
             if json {
                 output::json(&json!({ "vault": vault.root() }));
             } else {
@@ -161,52 +264,86 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
             }
         }
         Command::Whoami => {
-            let vault = open(&cli, actor.clone()).ok().map(|v| v.root().to_path_buf());
+            let global = Global::open().ok();
+            let location = locate(&cli, global.as_ref()).ok();
+            let name = location
+                .as_ref()
+                .and_then(|l| global.as_ref()?.find(&l.to_string()).ok().flatten())
+                .map(|v| v.name);
             if json {
                 output::json(&json!({
                     "actor": actor.to_string(),
                     "agent": cli.agent,
                     "machine": machine(),
-                    "vault": vault,
+                    "vault": location.as_ref().map(|l| l.to_string()),
+                    "vault_name": name,
+                    "provider": location.as_ref().map(|l| match l {
+                        Location::Folder { .. } => "folder",
+                        Location::Http { .. } => "http",
+                    }),
                 }));
             } else {
                 output::line(&actor);
-                match vault {
-                    Some(path) => output::line(format_args!("vault: {}", path.display())),
-                    None => output::line("vault: none here"),
+                match (location, name) {
+                    (Some(location), Some(name)) => output::line(format_args!("vault: {name} ({location})")),
+                    (Some(location), None) => output::line(format_args!("vault: {location}")),
+                    (None, _) => output::line("vault: none here, and no default (`kb vaults` lists them)"),
                 }
             }
         }
         Command::Hook(HookCommand::Stop) => {
             let mut input = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).map_err(CliError::Stdin)?;
+            // `kb plugin off` stops the hook at once, even in sessions that
+            // loaded the plugin before.
+            if !global::settings().plugin {
+                return Ok(());
+            }
             if let Some(decision) = crate::hook::stop(&input) {
-                println!("{decision}");
+                output::line(decision);
             }
         }
         Command::Skill(command) => skill(command, cli.dry_run, json)?,
         Command::InstallSkills(args) => print_steps(&install_skills(args, cli.dry_run)?, json),
         Command::Serve(serve) => {
-            let vault = open(&cli, actor)?;
+            let vault = open_folder(&cli, actor, "kb serve")?;
             crate::serve::command(vault.root(), serve, json)?;
         }
-        command => {
-            let vault = open(&cli, actor)?;
-            with_vault(&vault, command, json)?;
-        }
+        Command::Vaults { command } => vaults(command.as_ref().unwrap_or(&VaultsCommand::Ls), json)?,
+        Command::Config { key, value } => config(key.as_deref(), value.as_deref(), json)?,
+        Command::Plugin { state } => plugin(*state, cli.dry_run, json)?,
+        Command::Ssh(args) => crate::ssh::command(&cli, args)?,
+        command => match open(&cli, actor)? {
+            Target::Folder(vault) => with_vault(&vault, command, json)?,
+            Target::Http(client) => client.run(&cli)?,
+        },
     }
     Ok(())
 }
 
-fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliError> {
-    match command {
+/// Whether `command` works on a vault, rather than on this computer.
+pub(crate) fn on_the_vault(command: &Command) -> bool {
+    !matches!(
+        command,
         Command::Init { .. }
-        | Command::Whoami
-        | Command::Skill(_)
-        | Command::InstallSkills(_)
-        | Command::Serve(_)
-        | Command::Hook(_) => {
-            unreachable!("handled before opening a vault")
+            | Command::Whoami
+            | Command::Skill(_)
+            | Command::InstallSkills(_)
+            | Command::Serve(_)
+            | Command::Hook(_)
+            | Command::Vaults { .. }
+            | Command::Config { .. }
+            | Command::Plugin { .. }
+            | Command::Ssh(_)
+    )
+}
+
+pub(crate) fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliError> {
+    match command {
+        command if !on_the_vault(command) => {
+            return Err(CliError::Remote(
+                "that command is about this computer, not a vault.".into(),
+            ));
         }
         Command::New(args) => change(vault.create(new_note(args)?)?, json, "Created"),
         Command::Show { note, at } => show(vault, note, at.as_deref(), json)?,
@@ -287,7 +424,7 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
             if json {
                 output::json(&json!({ "pill": pill, "text": text }));
             } else {
-                print!("{text}");
+                output::text(text);
             }
         }
         Command::Uncompact { note, pill } => change(vault.uncompact(note, pill)?, json, "Uncompacted"),
@@ -491,10 +628,7 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
                     }
                 }
                 None => {
-                    use std::io::Write;
-                    std::io::stdout()
-                        .write_all(&bytes)
-                        .map_err(|e| CliError::Attach(format!("couldn't write to stdout: {e}")))?;
+                    output::bytes(&bytes);
                 }
             }
         }
@@ -527,7 +661,7 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
             if json {
                 output::json(&diff);
             } else {
-                print!("{}", diff.text);
+                output::text(diff.text);
             }
         }
         Command::Diff { note, at, .. } => {
@@ -536,7 +670,7 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
             if json {
                 output::json(&json!({ "note": stored.summary, "diff": diff }));
             } else {
-                print!("{diff}");
+                output::text(diff);
             }
         }
         Command::Restore { note, at } => change(vault.restore(note, at)?, json, "Restored"),
@@ -628,6 +762,17 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
                 }
             }
         }
+        // Refused above.
+        Command::Init { .. }
+        | Command::Whoami
+        | Command::Skill(_)
+        | Command::InstallSkills(_)
+        | Command::Serve(_)
+        | Command::Hook(_)
+        | Command::Vaults { .. }
+        | Command::Config { .. }
+        | Command::Plugin { .. }
+        | Command::Ssh(_) => unreachable!("not a vault command"),
     }
     Ok(())
 }
@@ -680,7 +825,7 @@ fn change(change: Change, json: bool, verb: &str) {
     }
     match (&change.diff, &change.commit) {
         (Some(diff), _) if diff.is_empty() => output::line("Dry run: nothing would change."),
-        (Some(diff), _) => print!("{diff}"),
+        (Some(diff), _) => output::text(diff),
         (None, Some(commit)) => output::line(format_args!(
             "{verb} {} ({}) in {}",
             summary.title,
@@ -711,7 +856,7 @@ fn show(vault: &Vault, query: &str, at: Option<&str>, json: bool) -> Result<(), 
         if json {
             output::json(&json!({ "note": stored.summary, "at": rev, "text": text }));
         } else {
-            print!("{text}");
+            output::text(text);
         }
         return Ok(());
     }
@@ -727,11 +872,11 @@ fn show(vault: &Vault, query: &str, at: Option<&str>, json: bool) -> Result<(), 
         }
         output::json(&value);
     } else {
-        print!("{}", stored.note.to_markdown());
+        output::text(stored.note.to_markdown());
         // Pills stay closed. Say once how to open one, where it won't mix
         // into the note's text.
         if let Some(pill) = pills.first() {
-            eprintln!(
+            output::warn(format_args!(
                 "[{} compacted: read what's behind a pill with `kb expand \"{}\" {}`.]",
                 match pills.len() {
                     1 => "1 pill is".to_string(),
@@ -739,7 +884,7 @@ fn show(vault: &Vault, query: &str, at: Option<&str>, json: bool) -> Result<(), 
                 },
                 stored.summary.title,
                 pill.id
-            );
+            ));
         }
     }
     Ok(())
@@ -927,7 +1072,7 @@ fn skill(command: &SkillCommand, dry_run: bool, json: bool) -> Result<(), CliErr
             if json {
                 output::json(&json!({ "name": name, "text": text }));
             } else {
-                print!("{text}");
+                output::text(text);
             }
             return Ok(());
         }
@@ -976,4 +1121,214 @@ fn print_steps(steps: &[Step], json: bool) {
             output::line(format_args!("    {note}"));
         }
     }
+}
+
+fn print_vaults(vaults: &[KnownVault], json: bool) {
+    if json {
+        output::json(vaults);
+        return;
+    }
+    if vaults.is_empty() {
+        output::line("No vaults yet. `kb init` makes one, and `kb vaults add` adds a folder or a server.");
+        return;
+    }
+    let width = vaults.iter().map(|v| v.name.chars().count()).max().unwrap_or(0);
+    for vault in vaults {
+        let mut marks = Vec::new();
+        if vault.default {
+            marks.push("default");
+        }
+        if vault.missing {
+            marks.push("missing");
+        }
+        if matches!(vault.location, Location::Http { .. }) {
+            marks.push("server");
+        }
+        let marks = if marks.is_empty() {
+            String::new()
+        } else {
+            format!("  ({})", marks.join(", "))
+        };
+        output::line(format_args!("{:<width$}  {}{marks}", vault.name, vault.location));
+    }
+}
+
+fn vaults(command: &VaultsCommand, json: bool) -> Result<(), CliError> {
+    let global = Global::open()?;
+    match command {
+        VaultsCommand::Ls => print_vaults(&global.vaults()?, json),
+        VaultsCommand::Add {
+            location,
+            name,
+            token,
+            default,
+        } => {
+            let added = if global::is_url(location) {
+                let token = match token.as_deref() {
+                    Some("-") => {
+                        let mut text = String::new();
+                        std::io::stdin().read_to_string(&mut text).map_err(CliError::Stdin)?;
+                        Some(text.trim().to_string())
+                    }
+                    other => other.map(str::to_string),
+                };
+                global.add_http(location, token.as_deref(), name.as_deref())?
+            } else {
+                if token.is_some() {
+                    return Err(Error::Invalid("--token is for a server's address, not a folder.".into()).into());
+                }
+                let root = std::path::PathBuf::from(location);
+                if !root.join(kb_core::KB_DIR).is_dir() {
+                    std::fs::create_dir_all(&root).map_err(|source| Error::Io {
+                        path: root.clone(),
+                        source,
+                    })?;
+                    Vault::init(&root, actor(None))?;
+                }
+                global.add(&root, name.as_deref())?
+            };
+            let added = if *default {
+                global.set_default(Some(&added.name))?.unwrap_or(added)
+            } else {
+                added
+            };
+            if json {
+                output::json(&added);
+            } else {
+                output::line(format_args!("Added {} ({}).", added.name, added.location));
+            }
+        }
+        VaultsCommand::Rm { name } => {
+            let gone = global.remove(name)?;
+            if json {
+                output::json(&gone);
+            } else {
+                output::line(format_args!(
+                    "Forgot {} ({}). Its notes are where they were.",
+                    gone.name, gone.location
+                ));
+            }
+        }
+        VaultsCommand::Rename { name, new_name } => {
+            let renamed = global.rename(name, new_name)?;
+            if json {
+                output::json(&renamed);
+            } else {
+                output::line(format_args!("Renamed it {}.", renamed.name));
+            }
+        }
+        VaultsCommand::Default { name, clear } => {
+            let name = if *clear { None } else { name.as_deref() };
+            match (name, global.set_default(name)?) {
+                (_, Some(vault)) => {
+                    if json {
+                        output::json(&vault);
+                    } else {
+                        output::line(format_args!("{} is the default vault.", vault.name));
+                    }
+                }
+                (None, None) if *clear => {
+                    if json {
+                        output::json(&Value::Null);
+                    } else {
+                        output::line("No default: outside a vault's folder, kb needs --vault.");
+                    }
+                }
+                _ => {
+                    let current = global.chosen_default()?;
+                    if json {
+                        output::json(&current);
+                    } else {
+                        match current {
+                            Some(vault) => output::line(format_args!("{} ({})", vault.name, vault.location)),
+                            None => output::line("No default vault. `kb vaults default <name>` sets one."),
+                        }
+                    }
+                }
+            }
+        }
+        VaultsCommand::Prune => {
+            let gone = global.prune()?;
+            if json {
+                output::json(&gone);
+            } else if gone.is_empty() {
+                output::line("Every vault's folder is still there.");
+            } else {
+                for vault in gone {
+                    output::line(format_args!("Forgot {} ({}).", vault.name, vault.location));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn config(key: Option<&str>, value: Option<&str>, json: bool) -> Result<(), CliError> {
+    let global = Global::open()?;
+    let settings = match (key, value) {
+        (Some(key), Some(value)) => global.set(key, value)?,
+        (Some(key), None) => {
+            let settings = global.settings()?;
+            let name = kb_core::settings::canonical(key).ok_or_else(|| {
+                Error::Invalid(format!(
+                    "there's no setting called `{key}`. The settings are: {}.",
+                    kb_core::settings::KEYS.join(", ")
+                ))
+            })?;
+            let (_, value) = settings
+                .entries()
+                .into_iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_default();
+            if json {
+                output::json(&json!({ name: value }));
+            } else {
+                output::line(value);
+            }
+            return Ok(());
+        }
+        _ => global.settings()?,
+    };
+    if json {
+        output::json(&settings);
+    } else {
+        for (name, value) in settings.entries() {
+            output::line(format_args!("{name} {value}"));
+        }
+    }
+    Ok(())
+}
+
+fn plugin(state: Option<PluginState>, dry_run: bool, json: bool) -> Result<(), CliError> {
+    let global = Global::open()?;
+    let steps = match state {
+        Some(PluginState::Off) => {
+            let steps = kb_core::skills::uninstall(&[], None, dry_run)?;
+            if !dry_run {
+                global.set("plugin", "off")?;
+            }
+            steps
+        }
+        Some(PluginState::On) => {
+            let steps = kb_core::skills::install(&[], None, false, dry_run)?;
+            if !dry_run {
+                global.set("plugin", "on")?;
+            }
+            steps
+        }
+        None => kb_core::skills::status(None)?,
+    };
+    let on = global.settings()?.plugin;
+    if json {
+        output::json(&json!({ "plugin": if on { "on" } else { "off" }, "steps": steps }));
+        return Ok(());
+    }
+    output::line(match (state, on) {
+        (_, true) => "The kb plugin is on for this computer's coding agents.",
+        (_, false) => {
+            "The kb plugin is off: its skills are out of the agents and its hook does nothing. `kb plugin on` puts it back."
+        }
+    });
+    print_steps(&steps, false);
+    Ok(())
 }

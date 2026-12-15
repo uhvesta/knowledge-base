@@ -20,8 +20,11 @@ mod view;
 
 pub mod attachments;
 pub mod clock;
+#[cfg(feature = "global")]
+pub mod global;
 pub mod ops;
 pub mod screens;
+pub mod settings;
 pub mod share;
 #[cfg(not(target_family = "wasm"))]
 pub mod skills;
@@ -41,9 +44,10 @@ pub use note::{
     TODO_HEADING, Todo, heading_key,
 };
 pub use search::SearchHit;
+pub use settings::Settings;
 pub use status::{Status, UnknownStatus};
 pub use vault::{
     AGENTS_FILE, Change, Filter, HANDOFF_SECTION, Handoff, KB_DIR, LinkedNote, NewNote, ResumePack, StoredNote, Vault,
-    latest_handoff, slug,
+    find_root, latest_handoff, slug,
 };
 pub use view::{LinkView, NoteView};

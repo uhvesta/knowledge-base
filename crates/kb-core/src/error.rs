@@ -6,7 +6,9 @@ use crate::status::UnknownStatus;
 /// What can go wrong working with a vault.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("no vault at {path} or any folder above it. Run `kb init` there, or pass --vault.")]
+    #[error(
+        "no vault at {path} or any folder above it, and no default vault. Run `kb init` there, pass --vault with a folder or a name from `kb vaults`, or set one with `kb vaults default <name>`."
+    )]
     NotAVault { path: PathBuf },
 
     #[error("{path} is already a vault.")]
@@ -49,6 +51,9 @@ pub enum Error {
 
     #[error("{0}")]
     Invalid(String),
+
+    #[error("there's no vault called {name}. {}", if known.is_empty() { "No vaults are known yet: `kb vaults add <folder>` adds one.".to_string() } else { format!("The known vaults are {}.", known.join(", ")) })]
+    UnknownVault { name: String, known: Vec<String> },
 
     #[error("refused: {0}")]
     Refused(String),

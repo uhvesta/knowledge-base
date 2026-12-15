@@ -3,7 +3,7 @@
 
 pub(crate) use kb_core::skills::{Kind, Outcome, SKILLS, SkillError, Step};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Agent {
     Claude,
     Codex,

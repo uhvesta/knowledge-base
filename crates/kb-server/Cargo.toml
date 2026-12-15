@@ -13,7 +13,7 @@ name = "kb_server"
 [dependencies]
 axum.workspace = true
 flate2 = "1.1"
-kb-core = { workspace = true, features = ["git"] }
+kb-core = { workspace = true, features = ["git", "global"] }
 notify.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -22,6 +22,8 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 zstd.workspace = true
+lz4_flex.workspace = true
+base64.workspace = true
 
 [dev-dependencies]
 flate2 = "1.1"

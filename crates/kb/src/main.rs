@@ -1,9 +1,11 @@
 mod cli;
 mod hook;
 mod output;
+mod remote;
 mod run;
 mod serve;
 mod skills;
+mod ssh;
 
 use std::process::ExitCode;
 

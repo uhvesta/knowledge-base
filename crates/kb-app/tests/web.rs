@@ -170,6 +170,7 @@ fn open_with(cx: &mut TestAppContext, token: &'static str) -> Harness {
             token: TOKEN.into(),
             user: "jeff".into(),
             web: WebAssets::Dir(PathBuf::from("/nonexistent")),
+            cli: None,
         })
         .unwrap()
     };

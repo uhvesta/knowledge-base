@@ -167,6 +167,9 @@ pub struct Library {
     pub actor: String,
     /// Files changed since the last commit.
     pub uncommitted: usize,
+    /// The settings in use, from the global store.
+    #[serde(default)]
+    pub settings: crate::Settings,
 }
 
 impl Library {
@@ -264,6 +267,7 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
     let stored_notes = vault.notes()?;
     let graph = crate::Graph::build(&stored_notes);
     let mut agent_changes = agent_changes(vault, crate::clock::now() - AGENT_CHANGE_DAY);
+    let todos = vault.settings().todos;
     let notes = stored_notes
         .into_iter()
         .map(|stored| {
@@ -286,7 +290,7 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
                 .then(|| crate::latest_handoff(stored.note.body()))
                 .flatten()
                 .and_then(|entry| Handoff::parse(&entry));
-            let todo = TodoCount::of(&stored.note.todos());
+            let todo = todos.then(|| TodoCount::of(&stored.note.todos())).flatten();
             let agent_change = agent_changes.remove(&stored.summary.id);
             NoteRow {
                 todo,
@@ -312,6 +316,7 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
         branch: vault.branch(),
         actor: vault.actor().to_string(),
         uncommitted: vault.uncommitted()?,
+        settings: vault.settings(),
     })
 }
 
@@ -342,7 +347,11 @@ pub fn detail(vault: &Vault, note: &str) -> Result<Detail, Error> {
         source: stored.note.to_markdown(),
         attachments: vault.attachments_of(stored)?,
         compacted: vault.compacted_of(stored)?,
-        todos: stored.note.todos(),
+        todos: if vault.settings().todos {
+            stored.note.todos()
+        } else {
+            Vec::new()
+        },
     })
 }
 

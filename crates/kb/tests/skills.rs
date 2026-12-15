@@ -14,6 +14,7 @@ fn kb_with(home: &Path, bin: &Path, args: &[&str]) -> (i32, Value) {
         .arg("--json")
         .env("HOME", home)
         .env("USERPROFILE", home)
+        .env("KB_HOME", home.join(".kb-home"))
         .env("KB_AGENT_CLI_PATH", bin)
         .output()
         .unwrap();

@@ -51,6 +51,12 @@ pub enum Op {
         note: String,
         index: usize,
     },
+    /// Changes a setting in the global store, for every vault on this
+    /// computer: `todos` `on` or `off`.
+    Setting {
+        key: String,
+        value: String,
+    },
     /// Compacts the section under a heading, or with none everything so
     /// far, into a pill that says the summary (or the heading). Given
     /// `text`, `lines` or `span` instead, it compacts that run of the body
@@ -255,6 +261,17 @@ fn change(change: Change) -> Value {
     json!({ "note": change.note.summary, "commit": change.commit, "diff": change.diff })
 }
 
+#[cfg(feature = "global")]
+fn setting(key: &str, value: &str) -> Result<Value, Error> {
+    let settings = crate::global::Global::open()?.set(key, value)?;
+    Ok(json!({ "settings": settings }))
+}
+
+#[cfg(not(feature = "global"))]
+fn setting(_key: &str, _value: &str) -> Result<Value, Error> {
+    Err(Error::Invalid("settings can't be changed from here.".into()))
+}
+
 /// Runs one write against the vault and returns what the CLI's `--json`
 /// would print for it.
 pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
@@ -282,6 +299,7 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
         Op::AddTodo { note, text } => change(vault.add_todo(&note, &text)?),
         Op::SetTodo { note, index, done } => change(vault.set_todo(&note, index, done)?),
         Op::RemoveTodo { note, index } => change(vault.remove_todo(&note, index)?),
+        Op::Setting { key, value } => setting(&key, &value)?,
         Op::Unarchive { note } => change(vault.unarchive(&note)?),
         Op::Compact {
             note,

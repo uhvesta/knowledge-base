@@ -193,6 +193,7 @@ fn run(vault: &Path, args: &ServeArgs, json: bool) -> Result<(), ServeError> {
         token: token.clone(),
         user: user.clone(),
         web,
+        cli: Some(crate::remote::handler()),
     };
     let state_files = Files::new(vault);
     let ready = move |bound: SocketAddr| {
@@ -558,4 +559,33 @@ fn open_in_browser(url: &str) {
     if command.arg(url).spawn().is_err() {
         output::line("Couldn't open a browser; open the link above yourself.");
     }
+}
+
+/// The vault's server, started in the background if it isn't running:
+/// where it listens and its token. `kb ssh` shares it with another computer.
+pub(crate) fn ensure_running(vault: &Path) -> Result<(SocketAddr, String), ServeError> {
+    let vault = vault.canonicalize().unwrap_or_else(|_| vault.to_path_buf());
+    let files = Files::new(&vault);
+    if files.running().is_none() {
+        let args = ServeArgs {
+            background: true,
+            detached: false,
+            port: 7420,
+            host: None,
+            token: None,
+            user: None,
+            web_dir: None,
+            open: false,
+        };
+        // Its link has the token in it; kb ssh says what it did instead.
+        let (started, _) = output::catch(|| start(&vault, &args, false));
+        started?;
+    }
+    let running = files.running().ok_or(ServeError::DidNotStart { log: String::new() })?;
+    let token = running
+        .url
+        .split_once("token=")
+        .map(|(_, t)| t.split('&').next().unwrap_or_default().to_string())
+        .unwrap_or_default();
+    Ok((running.address, token))
 }

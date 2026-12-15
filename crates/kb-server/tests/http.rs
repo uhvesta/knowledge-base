@@ -26,6 +26,7 @@ fn server_with(web: WebAssets) -> Server {
         token: TOKEN.into(),
         user: "jeff".into(),
         web,
+        cli: None,
     })
     .unwrap();
     Server { _dir: dir, router }
@@ -408,4 +409,63 @@ async fn an_attached_patch_reads_as_a_diff_and_takes_comments_on_its_lines() {
         error["error"]["message"].as_str().unwrap().contains("fix.patch"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn big_bodies_go_packed_both_ways_and_small_ones_plain() {
+    use kb_server::codec;
+    let s = server();
+    // Varied enough not to pack to nothing, so both sizes are exercised.
+    let body: String = (0..40_000).map(|i| format!("line {i} of the design\n")).collect();
+    let op = json!({ "op": "create", "title": "Big", "body": body }).to_string();
+    let packed = codec::encode("zstd", op.as_bytes()).unwrap();
+    assert!(packed.len() < op.len() / 4);
+    let request = Request::post("/api/op")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_ENCODING, "zstd")
+        .body(Body::from(packed));
+    let (status, _, reply) = s.send(request.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&reply));
+
+    // A big answer: zstd past 256 KiB, whichever the caller lists first.
+    let get = |accept: &'static str| {
+        Request::get("/api/note?note=Big")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::ACCEPT_ENCODING, accept)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, headers, packed) = s.send(get("lz4, zstd")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_ENCODING], "zstd");
+    assert_eq!(headers[header::VARY], "accept-encoding");
+    let note: Value = serde_json::from_slice(&codec::decode(Some("zstd"), &packed).unwrap()).unwrap();
+    assert!(note.to_string().contains("line 39999 of the design"));
+
+    // A middling answer: LZ4 when the caller takes it.
+    let request = Request::get("/api/notes")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(header::ACCEPT_ENCODING, "zstd, lz4");
+    s.op(json!({ "op": "create", "title": "Small" })).await;
+    let (_, headers, small) = s.send(request.body(Body::empty()).unwrap()).await;
+    // Two notes' summaries are under 1 KiB: not worth packing.
+    assert!(headers.get(header::CONTENT_ENCODING).is_none());
+    assert!(serde_json::from_slice::<Value>(&small).is_ok());
+
+    // Without the token, nothing is unpacked or answered.
+    let bomb = codec::encode("zstd", &vec![b'a'; 3_000_000]).unwrap();
+    let request = Request::post("/api/op")
+        .header(header::CONTENT_ENCODING, "zstd")
+        .body(Body::from(bomb));
+    let (status, _, _) = s.send(request.unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // A body that isn't what it says is refused plainly.
+    let request = Request::post("/api/op")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(header::CONTENT_ENCODING, "lz4")
+        .body(Body::from("not lz4 at all"));
+    let (status, _, _) = s.send(request.unwrap()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

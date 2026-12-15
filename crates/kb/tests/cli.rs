@@ -22,11 +22,19 @@ impl Run {
     }
 }
 
+/// The folder kb keeps its list of vaults in, for every test here: never
+/// the real one.
+fn home() -> &'static Path {
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| tempfile::tempdir().unwrap()).path()
+}
+
 fn kb_in(dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
     let mut child = Command::new(env!("CARGO_BIN_EXE_kb"))
         .args(args)
         .current_dir(dir)
         .env("HOSTNAME", "test")
+        .env("KB_HOME", home())
         .env_remove("KB_AGENT")
         .env_remove("KB_VAULT")
         .stdin(Stdio::piped())
@@ -579,6 +587,7 @@ fn writes_from_many_processes_at_once_all_land() {
                 ])
                 .current_dir(d)
                 .env("HOSTNAME", "test")
+                .env("KB_HOME", home())
                 .env_remove("KB_AGENT")
                 .env_remove("KB_VAULT")
                 .stdout(Stdio::null())

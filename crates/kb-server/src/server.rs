@@ -35,6 +35,9 @@ pub struct Options {
     /// The person using the web app; their edits are `human:<user>`.
     pub user: String,
     pub web: WebAssets,
+    /// Runs kb commands sent by kb on other computers (`POST /api/cli`).
+    /// Without it the server takes only the web app's API.
+    pub cli: Option<api::CliHandler>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -71,11 +74,14 @@ struct AppState {
     revision: AtomicU64,
     changes: broadcast::Sender<u64>,
     web: WebAssets,
+    cli: Option<api::CliHandler>,
 }
 
 impl AppState {
     fn vault(&self) -> Result<Vault, Error> {
-        Vault::open(&self.root, Actor::Human(self.user.clone()))
+        let mut vault = Vault::open(&self.root, Actor::Human(self.user.clone()))?;
+        vault.set_settings(kb_core::global::settings());
+        Ok(vault)
     }
 
     /// Re-reads changed files into the index; if anything changed, bumps
@@ -114,6 +120,7 @@ fn build(options: &Options) -> Result<(Router, Arc<AppState>), ServeError> {
         revision: AtomicU64::new(1),
         changes,
         web: options.web.clone(),
+        cli: options.cli.clone(),
     });
     Ok((router(state.clone()), state))
 }
@@ -148,6 +155,16 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/screens/revisions", get(screen_revisions))
         .route("/screens/version", get(screen_version))
         .route("/screens/attachment-diff", get(screen_attachment_diff))
+        .route(
+            "/cli",
+            post(cli).layer(axum::extract::DefaultBodyLimit::max(
+                // A command may carry an attachment, base64 in JSON.
+                kb_core::attachments::MAX_SIZE as usize * 2 + 1024 * 1024,
+            )),
+        )
+        // Packing goes inside the token check, so nobody unpacks a body for
+        // a caller without the token.
+        .route_layer(axum::middleware::from_fn(compression))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .nest("/api", api)
@@ -671,6 +688,97 @@ async fn attach(State(state): State<Arc<AppState>>, Query(q): Query<FileQuery>, 
         Ok(Json(json!({ "note": change.note.summary, "commit": change.commit })))
     })
     .await
+}
+
+/// Runs a kb command from another computer's kb on this vault.
+async fn cli(State(state): State<Arc<AppState>>, body: axum::body::Bytes) -> ApiResult {
+    let Some(handler) = state.cli.clone() else {
+        return Err(ApiError(ApiErrorKind::BadRequest(
+            "this server doesn't run kb commands. Start it with `kb serve`.".into(),
+        )));
+    };
+    let request: api::CliRequest = serde_json::from_slice(&body)
+        .map_err(|e| ApiError(ApiErrorKind::BadRequest(format!("not a kb command: {e}"))))?;
+    blocking(&state, move |s| {
+        let reply = handler(&s.root, request);
+        s.refresh()?;
+        Ok(Json(to_json(reply)))
+    })
+    .await
+}
+
+/// Unpacks request bodies sent as zstd or LZ4, and packs answers worth
+/// packing in whichever of the two the caller takes (see `codec`).
+async fn compression(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    use crate::codec::{self, Accepts};
+    let accepts = request
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(Accepts::parse)
+        .unwrap_or_default();
+    let packed_as = request
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let request = match packed_as {
+        None => request,
+        Some(encoding) => {
+            let (mut parts, body) = request.into_parts();
+            let unpacked = match axum::body::to_bytes(body, codec::MAX_UNPACKED as usize).await {
+                Ok(bytes) => tokio::task::spawn_blocking(move || codec::decode(Some(&encoding), &bytes))
+                    .await
+                    .unwrap_or_else(|e| Err(std::io::Error::other(e))),
+                Err(e) => Err(std::io::Error::other(e)),
+            };
+            match unpacked {
+                Ok(bytes) => {
+                    parts.headers.remove(header::CONTENT_ENCODING);
+                    parts.headers.remove(header::CONTENT_LENGTH);
+                    axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))
+                }
+                Err(e) => {
+                    return ApiError(ApiErrorKind::BadRequest(format!("couldn't unpack the request: {e}")))
+                        .into_response();
+                }
+            }
+        }
+    };
+    let response = next.run(request).await;
+    if accepts == Accepts::default() || response.headers().contains_key(header::CONTENT_ENCODING) {
+        return response;
+    }
+    let kind = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    // Live updates stream; pictures, video and archives are packed already.
+    let packed_already = ["text/event-stream", "image/", "video/", "audio/", "zip", "gzip", "zstd"]
+        .iter()
+        .any(|k| kind.contains(k));
+    if packed_already {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let (encoding, bytes) = tokio::task::spawn_blocking(move || codec::pack(bytes.to_vec(), accepts))
+        .await
+        .unwrap_or_else(|_| (None, Vec::new()));
+    parts
+        .headers
+        .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    if let Some(encoding) = encoding {
+        parts
+            .headers
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+        parts.headers.remove(header::CONTENT_LENGTH);
+    }
+    Response::from_parts(parts, axum::body::Body::from(bytes))
 }
 
 async fn op(State(state): State<Arc<AppState>>, body: axum::body::Bytes) -> ApiResult {

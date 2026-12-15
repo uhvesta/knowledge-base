@@ -118,6 +118,7 @@ fn open(cx: &mut TestAppContext) -> Harness {
         token: TOKEN.into(),
         user: "sam".into(),
         web: kb_server::WebAssets::Dir("/nonexistent".into()),
+        cli: None,
     };
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

@@ -20,6 +20,7 @@ use crate::graph::{Graph, Lookup};
 use crate::history::{Commit, History, unified_diff};
 use crate::note::{Note, NoteSummary, RESERVED_FIELDS};
 use crate::search::{SearchHit, search};
+use crate::settings::Settings;
 use crate::status::Status;
 use crate::view::NoteView;
 
@@ -152,6 +153,7 @@ pub struct Vault {
     events: EventLog,
     comments: Comments,
     dry_run: bool,
+    settings: Settings,
 }
 
 impl Vault {
@@ -193,12 +195,10 @@ impl Vault {
 
     /// Opens the vault that `start` is in, looking in each folder above it.
     pub fn discover(start: &Path, actor: Actor) -> Result<Vault, Error> {
-        let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
-        let root = start
-            .ancestors()
-            .find(|dir| dir.join(KB_DIR).is_dir())
-            .ok_or_else(|| Error::NotAVault { path: start.clone() })?;
-        Vault::at(root, actor)
+        let root = find_root(start).ok_or_else(|| Error::NotAVault {
+            path: start.to_path_buf(),
+        })?;
+        Vault::at(&root, actor)
     }
 
     fn at(root: &Path, actor: Actor) -> Result<Vault, Error> {
@@ -209,7 +209,18 @@ impl Vault {
             comments: Comments::new(root),
             actor,
             dry_run: false,
+            settings: Settings::default(),
         })
+    }
+
+    /// Uses these settings, as the global store holds them; the defaults
+    /// until set.
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings
     }
 
     /// With dry run on, changes are worked out and returned with a diff,
@@ -1043,6 +1054,7 @@ impl Vault {
         index: Option<usize>,
         change: impl FnOnce(&mut Note) -> bool,
     ) -> Result<Change, Error> {
+        self.settings.check_todos()?;
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
@@ -2228,6 +2240,16 @@ pub fn slug(title: &str) -> String {
     }
     let slug = slug.trim_end_matches('-').to_string();
     if slug.is_empty() { "note".to_string() } else { slug }
+}
+
+/// The root of the vault that `start` is in: `start` or the first folder
+/// above it that has a `.kb` folder.
+pub fn find_root(start: &Path) -> Option<std::path::PathBuf> {
+    let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    start
+        .ancestors()
+        .find(|dir| dir.join(KB_DIR).is_dir())
+        .map(Path::to_path_buf)
 }
 
 #[cfg(test)]
