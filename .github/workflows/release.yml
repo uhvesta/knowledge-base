@@ -24,6 +24,10 @@ on:
       - scripts/release-version.sh
       - scripts/set-version.sh
       - crates/kb-app/bundle/**
+      - MODULE.bazel
+      - .bazelrc
+      - "**/BUILD.bazel"
+      - bazel/**
 
 permissions:
   contents: read
@@ -149,51 +153,51 @@ jobs:
           name: dist-${{ matrix.target }}
           path: dist/*
 
-  # Everything for the Mac is built on one runner: GitHub's Mac runners are
-  # often short, and a job waiting for one is cancelled after 15 minutes, so
-  # each extra Mac job is one more chance for a release to stall.
-  macos-app:
+  # Everything for the Mac is built on Linux, with Bazel's hermetic LLVM and
+  # Apple's SDK (MODULE.bazel): GitHub's Mac runners are often short, and a
+  # job waiting for one is cancelled, which held releases back.
+  macos:
     name: kb and app (macOS)
     needs: [version, web]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ env.SHA }}
       - run: scripts/set-version.sh "${{ needs.version.outputs.version }}"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v5
         with:
           name: web
           path: target/web
-      - run: scripts/package.sh cli aarch64-apple-darwin
-      - run: scripts/package.sh cli x86_64-apple-darwin
-      - name: kb runs and serves the web app it carries
-        run: |
-          kb=$PWD/target/aarch64-apple-darwin/release/kb
-          "$kb" --version | grep -F "${{ needs.version.outputs.version }}"
-          vault=$(mktemp -d)
-          cd "$vault"
-          "$kb" init
-          "$kb" serve --port 47900 --token release-check &
-          server=$!
-          for _ in $(seq 30); do curl -sf -o /dev/null http://127.0.0.1:47900/ && break; sleep 1; done
-          curl -sf -H "Accept-Encoding: gzip" -o /dev/null -w "%{content_type}\n" http://127.0.0.1:47900/kb_bg.wasm \
-            | grep -q application/wasm
-          kill "$server"
-      - run: scripts/package.sh macos-app
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bazel-disk
+            ~/.cache/bazel-repo
+          key: bazel-macos-${{ hashFiles('Cargo.lock', 'MODULE.bazel', '.bazelversion') }}-${{ github.run_id }}
+          restore-keys: bazel-macos-
+      - uses: actions/cache@v4
+        id: rcodesign
+        with:
+          path: ~/.cargo/bin/rcodesign
+          key: rcodesign-0.29.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Install rcodesign, which signs Mac apps from Linux
+        if: steps.rcodesign.outputs.cache-hit != 'true'
+        run: cargo install --locked apple-codesign --version 0.29.0 --bin rcodesign
+      - name: llvm-lipo
+        run: command -v llvm-lipo || ls /usr/bin/llvm-lipo-* || (sudo apt-get update && sudo apt-get install -y llvm)
+      - run: scripts/package.sh macos
+        env:
+          BAZEL_FLAGS: --disk_cache=/home/runner/.cache/bazel-disk --repository_cache=/home/runner/.cache/bazel-repo
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-macos-app
+          name: dist-macos
           path: dist/*
 
   release:
     name: Release
     if: needs.version.outputs.release == 'true'
-    needs: [version, build, macos-app]
+    needs: [version, build, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

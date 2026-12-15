@@ -1,0 +1,7 @@
+build:macos_arm64 --platforms=//bazel/platforms:macos_arm64
+build:macos_x86_64 --platforms=//bazel/platforms:macos_x86_64
+build --compilation_mode=opt
+# What the release's Cargo profile does: no symbol tables.
+build --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
+build --incompatible_strict_action_env
+try-import %workspace%/user.bazelrc

@@ -1,0 +1,25 @@
+name: Mac tests
+
+# The test suite on a Mac. It is apart from CI, which makes releases, because
+# GitHub's Mac runners are often short and a wait for one would hold a
+# release back. CI still checks that both Macs build (its "Mac build" job).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings

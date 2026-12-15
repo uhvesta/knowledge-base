@@ -1,0 +1,49 @@
+load("@cargo_meta//:defs.bzl", "VERSION")
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+
+exports_files(["Cargo.toml"])
+
+cargo_build_script(
+    name = "build_script",
+    srcs = ["build.rs"],
+    crate_name = "build_script_build",
+    edition = "2024",
+    version = VERSION,
+    deps = all_crate_deps(build = True),
+)
+
+rust_library(
+    name = "kb_app",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    aliases = aliases(),
+    compile_data = glob([
+        "fixtures/**",
+        "fonts/**",
+        "icons/**",
+    ]),
+    crate_name = "kb_app",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    version = VERSION,
+    deps = all_crate_deps(normal = True) + [
+        ":build_script",
+        "//crates/kb-core",
+    ],
+)
+
+rust_binary(
+    name = "knowledge-base",
+    srcs = ["src/main.rs"],
+    aliases = aliases(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    version = VERSION,
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True) + [
+        ":kb_app",
+        "//crates/kb-core",
+    ],
+)

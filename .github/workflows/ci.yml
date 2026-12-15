@@ -15,7 +15,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # The Mac tests are in mac-tests.yml, so a wait for a Mac runner
+        # never holds back a release; the "Mac build" job below checks
+        # that both Macs still build.
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -60,3 +63,26 @@ jobs:
         with:
           name: web
           path: target/web
+
+  mac:
+    name: Mac build (${{ matrix.config }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [macos_arm64, macos_x86_64]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bazel-disk
+            ~/.cache/bazel-repo
+          key: bazel-${{ matrix.config }}-${{ hashFiles('Cargo.lock', 'MODULE.bazel', '.bazelversion') }}-${{ github.run_id }}
+          restore-keys: bazel-${{ matrix.config }}-
+      - name: Build kb and the desktop app for the Mac, from Linux
+        run: >-
+          bazel build --config=${{ matrix.config }}
+          --disk_cache=$HOME/.cache/bazel-disk --repository_cache=$HOME/.cache/bazel-repo
+          //crates/kb //crates/kb-app:knowledge-base
+      - run: file bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base
