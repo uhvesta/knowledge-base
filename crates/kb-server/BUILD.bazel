@@ -13,7 +13,7 @@ WEB = glob(["web/**"], allow_empty = True)
 cargo_build_script(
     name = "build_script",
     srcs = ["build.rs"],
-    build_script_env = {"KB_WEB_DIST": "${pwd}/crates/kb-server/web"} if WEB else {},
+    build_script_env = {"KB_WEB_DIST": "$${pwd}/crates/kb-server/web"} if WEB else {},
     crate_name = "build_script_build",
     data = WEB,
     edition = "2024",
