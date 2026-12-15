@@ -84,4 +84,14 @@ crate.from_cargo(
         "aarch64-unknown-linux-gnu",
     ],
 )
+
+# gpui-fast-apple's build script checks the build machine's OS, not the
+# target's, so built on Linux for a Mac it wrote no shaders. The patch checks
+# the target's.
+crate.annotation(
+    crate = "gpui-fast-apple",
+    patch_args = ["-p1"],
+    patches = ["//bazel/patches:gpui-fast-apple-cross-build.patch"],
+    repositories = ["crates"],
+)
 use_repo(crate, "crates")

@@ -1,0 +1,22 @@
+--- a/build.rs
++++ b/build.rs
+@@ -6,11 +6,16 @@
+ mod fast_rounded_clip_shader;
+ 
+ fn main() {
+-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+-    apple_build::run();
++    // The target's OS, not the build machine's: when cross compiling, the
++    // build script runs on another OS than the one being built for.
++    if matches!(
++        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
++        Ok("macos" | "ios")
++    ) {
++        apple_build::run();
++    }
+ }
+ 
+-#[cfg(any(target_os = "macos", target_os = "ios"))]
+ mod apple_build {
+     #[cfg(not(feature = "runtime_shaders"))]
+     use std::ffi::OsString;
