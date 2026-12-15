@@ -39,14 +39,34 @@ cat > "$out/index.html" <<'HTML'
 <body>
 <div id="loading">Opening your vault…</div>
 <script type="module">
-  import start from "./kb.js";
-  start().then(
-    () => document.getElementById("loading")?.remove(),
-    (error) => {
-      document.getElementById("loading").textContent =
-        "Knowledge Base couldn't start in this browser: " + error;
-    },
-  );
+  // Anything that goes wrong while the app starts shows on the page, not
+  // only in the console, so a failed start never looks like a blank page.
+  const loading = document.getElementById("loading");
+  let failed = false;
+  const fail = (what) => {
+    if (failed) return;
+    failed = true;
+    loading.style.cssText += ";z-index:10;background:#fbfbfd;padding:24px;text-align:left;white-space:pre-wrap;color:#c0392b";
+    loading.textContent = "Knowledge Base couldn't start in this browser.\n\n" + what +
+      "\n\nThe desktop app and the kb command still work.";
+    document.body.appendChild(loading);
+  };
+  const error = console.error.bind(console);
+  console.error = (...parts) => {
+    error(...parts);
+    const text = parts.map(String).join(" ");
+    if (/panicked at|initialization failed|Tried WebGPU/.test(text)) fail(text);
+  };
+  addEventListener("error", (e) => fail(String(e.error ?? e.message)));
+  addEventListener("unhandledrejection", (e) => fail(String(e.reason)));
+  setTimeout(() => {
+    if (!failed && !document.querySelector("canvas")) {
+      fail("It didn't draw its window within 20 seconds. Reload to try again.");
+    }
+  }, 20000);
+  import("/kb.js")
+    .then((kb) => kb.default())
+    .then(() => { if (!failed) loading.remove(); }, (e) => fail(String(e)));
 </script>
 </body>
 </html>

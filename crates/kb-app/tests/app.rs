@@ -461,14 +461,41 @@ fn the_table_lists_the_same_notes(cx: &mut TestAppContext) {
     let app = open(cx);
     app.act(cx, |window, cx| window.click("scope-all", cx));
     app.act(cx, |window, cx| window.click("layout-table", cx));
-    let id = app.id("Git primer");
-    app.until(cx, "the table", |window, _| {
-        window.try_find(SharedString::from(format!("row-{id}"))).is_some()
-    });
-    app.act(cx, |window, cx| {
-        window.click(SharedString::from(format!("row-{id}")), cx)
-    });
+    let id = app.id("Read the Logseq DB post");
+    let row = |id: &str| SharedString::from(format!("row-{id}"));
+    app.until(cx, "the table", |window, _| window.try_find(row(&id)).is_some());
+    // Done notes stay out of the way until you open them.
+    let done = app.id("Git primer");
+    app.act(cx, |window, _| assert!(window.try_find(row(&done)).is_none()));
+    app.act(cx, |window, cx| window.click("show-done", cx));
+    app.until(cx, "the done notes", |window, _| window.try_find(row(&done)).is_some());
+    app.act(cx, |window, cx| window.click(row(&done), cx));
     app.until_open(cx, "Git primer");
+}
+
+#[gpui_kit::test]
+fn the_board_folds_shelved_and_done_into_columns_that_open_them(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("scope-all", cx));
+    app.until(cx, "the board", |window, _| window.try_find("column-done").is_some());
+    let done = SharedString::from(format!("card-{}", app.id("Git primer")));
+    app.act(cx, |window, _| assert!(window.try_find(done.clone()).is_none()));
+    // A card still drops onto a folded column.
+    let card = SharedString::from(format!("card-{}", app.id("Read the Logseq DB post")));
+    app.act(cx, |window, cx| window.drag_to(card.clone(), "column-shelved", cx));
+    app.until(cx, "the move to be saved", |_, _| {
+        app.vault().resolve("Read the Logseq DB post").unwrap().summary.status == Status::Shelved
+    });
+    app.act(cx, |window, cx| window.click("column-done", cx));
+    app.until(cx, "the done board", |window, _| {
+        window.try_find(done.clone()).is_some()
+    });
+    // Sorting by creation day is kept with the layout.
+    app.act(cx, |window, cx| window.click("sort-created", cx));
+    let backend = LocalBackend::new(app.vault().root().to_path_buf(), Actor::Human("jeff".into()));
+    app.until(cx, "the sort to be kept", |_, _| {
+        kb_app::backend::Backend::layout(&backend).is_some_and(|l| l.sort == kb_app::model::Sort::Created)
+    });
 }
 
 #[gpui_kit::test]

@@ -1,5 +1,7 @@
 //! The board: the notes in scope, a column per status. Dragging a card to
 //! another column sets its status. The same notes show as a table too.
+//! Shelved and done notes fold away into slim columns, which open their
+//! own boards, and the notes sort by when they changed or were made.
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -9,7 +11,7 @@ use super::Workspace;
 use crate::assets::icon;
 use crate::backend::NoteRow;
 use crate::format::{self, count};
-use crate::model::{Action, Scope, State, status_label};
+use crate::model::{Action, Scope, Sort, State, status_label};
 use crate::theme::*;
 
 const COLUMN: f32 = 186.;
@@ -55,15 +57,20 @@ impl Render for Ghost {
 
 fn subtitle(scope: &Scope) -> String {
     match scope {
-        Scope::All => "Every note, grouped by status. Drag a card to change it.".into(),
-        Scope::Pinned => "Pinned notes, grouped by status. Drag a card to change it.".into(),
+        Scope::All => "Every note, grouped by status. Shelved and done fold away; click one to open it.".into(),
+        Scope::Pinned => "Pinned notes, grouped by status. Shelved and done fold away; click one to open it.".into(),
         Scope::Status(status) => format!("Notes that are {}.", status_label(*status).to_lowercase()),
         Scope::Tag(tag) => format!("Notes tagged #{tag}, grouped by status. Drag a card to change it."),
     }
 }
 
-fn segmented(table: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let option = |id: &'static str, label: &'static str, pressed: bool, to: bool, cx: &mut Context<Workspace>| {
+/// Two buttons in a track, one of them pressed, as the board and table
+/// switch and the sort switch draw.
+fn segmented(
+    options: [(&'static str, &'static str, bool, Action); 2],
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let option = |id: &'static str, label: &'static str, pressed: bool, to: Action, cx: &mut Context<Workspace>| {
         div()
             .id(id)
             .test_support()
@@ -85,17 +92,115 @@ fn segmented(table: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
                         inset: false,
                     }])
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.send(Action::SetTable(to), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.send(to.clone(), cx)))
             .child(label)
     };
+    let [a, b] = options;
     div()
         .flex()
+        .flex_none()
         .p(px(2.))
         .rounded(px(7.))
         .bg(color(SEGMENTED))
         .text_size(px(12.))
-        .child(option("layout-board", "Board", !table, false, cx))
-        .child(option("layout-table", "Table", table, true, cx))
+        .child(option(a.0, a.1, a.2, a.3, cx))
+        .child(option(b.0, b.1, b.2, b.3, cx))
+}
+
+/// A folded status on the board: a slim column with its count that opens
+/// the status's own board, and still takes a dragged card.
+fn folded_column(status: Status, n: usize, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let name = status_label(status);
+    let fill = crate::theme::status(status).fill;
+    let dot = crate::theme::status(status).dot;
+    div()
+        .id(SharedString::from(format!("column-{}", name.to_lowercase())))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(format!("Show {}", name.to_lowercase()))
+        .w(px(118.))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(10.))
+        .pt(px(1.))
+        .pb(px(8.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(color(HAIRLINE))
+        .cursor_pointer()
+        .hover(|s| s.bg(color(WHITE)))
+        .drag_over::<Dragged>(move |style, dragged, _, _| {
+            if dragged.from == status {
+                style
+            } else {
+                style.bg(color(fill))
+            }
+        })
+        .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
+            if dragged.from != status {
+                this.send(Action::SetStatus(dragged.id.clone(), status), cx);
+            }
+        }))
+        .on_click(cx.listener(move |this, _, _, cx| this.send(Action::ShowScope(Scope::Status(status)), cx)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .child(div().size(px(8.)).flex_none().rounded(px(4.)).bg(color(dot)))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(div().text_color(color(MUTED)).child(count(n))),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .text_size(px(12.))
+                .text_color(color(MUTED))
+                .child(if n == 0 { "None yet" } else { "Show" })
+                .when(n > 0, |d| {
+                    d.child(svg().path(icon("chevron-right")).size(px(10.)).text_color(color(MUTED)))
+                }),
+        )
+}
+
+/// Under the table: how many shelved and done notes it leaves out, each a
+/// link to its own list.
+fn hidden_rows(hidden: &[(Status, usize)], cx: &mut Context<Workspace>) -> impl IntoElement {
+    let mut line = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(10.))
+        .border_t_1()
+        .border_color(color(HAIRLINE))
+        .text_size(px(12.))
+        .text_color(color(MUTED))
+        .child("Not shown:");
+    for (i, (status, n)) in hidden.iter().copied().enumerate() {
+        if i > 0 {
+            line = line.child("·");
+        }
+        let name = status_label(status).to_lowercase();
+        line = line.child(
+            div()
+                .id(SharedString::from(format!("show-{name}")))
+                .test_support()
+                .role(Role::Link)
+                .aria_label(format!("Show {name}"))
+                .cursor_pointer()
+                .text_color(color(ACCENT))
+                .hover(|s| s.underline())
+                .on_click(cx.listener(move |this, _, _, cx| this.send(Action::ShowScope(Scope::Status(status)), cx)))
+                .child(format!("{n} {name}")),
+        );
+    }
+    line
 }
 
 fn meta(note: &NoteRow, now: &jiff::Zoned) -> String {
@@ -292,7 +397,12 @@ fn column(status: Status, notes: &[&NoteRow], now: &jiff::Zoned, cx: &mut Contex
         .children(cards)
 }
 
-fn table(notes: &[&NoteRow], now: &jiff::Zoned, cx: &mut Context<Workspace>) -> impl IntoElement {
+fn table(
+    notes: &[&NoteRow],
+    hidden: &[(Status, usize)],
+    now: &jiff::Zoned,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     let header = |text: &'static str| {
         div()
             .text_size(px(11.))
@@ -319,6 +429,7 @@ fn table(notes: &[&NoteRow], now: &jiff::Zoned, cx: &mut Context<Workspace>) -> 
                 .child(header("Title").flex_1())
                 .child(header("Status").w(px(90.)))
                 .child(header("Tags").w(px(200.)))
+                .child(header("Created").w(px(90.)))
                 .child(header("Edited").w(px(90.))),
         )
         .children(notes.iter().map(|note| {
@@ -378,9 +489,23 @@ fn table(notes: &[&NoteRow], now: &jiff::Zoned, cx: &mut Context<Workspace>) -> 
                     div()
                         .w(px(90.))
                         .text_color(color(MUTED))
+                        .child(note.summary.created.as_deref().map(created).unwrap_or_default()),
+                )
+                .child(
+                    div()
+                        .w(px(90.))
+                        .text_color(color(MUTED))
                         .child(note.updated.map(|at| format::when(at, now)).unwrap_or_default()),
                 )
         }))
+        .when(!hidden.is_empty(), |d| d.child(hidden_rows(hidden, cx)))
+}
+
+/// A note's creation day as the table shows it, "Dec 14".
+fn created(day: &str) -> String {
+    day.parse::<jiff::civil::Date>()
+        .map(|date| date.strftime("%b %-d, %Y").to_string())
+        .unwrap_or_else(|_| day.to_string())
 }
 
 pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
@@ -390,24 +515,41 @@ pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
         .as_ref()
         .map(|l| l.notes.iter().filter(|n| state.scope.includes(n)).collect())
         .unwrap_or_default();
-    notes.sort_by(|a, b| {
-        b.updated
-            .cmp(&a.updated)
-            .then_with(|| a.summary.title.cmp(&b.summary.title))
-    });
-    let statuses: Vec<Status> = match &state.scope {
+    state.sort.apply(&mut notes);
+    let scope = &state.scope;
+    // The open statuses first, then the folded ones as slim columns.
+    let statuses: Vec<Status> = match scope {
         Scope::Status(status) => vec![*status],
-        _ => Status::ALL.to_vec(),
+        _ => Status::ALL
+            .into_iter()
+            .filter(|s| !scope.folds(*s))
+            .chain(Status::ALL.into_iter().filter(|s| scope.folds(*s)))
+            .collect(),
     };
+    let hidden: Vec<(Status, usize)> = statuses
+        .iter()
+        .filter(|s| scope.folds(**s))
+        .map(|s| (*s, notes.iter().filter(|n| n.summary.status == *s).count()))
+        .collect();
     let mut columns: Vec<AnyElement> = Vec::new();
     if !state.table {
         for status in statuses {
             let column_notes: Vec<&NoteRow> = notes.iter().copied().filter(|n| n.summary.status == status).collect();
-            columns.push(column(status, &column_notes, &now, cx).into_any_element());
+            columns.push(if scope.folds(status) {
+                folded_column(status, column_notes.len(), cx).into_any_element()
+            } else {
+                column(status, &column_notes, &now, cx).into_any_element()
+            });
         }
     }
     let body: AnyElement = if state.table {
-        table(&notes, &now, cx).into_any_element()
+        let shown: Vec<&NoteRow> = notes
+            .iter()
+            .copied()
+            .filter(|n| !scope.folds(n.summary.status))
+            .collect();
+        let hidden: Vec<(Status, usize)> = hidden.into_iter().filter(|(_, n)| *n > 0).collect();
+        table(&shown, &hidden, &now, cx).into_any_element()
     } else {
         div()
             .id("board-columns")
@@ -453,7 +595,30 @@ pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
                         .child(subtitle(&state.scope)),
                 )
                 .child(div().flex_1())
-                .child(segmented(state.table, cx)),
+                .child(segmented(
+                    [
+                        (
+                            "sort-updated",
+                            "Last updated",
+                            state.sort == Sort::Updated,
+                            Action::SetSort(Sort::Updated),
+                        ),
+                        (
+                            "sort-created",
+                            "Created",
+                            state.sort == Sort::Created,
+                            Action::SetSort(Sort::Created),
+                        ),
+                    ],
+                    cx,
+                ))
+                .child(segmented(
+                    [
+                        ("layout-board", "Board", !state.table, Action::SetTable(false)),
+                        ("layout-table", "Table", state.table, Action::SetTable(true)),
+                    ],
+                    cx,
+                )),
         )
         .child(body)
 }

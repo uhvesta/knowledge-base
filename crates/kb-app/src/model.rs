@@ -287,6 +287,8 @@ pub struct State {
     pub load_failed: bool,
     /// The board shows as a table.
     pub table: bool,
+    /// How the board and the table order notes.
+    pub sort: Sort,
     /// A note being made, by title, to open once it's read.
     pub opening: Option<String>,
     pub history: Option<History>,
@@ -344,6 +346,48 @@ pub struct Layout {
     pub inspector: bool,
     pub sidebar_width: f32,
     pub folded: BTreeSet<Section>,
+    pub table: bool,
+    pub sort: Sort,
+}
+
+/// How the board and the table order notes, newest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sort {
+    /// By when the note last changed.
+    #[default]
+    Updated,
+    /// By the day it was made.
+    Created,
+}
+
+impl Sort {
+    /// Orders `notes` newest first, by title where they tie.
+    pub fn apply(self, notes: &mut [&NoteRow]) {
+        notes.sort_by(|a, b| {
+            let by = match self {
+                Sort::Updated => b.updated.cmp(&a.updated),
+                Sort::Created => b
+                    .summary
+                    .created
+                    .cmp(&a.summary.created)
+                    .then_with(|| b.updated.cmp(&a.updated)),
+            };
+            by.then_with(|| a.summary.title.cmp(&b.summary.title))
+        });
+    }
+}
+
+/// The statuses the board and the table fold away unless you open them:
+/// finished and put-aside notes pile up and crowd out the live ones.
+pub const FOLDED: [Status; 2] = [Status::Shelved, Status::Done];
+
+impl Scope {
+    /// Whether this scope's board folds `status` away: every scope but a
+    /// status's own does.
+    pub fn folds(&self, status: Status) -> bool {
+        !matches!(self, Scope::Status(_)) && FOLDED.contains(&status)
+    }
 }
 
 impl Default for Layout {
@@ -353,6 +397,8 @@ impl Default for Layout {
             inspector: true,
             sidebar_width: SIDEBAR_WIDTH,
             folded: BTreeSet::new(),
+            table: false,
+            sort: Sort::Updated,
         }
     }
 }
@@ -466,6 +512,7 @@ impl Default for State {
             can_install_skills: false,
             load_failed: false,
             table: false,
+            sort: Sort::Updated,
             opening: None,
             history: None,
             graph: GraphView::default(),
@@ -487,6 +534,8 @@ impl State {
             inspector: self.inspector,
             sidebar_width: self.sidebar_width,
             folded: self.folded.clone(),
+            table: self.table,
+            sort: self.sort,
         }
     }
 
@@ -500,6 +549,8 @@ impl State {
             SIDEBAR_WIDTH
         };
         self.folded = layout.folded;
+        self.table = layout.table;
+        self.sort = layout.sort;
         self
     }
 
@@ -619,6 +670,8 @@ pub enum Action {
     PickNote(Pick),
     ClosePalette,
     SetTable(bool),
+    /// Orders the board and the table by when notes changed or were made.
+    SetSort(Sort),
     PaletteQuery(String),
     /// Moves the palette's selection by rows, wrapping round at either end.
     PaletteMove(isize),
@@ -1893,7 +1946,11 @@ impl Reducer for App {
             }
             Action::SetTable(table) => {
                 state.table = table;
-                Effect::none()
+                self.keep(state)
+            }
+            Action::SetSort(sort) => {
+                state.sort = sort;
+                self.keep(state)
             }
             Action::ClosePalette => {
                 state.palette = None;
