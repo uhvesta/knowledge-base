@@ -1,5 +1,10 @@
 build:macos_arm64 --platforms=//bazel/platforms:macos_arm64
 build:macos_x86_64 --platforms=//bazel/platforms:macos_x86_64
+# Bazel's Linux sandbox can't lay out one file in the macOS SDK
+# (ApplicationServices' libFontParser.tbd), so Mac builds made on Linux run
+# their steps in place.
+build:macos_arm64 --spawn_strategy=local
+build:macos_x86_64 --spawn_strategy=local
 build --compilation_mode=opt
 # What the release's Cargo profile does: no symbol tables.
 build --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
