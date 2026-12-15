@@ -1,6 +1,8 @@
 //! History through git: every change is a commit.
 
 #[cfg(feature = "git")]
+use std::collections::HashSet;
+#[cfg(feature = "git")]
 use std::path::Path;
 
 #[cfg(feature = "git")]
@@ -243,6 +245,25 @@ impl History {
         Ok(commits)
     }
 
+    /// The ids of the commits that the newest `limit` commits revert, by
+    /// the `This reverts commit <id>.` line an undo writes.
+    pub(crate) fn reverted(&self, limit: usize) -> Result<HashSet<String>, Error> {
+        let mut out = HashSet::new();
+        if self.head_commit()?.is_none() {
+            return Ok(out);
+        }
+        let mut walk = self.repo.revwalk().map_err(Error::git("walk history"))?;
+        walk.push_head().map_err(Error::git("walk history"))?;
+        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(Error::git("walk history"))?;
+        for oid in walk.take(limit) {
+            let oid = oid.map_err(Error::git("walk history"))?;
+            let commit = self.repo.find_commit(oid).map_err(Error::git("read a commit"))?;
+            out.extend(reverts(commit.message().unwrap_or_default()));
+        }
+        Ok(out)
+    }
+
     /// A file's contents at a commit (any prefix of its id, or a ref).
     pub(crate) fn file_at(&self, rev: &str, path: &str) -> Result<Option<String>, Error> {
         let object = self
@@ -369,6 +390,24 @@ fn keep_logs(index: &mut git2::Index, head: &git2::Commit<'_>) -> Result<(), Err
     Ok(())
 }
 
+/// The line an undo writes under its summary, as `git revert` does, naming
+/// the commit it reverts.
+pub(crate) fn reverts_line(id: &str) -> String {
+    format!("This reverts commit {id}.")
+}
+
+/// The commit a commit's message says it reverts, if any.
+#[cfg_attr(not(feature = "git"), allow(dead_code))]
+pub(crate) fn reverts(message: &str) -> Option<String> {
+    message.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("This reverts commit ")
+            .and_then(|rest| rest.strip_suffix('.'))
+            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(str::to_string)
+    })
+}
+
 #[cfg(feature = "git")]
 fn blob_id(commit: &git2::Commit<'_>, path: &str) -> Option<Oid> {
     let tree = commit.tree().ok()?;
@@ -455,6 +494,10 @@ impl History {
     }
 
     pub(crate) fn file_at(&self, _rev: &str, _path: &str) -> Result<Option<String>, Error> {
+        Err(Error::NoGit)
+    }
+
+    pub(crate) fn reverted(&self, _limit: usize) -> Result<std::collections::HashSet<String>, Error> {
         Err(Error::NoGit)
     }
 

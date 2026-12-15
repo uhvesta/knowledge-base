@@ -185,6 +185,59 @@ fn ticking_a_task_saves_the_note_and_keeps_its_frontmatter(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn undo_and_redo_step_through_changes_to_the_vault(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let set = |app: &Harness, cx: &mut TestAppContext, status: &str| {
+        app.act(cx, |window, cx| window.click("status-button", cx));
+        app.act(cx, |window, cx| {
+            window.click(SharedString::from(format!("set-{status}")), cx)
+        });
+        app.until_file(cx, "Sync engine design", &format!("status: {status}"));
+    };
+    set(&app, cx, "blocked");
+    set(&app, cx, "done");
+    let undo = primary("z");
+    let redo = primary("shift-z");
+    // Each undo steps one change further back.
+    app.act(cx, |window, cx| window.press(&undo, cx));
+    app.until_file(cx, "Sync engine design", "status: blocked");
+    app.act(cx, |window, cx| window.press(&undo, cx));
+    app.until_file(cx, "Sync engine design", "status: active");
+    // Redo puts them back in turn.
+    app.act(cx, |window, cx| window.press(&redo, cx));
+    app.until_file(cx, "Sync engine design", "status: blocked");
+    app.act(cx, |window, cx| window.press(&redo, cx));
+    app.until_file(cx, "Sync engine design", "status: done");
+    app.until(cx, "the button to show it", |window, _| {
+        window.find("status-button").label() == Some("Status: Done")
+    });
+    let log = app.vault().log(None, 1).unwrap();
+    assert!(log[0].summary.starts_with("redo: status:"), "{}", log[0].summary);
+    // Nothing is left to redo: the key changes nothing.
+    app.act(cx, |window, cx| window.press(&redo, cx));
+    cx.run_until_parked();
+    assert_eq!(app.vault().log(None, 1).unwrap()[0].id, log[0].id);
+    // A new change after an undo can't be redone over.
+    app.act(cx, |window, cx| window.press(&undo, cx));
+    app.until_file(cx, "Sync engine design", "status: blocked");
+    set(&app, cx, "shelved");
+    app.act(cx, |window, cx| window.press(&redo, cx));
+    cx.run_until_parked();
+    assert!(app.file("Sync engine design").contains("status: shelved"));
+    // In a text field the keys undo the typing, not the vault.
+    app.act(cx, |window, cx| window.press(palette_key(), cx));
+    app.until(cx, "the palette", |window, _| window.try_find("palette").is_some());
+    app.act(cx, |window, cx| {
+        window.input("abc", cx);
+        window.press(&undo, cx);
+    });
+    cx.run_until_parked();
+    let query = app.act(cx, |window, _| window.find("palette-query").value().map(str::to_string));
+    assert_ne!(query.as_deref(), Some("abc"), "the field undid its typing");
+    assert!(app.file("Sync engine design").contains("status: shelved"));
+}
+
+#[gpui_kit::test]
 fn the_status_menu_sets_the_status(cx: &mut TestAppContext) {
     let app = open(cx);
     app.act(cx, |window, cx| window.click("status-button", cx));
@@ -1066,6 +1119,32 @@ fn the_comments_panel_lists_the_open_threads(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_copy_key_copies_text_selected_in_the_note(cx: &mut TestAppContext) {
+    let app = open(cx);
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+    // Drag along the first line of the opening paragraph.
+    let text = app.act(cx, |window, _| window.find("text-1").bounds());
+    let line = text.origin.y + px(12.);
+    app.act(cx, |window, cx| {
+        window.drag(
+            gpui_kit::point(text.origin.x + px(2.), line),
+            gpui_kit::point(text.origin.x + px(160.), line),
+            cx,
+        )
+    });
+    app.until(cx, "the selection's toolbar", |window, _| {
+        window.try_find("selection-comment").is_some()
+    });
+    app.act(cx, |window, cx| window.press(&primary("c"), cx));
+    cx.run_until_parked();
+    let copied = clipboard(cx);
+    assert!(copied.starts_with("Each vault"), "{copied}");
+    assert!(copied.len() > 10 && !copied.contains('\n'), "{copied}");
+    // The selection stays, to comment on or copy again.
+    assert!(app.act(cx, |window, _| window.try_find("selection-comment").is_some()));
+}
+
+#[gpui_kit::test]
 fn a_comment_starts_on_selected_text(cx: &mut TestAppContext) {
     let app = open_comments(cx);
     // Drag along the first line of the opening paragraph.
@@ -1921,6 +2000,79 @@ fn move_mouse(window: &mut Window, position: gpui_kit::Point<gpui_kit::Pixels>, 
         }),
         cx,
     );
+}
+
+/// The palette's list starts at its top, with its first row picked and in
+/// view, and the count under it says so.
+#[track_caller]
+fn palette_at_top(window: &Window) -> bool {
+    let rows = window.find("palette-rows").bounds();
+    let first = window.find(("palette-row", 0usize)).bounds();
+    let count = window.try_find("palette-count").map(|c| c.label().unwrap().to_string());
+    palette_selection(window) == (0, true)
+        && first.top() >= rows.top()
+        && first.top() < rows.top() + px(10.)
+        && count.is_none_or(|c| c.starts_with("1 of "))
+}
+
+#[gpui_kit::test]
+fn the_palette_starts_each_list_at_its_top_whatever_the_pointer_is_over(cx: &mut TestAppContext) {
+    let app = open_commands(cx);
+    let count = palette_count(&app, cx);
+    app.until(cx, "the first row, at the top", |window, _| palette_at_top(window));
+    let label = app.act(cx, |window, _| {
+        window.find("palette-count").label().unwrap().to_string()
+    });
+    assert_eq!(label, format!("1 of {count}"));
+    // A pointer resting where the second row comes up, as it can be when
+    // the palette opens over the note, reports itself a hair away now and
+    // then: that's not a move, and the first row stays picked.
+    let resting = app.act(cx, |window, _| window.find(("palette-row", 1usize)).bounds().center());
+    app.act(cx, |window, cx| window.press("escape", cx));
+    app.until(cx, "the palette to close", |window, _| {
+        window.try_find("palette").is_none()
+    });
+    app.act(cx, |window, cx| move_mouse(window, resting, cx));
+    app.act(cx, |window, cx| window.press(&primary("shift-p"), cx));
+    app.until(cx, "the commands again", |window, _| {
+        window.try_find("palette-count").is_some() && palette_at_top(window)
+    });
+    for nudge in [0.5, 1., 1.5] {
+        app.act(cx, |window, cx| {
+            move_mouse(window, resting + point(px(nudge), px(nudge / 2.)), cx)
+        });
+        app.until(cx, "the first row, still", |window, _| palette_at_top(window));
+    }
+    // Scrolled away, with a row far down picked by the pointer, the list
+    // goes back to its top as soon as the query changes.
+    app.act(cx, |window, cx| {
+        window.scroll(
+            "palette-rows",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-200.))),
+            cx,
+        )
+    });
+    app.act(cx, |window, cx| window.hover(("palette-row", 11usize), cx));
+    until_selected(&app, cx, 11);
+    app.act(cx, |window, cx| window.input("s", cx));
+    app.until(cx, "the narrower list, at its top", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .is_some_and(|r| r.label().is_some_and(|l| l.starts_with("Set status")))
+            && palette_at_top(window)
+    });
+    // And again as the query empties.
+    app.act(cx, |window, cx| window.press("down", cx));
+    app.act(cx, |window, cx| window.press("down", cx));
+    until_selected(&app, cx, 2);
+    app.act(cx, |window, cx| window.press("backspace", cx));
+    app.until(cx, "every command, at the top", |window, _| {
+        palette_at_top(window) && window.try_find("palette-count").is_some()
+    });
+    let label = app.act(cx, |window, _| {
+        window.find("palette-count").label().unwrap().to_string()
+    });
+    assert_eq!(label, format!("1 of {count}"));
 }
 
 #[gpui_kit::test]

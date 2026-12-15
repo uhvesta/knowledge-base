@@ -124,6 +124,10 @@ pub enum Op {
         at: String,
     },
     Undo,
+    /// Puts back the change an undo commit took out.
+    Redo {
+        at: String,
+    },
     /// Reverts one commit, whoever made it.
     Revert {
         at: String,
@@ -235,6 +239,7 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
         Op::Delete { note } => change(vault.delete(&note)?),
         Op::Restore { note, at } => change(vault.restore(&note, &at)?),
         Op::Undo => json!({ "commit": vault.undo()? }),
+        Op::Redo { at } => json!({ "commit": vault.redo(&at)? }),
         Op::Revert { at } => json!({ "commit": vault.revert(&at)? }),
         Op::Shelve {
             title,

@@ -18,6 +18,8 @@ use crate::model::{Action, Command, ItemKind, PALETTE_ROWS, Pick, Scope, State, 
 const ROW: f32 = 36.;
 const ROW_GAP: f32 = 2.;
 const ROWS_PADDING: f32 = 6.;
+/// How far the pointer moves, in either direction, before it picks a row.
+const STILL: f32 = 3.;
 /// The list's height at most: eight rows and half of the next, to say
 /// there's more.
 const ROWS_HEIGHT: f32 = ROWS_PADDING + PALETTE_ROWS as f32 * (ROW + ROW_GAP) + ROW / 2.;
@@ -34,9 +36,10 @@ pub struct PaletteView {
     query: Entity<InputState>,
     /// The list's scroll, which follows the selection.
     scroll: ScrollHandle,
-    /// Where the pointer was when it last picked a row, so a row that
-    /// scrolls under a still pointer doesn't take the selection from the
-    /// keyboard.
+    /// Where the pointer was when it last picked a row, or when the list
+    /// last changed under it: it picks a row only once it moves away from
+    /// there, so a row that scrolls or is listed under a still pointer
+    /// doesn't take the selection from the keyboard.
     mouse: Option<Point<Pixels>>,
     /// The query and selected row last drawn.
     shown: Option<(String, usize)>,
@@ -104,10 +107,16 @@ impl PaletteView {
         self.scroll.set_offset(point(offset.x, px(-to)));
     }
 
-    /// The pointer moved over a row: that row is the selected one.
+    /// The pointer moved over a row: that row is the selected one. A
+    /// trackpad reports the pointer a fraction of a pixel away with a
+    /// finger only resting on it, so a move counts once it goes past
+    /// [`STILL`].
     fn hover(&mut self, index: usize, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.mouse == Some(event.position) {
-            return;
+        if let Some(mouse) = self.mouse {
+            let moved = event.position - mouse;
+            if f32::from(moved.x).abs() < STILL && f32::from(moved.y).abs() < STILL {
+                return;
+            }
         }
         self.mouse = Some(event.position);
         if self.selected() != index {
@@ -170,17 +179,25 @@ impl PaletteView {
 }
 
 impl Render for PaletteView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commands = self.commands(cx);
-        // The selected row stays in view as the keyboard moves it, or as new
-        // results move it. The pointer picks only a row it can see.
+        // A new list, as the palette opens or its query changes, starts at
+        // its top with its first row picked, whatever the pointer is over.
+        // After that the selected row stays in view as the keyboard moves
+        // it, or as new results move it. The pointer picks only a row it can
+        // see.
         let now = self
             .store
             .with_state(|state| state.palette.as_ref().map(|p| (p.query.clone(), p.selected)));
-        if now.is_some() && now != self.shown {
-            if let Some((_, selected)) = &now
-                && !self.hovered
-            {
+        if let Some((query, selected)) = &now
+            && now != self.shown
+        {
+            let listed = self.shown.as_ref().is_none_or(|(shown, _)| shown != query);
+            if listed {
+                self.scroll.set_offset(point(px(0.), px(0.)));
+                self.mouse = Some(window.mouse_position());
+                self.follow(*selected);
+            } else if !self.hovered {
                 self.follow(*selected);
             }
             self.shown = now;
@@ -208,10 +225,13 @@ pub fn view(
     let rows = items.into_iter().enumerate().map(|(index, item)| {
         let chosen = index == selected;
         let glyph: AnyElement = match &item.kind {
+            // On the selected row's blue a dot can be blue too, as
+            // Active's is: a white ring keeps every one of them in sight.
             ItemKind::Command(Command::SetStatus(status) | Command::Open(Scope::Status(status))) => div()
-                .size(px(9.))
-                .rounded(px(5.))
+                .size(px(if chosen { 11. } else { 9. }))
+                .rounded_full()
                 .bg(color(crate::theme::status(*status).dot))
+                .when(chosen, |d| d.border_2().border_color(color(WHITE)))
                 .into_any_element(),
             ItemKind::Command(Command::Open(Scope::Tag(_))) => div().child("#").into_any_element(),
             ItemKind::Command(Command::MoveUnder(Some(_)) | Command::LinkTo { .. }) => svg()

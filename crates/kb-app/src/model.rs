@@ -226,6 +226,9 @@ impl History {
 pub struct Palette {
     pub query: String,
     pub selected: usize,
+    /// The person moved the selection since the query last changed. Until
+    /// they do, the first row stays picked as matches come in.
+    pub moved: bool,
     /// Full-text matches for the query, once the search returns.
     pub hits: Vec<SearchHit>,
     /// The status a note made from here starts in: the board column the
@@ -313,6 +316,9 @@ pub struct State {
     pub images: BTreeMap<String, Arc<Vec<u8>>>,
     /// Files being attached, by name, to show while they upload.
     pub attaching: Vec<String>,
+    /// The commits that undid changes made here, newest last: what redo
+    /// puts back. A new change empties it.
+    pub redo: Vec<String>,
 }
 
 /// The sidebar's width as it starts, and the range it can be dragged across.
@@ -614,6 +620,7 @@ impl Default for State {
             split: BTreeSet::new(),
             images: BTreeMap::new(),
             attaching: Vec::new(),
+            redo: Vec::new(),
         }
     }
 }
@@ -753,6 +760,14 @@ pub enum Action {
     },
     Apply(Op),
     Applied(Result<(), String>),
+    /// Undoes this person's last change to the vault that isn't undone yet.
+    UndoChange,
+    /// Puts back the change the last undo took out.
+    RedoChange,
+    /// An undo made this commit, which a redo can revert.
+    ChangeUndone(Result<String, String>),
+    /// A redo went through, or didn't.
+    ChangeRedone(Result<(), String>),
     /// Shows or hides the comments panel.
     ToggleComments,
     /// Lists resolved threads (true) or open ones.
@@ -1999,9 +2014,31 @@ impl Reducer for App {
                 self.reduce(state, Action::Apply(Op::WriteBody { note, body }))
             }
             Action::Apply(op) => {
+                // A new change starts a new line of history: what was
+                // undone before it can't be redone on top of it.
+                state.redo.clear();
                 let backend = self.backend.clone();
                 Effect::future(async move { Action::Applied(backend.apply(op).await) })
             }
+            Action::UndoChange => {
+                let backend = self.backend.clone();
+                Effect::future(async move { Action::ChangeUndone(backend.undo(None).await.map(|commit| commit.id)) })
+            }
+            Action::RedoChange => {
+                let Some(undo) = state.redo.pop() else {
+                    return Effect::none();
+                };
+                let backend = self.backend.clone();
+                Effect::future(async move { Action::ChangeRedone(backend.undo(Some(undo)).await.map(|_| ())) })
+            }
+            Action::ChangeUndone(Ok(undo)) => {
+                state.redo.push(undo);
+                self.reduce(state, Action::Applied(Ok(())))
+            }
+            Action::ChangeUndone(Err(error)) | Action::ChangeRedone(Err(error)) => {
+                self.reduce(state, Action::Applied(Err(error)))
+            }
+            Action::ChangeRedone(Ok(())) => self.reduce(state, Action::Applied(Ok(()))),
             Action::PickAttachment(name) => {
                 state.attachment = name;
                 Effect::none()
@@ -2018,6 +2055,7 @@ impl Reducer for App {
                 if files.is_empty() {
                     return Effect::none();
                 }
+                state.redo.clear();
                 state.attaching = files.iter().map(|(name, _)| name.clone()).collect();
                 state.attachment = files.last().map(|(name, _)| name.clone());
                 let backend = self.backend.clone();
@@ -2102,6 +2140,7 @@ impl Reducer for App {
                 }
                 palette.query = query.clone();
                 palette.selected = 0;
+                palette.moved = false;
                 if palette.pick == Some(Pick::Url) {
                     return Effect::none();
                 }
@@ -2118,6 +2157,7 @@ impl Reducer for App {
                     && count > 0
                 {
                     palette.selected = (palette.selected as isize + by).rem_euclid(count as isize) as usize;
+                    palette.moved = true;
                 }
                 Effect::none()
             }
@@ -2127,6 +2167,7 @@ impl Reducer for App {
                     && count > 0
                 {
                     palette.selected = index.min(count - 1);
+                    palette.moved = true;
                 }
                 Effect::none()
             }
@@ -2137,6 +2178,7 @@ impl Reducer for App {
                 {
                     let to = palette.selected as isize + pages * PALETTE_ROWS as isize;
                     palette.selected = to.clamp(0, count as isize - 1) as usize;
+                    palette.moved = true;
                 }
                 Effect::none()
             }
@@ -2153,9 +2195,10 @@ impl Reducer for App {
                     return Effect::none();
                 }
                 // The row the person picked stays picked as the matches
-                // come in around it.
-                let selected = state.palette.as_ref().map_or(0, |p| p.selected);
-                let picked = palette_items(state).into_iter().nth(selected).map(|i| i.kind);
+                // come in around it; until they pick one, the first row.
+                let selected = state.palette.as_ref().filter(|p| p.moved).map(|p| p.selected);
+                let picked =
+                    selected.and_then(|selected| palette_items(state).into_iter().nth(selected).map(|i| i.kind));
                 if let Some(palette) = &mut state.palette {
                     palette.hits = hits;
                 }
