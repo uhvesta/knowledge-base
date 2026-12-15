@@ -16,11 +16,14 @@ jobs:
       - run: bazel fetch --repo=@@llvm++osx+macos_sdk || true
       - run: |
           base=$(bazel info output_base)
-          d=$base/external/llvm++osx+macos_sdk/sysroot/System/Library/Frameworks/ApplicationServices.framework
-          ls -laR "$d" | head -80
-          find "$base/external/llvm++osx+macos_sdk" ! -type f ! -type d -exec ls -la {} + | head -40
-          find "$base/external/llvm+" -name 'osx*.bzl' | head
-          for f in $(find "$base/external/llvm+" -name 'osx*.bzl' -o -name 'macos_sdk*.bzl' | head -4); do echo "== $f"; cat "$f"; done
+          r=$base/external/llvm++osx+macos_sdk/sysroot/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/ATS.framework/Versions/A/Resources
+          ls -la "$r/"
+          stat "$r/libFontParser.tbd" || true
+          readlink -v "$r/libFontParser.tbd" || true
+          find "$base/external/llvm++osx+macos_sdk/" -xtype l | head -20
+          find "$base/external/llvm+/" -name '*.bzl' | grep -i -e osx -e sdk | head
+          for f in $(find "$base/external/llvm+/" -name '*.bzl' | grep -i -e osx -e sdk | head -4); do echo "== $f"; cat "$f"; done
+
   build:
     name: Bazel (${{ matrix.config }})
     runs-on: ubuntu-latest
