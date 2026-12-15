@@ -663,6 +663,19 @@ impl Default for State {
 }
 
 impl State {
+    /// Takes the whole file just written for `note` as the open note's text
+    /// at once, so a tick or a block edit made before the reload edits
+    /// this text and doesn't write back the text before it.
+    fn wrote(&mut self, note: &str, text: &str) {
+        let Some(detail) = self.detail.as_mut().filter(|d| d.view.note.id == note) else {
+            return;
+        };
+        if let Ok(parsed) = kb_core::Note::parse(text) {
+            detail.view.body = parsed.body().to_string();
+            detail.source = text.to_string();
+        }
+    }
+
     /// The open note and its edit tree, when the undo keys walk the tree:
     /// after an edit in the app, or a step through the tree.
     pub fn walking(&self) -> Option<(String, &crate::edits::EditTree)> {
@@ -2133,6 +2146,7 @@ impl Reducer for App {
                 if let Some(tree) = state.edits.get_mut(&note) {
                     tree.edited(crate::edits::EditKind::Source);
                 }
+                state.wrote(&note, &text);
                 self.reduce(state, Action::Apply(Op::Write { note, text }))
             }
             Action::PostComment(body) => {
@@ -2303,6 +2317,7 @@ impl Reducer for App {
                 let Some(text) = state.edits.get_mut(&note).and_then(|tree| tree.jump(node)) else {
                     return Effect::none();
                 };
+                state.wrote(&note, &text);
                 self.reduce(state, Action::Apply(Op::Write { note, text }))
             }
             Action::UndoChange => {

@@ -273,6 +273,33 @@ fn ticking_a_task_rewrites_only_that_line() {
 }
 
 #[test]
+fn a_tick_right_after_an_undo_keeps_the_undo() {
+    let (dir, mut store) = store();
+    let note = id(&store, "Sync engine design");
+    let tick = |store: &mut TestStore<App>, words: &str| {
+        let body = store.state().open_detail().unwrap().view.body.clone();
+        let line = body.lines().position(|l| l.contains(words)).unwrap();
+        store.send(Action::ToggleTask(note.clone(), line), |_| {});
+    };
+    tick(&mut store, "push interval");
+    saved(&mut store);
+    tick(&mut store, "Merge frontmatter");
+    saved(&mut store);
+    // Undo the last tick, and tick another task before the note reloads.
+    store.send(Action::UndoChange, |_| {});
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    tick(&mut store, "gitoxide");
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    let body = vault(&dir).resolve(&note).unwrap().note.body().to_string();
+    assert!(
+        body.contains("- [ ] Merge frontmatter"),
+        "the undo stays undone:\n{body}"
+    );
+    assert!(body.contains("- [x] Decide the push interval"), "{body}");
+    assert!(body.contains("- [ ] Pick gitoxide"), "{body}");
+}
+
+#[test]
 fn editing_a_block_in_place_rewrites_only_that_block() {
     let (dir, mut store) = store();
     let note = id(&store, "Sync engine design");
@@ -839,9 +866,7 @@ fn to_do_lists_switch_off_and_on_from_the_palette() {
     let first = palette_items(store.state()).into_iter().next().unwrap();
     assert_eq!(first.label, "Turn off to-do lists");
     store.send(Action::PaletteRun, |state| state.palette = None);
-    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
-    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
-    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    saved(&mut store);
     let library = store.state().library.as_ref().unwrap();
     assert!(!library.settings.todos);
     assert!(library.note(&note).unwrap().todo.is_none());

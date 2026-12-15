@@ -1,7 +1,7 @@
 //! The desktop backend: the vault's files, read and written in place.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use kb_core::ops::{Op, apply};
 use kb_core::{Actor, SearchHit, Vault, screens};
@@ -18,9 +18,41 @@ pub struct LocalBackend {
     skills_home: Option<kb_core::skills::Home>,
     /// What fetches a pull request's diff: the web, unless set.
     fetch: Arc<dyn kb_core::attachments::code::Fetch>,
-    /// The folder of the store of vaults and settings this computer
-    /// shares with the CLI: its usual place unless set.
-    store: Option<Arc<PathBuf>>,
+    /// The store of vaults and settings this computer shares with the
+    /// CLI, opened on first use and kept, so each change doesn't open it
+    /// again.
+    store: Arc<Store>,
+}
+
+/// Where the store is (its usual place unless set) and its connection once
+/// opened.
+struct Store {
+    dir: Option<PathBuf>,
+    open: Mutex<Option<kb_core::global::Global>>,
+}
+
+impl Store {
+    fn new(dir: Option<PathBuf>) -> Store {
+        Store {
+            dir,
+            open: Mutex::new(None),
+        }
+    }
+
+    /// Runs `work` with the store, opening it if it isn't open yet.
+    fn with<T>(
+        &self,
+        work: impl FnOnce(&kb_core::global::Global) -> Result<T, kb_core::Error>,
+    ) -> Result<T, kb_core::Error> {
+        let mut open = self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if open.is_none() {
+            *open = Some(match &self.dir {
+                Some(dir) => kb_core::global::Global::in_dir(dir)?,
+                None => kb_core::global::Global::open()?,
+            });
+        }
+        work(open.as_ref().expect("opened above"))
+    }
 }
 
 impl LocalBackend {
@@ -30,7 +62,7 @@ impl LocalBackend {
             actor,
             skills_home: None,
             fetch: Arc::new(kb_core::attachments::code::Web),
-            store: None,
+            store: Arc::new(Store::new(None)),
         }
     }
 
@@ -38,15 +70,8 @@ impl LocalBackend {
     /// usual place.
     pub fn with_store(self, dir: PathBuf) -> LocalBackend {
         LocalBackend {
-            store: Some(Arc::new(dir)),
+            store: Arc::new(Store::new(Some(dir))),
             ..self
-        }
-    }
-
-    fn global(store: Option<&Path>) -> Result<kb_core::global::Global, kb_core::Error> {
-        match store {
-            Some(dir) => kb_core::global::Global::in_dir(dir),
-            None => kb_core::global::Global::open(),
         }
     }
 
@@ -78,9 +103,7 @@ impl LocalBackend {
                 let mut vault = Vault::open(&root, actor)?;
                 // Settings such as to-do lists hold for every vault here. A
                 // store that can't be read leaves the defaults.
-                let settings = LocalBackend::global(store.as_deref().map(|p| p.as_path()))
-                    .and_then(|g| g.settings())
-                    .unwrap_or_default();
+                let settings = store.with(|global| global.settings()).unwrap_or_default();
                 vault.set_settings(settings);
                 work(&vault)
             })
@@ -110,9 +133,7 @@ impl Backend for LocalBackend {
         let store = self.store.clone();
         self.run(move |vault| match op {
             // In this computer's store, the CLI's too.
-            Op::Setting { key, value } => LocalBackend::global(store.as_deref().map(|p| p.as_path()))?
-                .set(&key, &value)
-                .map(|_| ()),
+            Op::Setting { key, value } => store.with(|global| global.set(&key, &value).map(|_| ())),
             op => apply(vault, op).map(|_| ()),
         })
     }
