@@ -293,9 +293,15 @@ pub fn view(
     let rows: Vec<_> = rows.collect();
     let empty = rows.is_empty();
     div()
+        .id("palette-veil")
+        .test_support()
         .absolute()
         .inset_0()
         .bg(veil())
+        // Nothing behind the veil takes the pointer: a wheel or a trackpad
+        // over the palette scrolls its list at most, never the note behind
+        // it, and the sidebar's rows don't light up under it.
+        .occlude()
         .on_mouse_down(
             MouseButton::Left,
             listener(workspace, |this, _: &MouseDownEvent, window, cx| this.close(window, cx)),

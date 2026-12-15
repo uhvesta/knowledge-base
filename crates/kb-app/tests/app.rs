@@ -2099,6 +2099,72 @@ fn the_mouse_wheel_scrolls_the_palette(cx: &mut TestAppContext) {
     });
 }
 
+/// A wheel or a trackpad at a point in the window, as the platform sends
+/// it: the pointer moves there, then the wheel turns.
+fn wheel_at(window: &mut Window, position: gpui_kit::Point<gpui_kit::Pixels>, dy: f32, cx: &mut App) {
+    move_mouse(window, position, cx);
+    window.dispatch_event(
+        gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+            position,
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn the_mouse_wheel_over_the_palette_leaves_the_note_where_it_is(cx: &mut TestAppContext) {
+    let app = open(cx);
+    // A note long enough to scroll.
+    let rows: String = (1..=60).map(|n| format!("- row {n}\n")).collect();
+    app.vault().append("Sync engine design", "Commit flow", &rows).unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    app.until(cx, "the long section", |window, _| {
+        window.try_find("compact-6").is_none()
+    });
+    let note_top = |window: &Window| window.find("note-title").bounds().top();
+    let before = app.act(cx, |window, _| note_top(window));
+
+    app.act(cx, |window, cx| window.press(palette_key(), cx));
+    app.until(cx, "the palette", |window, _| window.try_find("palette").is_some());
+    let (rows, veil) = app.act(cx, |window, _| {
+        let note = window.find("note-scroll").bounds();
+        let palette = window.find("palette").bounds();
+        let rows = window.find("palette-rows").bounds().center();
+        // On the veil, over the note, under the palette.
+        let veil = point(
+            note.center().x,
+            (palette.bottom() + px(40.)).min(note.bottom() - px(20.)),
+        );
+        assert!(note.contains(&veil) && !palette.contains(&veil));
+        (rows, veil)
+    });
+    for at in [rows, veil, rows] {
+        for dy in [-300., 300., -300.] {
+            app.act(cx, |window, cx| wheel_at(window, at, dy, cx));
+        }
+    }
+    for _ in 0..5 {
+        app.act(cx, |_, _| {});
+        cx.run_until_parked();
+    }
+    assert_eq!(app.act(cx, |window, _| note_top(window)), before, "the note scrolled");
+    assert!(app.act(cx, |window, _| window.try_find("palette").is_some()));
+
+    // Closed, the same wheel over the same point scrolls the note.
+    app.act(cx, |window, cx| window.press("escape", cx));
+    app.until(cx, "the palette to close", |window, _| {
+        window.try_find("palette").is_none()
+    });
+    app.act(cx, |window, cx| wheel_at(window, veil, -300., cx));
+    app.until(cx, "the note to scroll", |window, _| {
+        note_top(window) < before - px(100.)
+    });
+}
+
 fn sidebar_width(app: &Harness, cx: &mut TestAppContext) -> f32 {
     app.act(cx, |window, _| f32::from(window.find("sidebar").bounds().size.width))
 }
