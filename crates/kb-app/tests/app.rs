@@ -2165,6 +2165,29 @@ fn the_mouse_wheel_over_the_palette_leaves_the_note_where_it_is(cx: &mut TestApp
     });
 }
 
+#[gpui_kit::test]
+fn the_sidebar_marks_the_notes_an_agent_changed_last(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let (sync, primer) = (app.id("Sync engine design"), app.id("Git primer"));
+    let mark = |window: &Window, id: &str| {
+        window
+            .try_find(format!("agent-change-{id}"))
+            .and_then(|e| e.label().map(str::to_string))
+    };
+    // The fixture's agent edited the design last; nobody but jeff touched
+    // the primer.
+    app.act(cx, |window, _| {
+        assert_eq!(mark(window, &sync).as_deref(), Some("Changed by Claude Code just now"));
+        assert_eq!(mark(window, &primer), None);
+    });
+    // Someone else's change since takes the mark off.
+    app.vault().add_tags("Sync engine design", &["later".into()]).unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    app.until(cx, "the mark to go", |window, _| mark(window, &sync).is_none());
+}
+
 fn sidebar_width(app: &Harness, cx: &mut TestAppContext) -> f32 {
     app.act(cx, |window, _| f32::from(window.find("sidebar").bounds().size.width))
 }

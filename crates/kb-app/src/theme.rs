@@ -35,6 +35,8 @@ pub const LINK: u32 = 0x0066CC;
 pub const SYNCED: u32 = 0x1F7A3A;
 pub const PENDING: u32 = 0xB25E00;
 pub const DANGER: u32 = 0xD93025;
+/// The mark on a note an agent changed recently.
+pub const AGENT_CHANGE: u32 = 0xF03E32;
 
 pub const TAG: u32 = 0xF2F2F6;
 pub const TYPE_FILL: u32 = 0xEEE8F8;

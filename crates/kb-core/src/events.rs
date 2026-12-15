@@ -150,6 +150,20 @@ impl EventLog {
     /// Every event, oldest first. Lines that don't parse are skipped, so
     /// one bad line can't hide the rest.
     pub(crate) fn read(&self) -> Result<Vec<Event>, Error> {
+        self.read_from(None)
+    }
+
+    /// The events at or after `at`, oldest first. Only the months from
+    /// `at`'s on are read, so this costs a month or two of events however
+    /// old the vault is.
+    pub(crate) fn since(&self, at: Timestamp) -> Result<Vec<Event>, Error> {
+        let mut events = self.read_from(Some(&format!("{}.jsonl", at.strftime("%Y-%m"))))?;
+        events.retain(|e| e.at >= at);
+        Ok(events)
+    }
+
+    /// The events in the files named `first` or later.
+    fn read_from(&self, first: Option<&str>) -> Result<Vec<Event>, Error> {
         let mut events = Vec::new();
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -164,6 +178,7 @@ impl EventLog {
         let mut files: Vec<PathBuf> = entries
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+            .filter(|p| first.is_none_or(|first| p.file_name().is_some_and(|name| name >= first)))
             .collect();
         files.sort();
         for file in files {
@@ -206,6 +221,35 @@ mod tests {
         let files = log.append(&[second.clone(), first.clone()]).unwrap();
         assert_eq!(files, [".kb/events/2026-12.jsonl", ".kb/events/2026-11.jsonl"]);
         assert_eq!(log.read().unwrap(), [first, second]);
+    }
+
+    #[test]
+    fn since_reads_the_months_from_then_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = EventLog::new(dir.path());
+        let event = |at: &str| Event {
+            at: at.parse().unwrap(),
+            actor: Actor::Cli { machine: "m".into() },
+            note: "a".into(),
+            kind: EventKind::Resumed,
+        };
+        let (old, before, after) = (
+            event("2026-10-31T23:00:00Z"),
+            event("2026-11-30T09:00:00Z"),
+            event("2026-11-30T11:00:00Z"),
+        );
+        log.append(&[old.clone(), before, after.clone()]).unwrap();
+        assert_eq!(log.since("2026-11-30T10:00:00Z".parse().unwrap()).unwrap(), [after]);
+        assert_eq!(
+            log.since("2026-10-01T00:00:00Z".parse().unwrap()).unwrap().first(),
+            Some(&old)
+        );
+        assert!(
+            EventLog::new(&dir.path().join("none"))
+                .since(Timestamp::UNIX_EPOCH)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

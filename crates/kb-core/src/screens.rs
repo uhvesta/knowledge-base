@@ -27,6 +27,55 @@ pub struct NoteRow {
     /// How far along its to-do list is, if it has one.
     #[serde(default)]
     pub todo: Option<TodoCount>,
+    /// Its latest change, when an agent made it in the last
+    /// [`AGENT_CHANGE_DAY`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_change: Option<AgentChange>,
+}
+
+/// How long the sidebar marks a note an agent changed.
+pub const AGENT_CHANGE_DAY: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
+
+/// An agent's change to a note: who and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentChange {
+    /// The agent, as commits name it: `agent:claude-code`.
+    pub by: String,
+    pub at: Timestamp,
+}
+
+/// The notes, by id, whose latest change since `since` an agent made.
+/// Comments aren't changes to the note: they don't count.
+fn agent_changes(vault: &Vault, since: Timestamp) -> BTreeMap<String, AgentChange> {
+    // Without its event log a vault still lists its notes, just unmarked.
+    let events = crate::events::EventLog::new(vault.root())
+        .since(since)
+        .unwrap_or_default();
+    let mut latest: BTreeMap<String, &crate::Event> = BTreeMap::new();
+    // Oldest first, so the last one wins, even at the same time.
+    for event in &events {
+        let comment = matches!(
+            event.kind,
+            crate::EventKind::CommentAdded { .. }
+                | crate::EventKind::CommentReplied { .. }
+                | crate::EventKind::CommentResolved { .. }
+                | crate::EventKind::CommentReopened { .. }
+        );
+        if !comment {
+            latest.insert(event.note.clone(), event);
+        }
+    }
+    latest
+        .into_iter()
+        .filter(|(_, event)| matches!(event.actor, crate::Actor::Agent { .. }))
+        .map(|(note, event)| {
+            let change = AgentChange {
+                by: event.actor.author_name(),
+                at: event.at,
+            };
+            (note, change)
+        })
+        .collect()
 }
 
 /// How many of a note's to-dos are ticked, of how many.
@@ -214,6 +263,7 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
     // come from this one read.
     let stored_notes = vault.notes()?;
     let graph = crate::Graph::build(&stored_notes);
+    let mut agent_changes = agent_changes(vault, crate::clock::now() - AGENT_CHANGE_DAY);
     let notes = stored_notes
         .into_iter()
         .map(|stored| {
@@ -237,6 +287,7 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
                 .flatten()
                 .and_then(|entry| Handoff::parse(&entry));
             let todo = TodoCount::of(&stored.note.todos());
+            let agent_change = agent_changes.remove(&stored.summary.id);
             NoteRow {
                 todo,
                 summary: stored.summary,
@@ -244,6 +295,7 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
                 pinned,
                 open_comments,
                 handoff,
+                agent_change,
             }
         })
         .collect();

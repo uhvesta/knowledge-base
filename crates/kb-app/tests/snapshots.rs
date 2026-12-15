@@ -299,6 +299,51 @@ fn open(
     (window, opened.expect("the workspace"))
 }
 
+/// Agents' changes at each age the sidebar marks differently. Every change
+/// the fixture made happened at the frozen "now", so its log is moved two
+/// days back, out of the sidebar's day, and changes from earlier today go
+/// after it: just now, 25 minutes and 5 hours ago, and one an agent made
+/// that jeff changed again since. The log is committed, as the CLI would
+/// have left it.
+fn age_agent_changes(root: &Path) {
+    let vault = kb_core::Vault::open(root, Actor::Human("jeff".into())).unwrap();
+    let agent = Actor::Agent {
+        name: "claude-code".into(),
+        machine: "laptop".into(),
+    };
+    let now = kb_core::clock::now();
+    let log = root.join(format!(".kb/events/{}.jsonl", now.strftime("%Y-%m")));
+    let mut events: Vec<kb_core::Event> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for event in &mut events {
+        event.at = now - jiff::SignedDuration::from_hours(48);
+    }
+    for (title, mins, who) in [
+        ("Sync engine design", 2, &agent),
+        ("Conflict resolution spike", 4, &agent),
+        ("kb CLI", 25, &agent),
+        ("tca-rs", 5 * 60, &agent),
+        ("Event log", 50, &agent),
+        ("Event log", 30, &Actor::Human("jeff".into())),
+    ] {
+        events.push(kb_core::Event {
+            at: now - jiff::SignedDuration::from_mins(mins),
+            actor: who.clone(),
+            note: vault.resolve(title).unwrap().summary.id,
+            kind: kb_core::EventKind::Edited { title: title.into() },
+        });
+    }
+    let lines: String = events
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap() + "\n")
+        .collect();
+    std::fs::write(&log, lines).unwrap();
+    vault.commit_outside_changes("Earlier changes by agents").unwrap();
+}
+
 /// The walk through the app that both runs take, shooting each screen.
 fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     screen.until("the note", |window, _| {
@@ -309,6 +354,36 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
             && window.try_find("backlink-0").is_some()
     });
     screen.shoot(snapshots, "note");
+
+    // The notes agents changed today, with the Status section folded so
+    // every one of them is in view, and the oldest's tooltip.
+    screen.click("section-status");
+    let mut mark = None;
+    screen.until("the marks", |window, _| {
+        let row = window
+            .find_all_by_role(Role::TreeItem)
+            .into_iter()
+            .find(|row| row.label() == Some("tca-rs"));
+        mark = row.and_then(|row| {
+            let id = format!("{:?}", row.path().last()?);
+            let id = id.split("note-").nth(1)?.split('"').next()?.to_string();
+            Some(format!("status-dot-{id}"))
+        });
+        mark.is_some()
+    });
+    let mark = mark.unwrap();
+    screen.act(|window, cx| window.hover(mark.clone(), cx));
+    // The tooltip opens after a pause.
+    for _ in 0..3 {
+        screen.cx.advance_clock(Duration::from_millis(400));
+        screen.cx.run_until_parked();
+    }
+    screen.shoot(snapshots, "sidebar-agent-changes");
+    screen.act(|window, cx| window.hover("note-title", cx));
+    screen.click("section-status");
+    screen.until("the statuses again", |window, _| {
+        window.try_find("scope-todo").is_some()
+    });
 
     // A heading's chevron compacts its section into a pill at the bottom
     // of the note, and clicking the pill opens it in place.
@@ -705,6 +780,7 @@ fn screens_match_their_snapshots() {
         let vault = folder.path().join("vault");
         std::fs::create_dir_all(&vault).unwrap();
         kb_app::fixture::fill(&vault);
+        age_agent_changes(&vault);
         settle(&vault);
         let mut cx = context();
         let backend = Arc::new(LocalBackend::new(vault, Actor::Human("jeff".into())));
@@ -739,6 +815,7 @@ fn screens_match_their_snapshots() {
         let vault = folder.path().join("vault");
         std::fs::create_dir_all(&vault).unwrap();
         kb_app::fixture::fill(&vault);
+        age_agent_changes(&vault);
         settle(&vault);
         let router = {
             let _inside = runtime.enter();

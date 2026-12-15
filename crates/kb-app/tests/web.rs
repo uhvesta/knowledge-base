@@ -357,3 +357,12 @@ impl Drop for AbortOnDrop {
         self.0.abort();
     }
 }
+
+#[gpui_kit::test]
+fn the_sidebar_marks_an_agents_change_from_the_server(cx: &mut TestAppContext) {
+    let app = opened(cx);
+    let id = app.vault().resolve("Conflict resolution spike").unwrap().summary.id;
+    app.until(cx, "the agent's mark", |window, _| {
+        label(window, format!("agent-change-{id}")).is_some_and(|l| l.starts_with("Changed by Claude Code"))
+    });
+}

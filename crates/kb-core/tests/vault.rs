@@ -955,3 +955,27 @@ fn removing_attachments_is_one_change_that_undo_and_restore_bring_back() {
     assert_eq!(names, ["merge.diff", "trace.log", "uhvesta-knowledge-base-pr-7.url"]);
     assert_eq!(std::fs::read(folder.join("trace.log")).unwrap(), b"one\n");
 }
+
+#[test]
+fn the_library_marks_the_notes_an_agent_changed_last() {
+    let (dir, vault) = vault();
+    for title in ["Mine", "Theirs", "Taken back"] {
+        new(&vault, title);
+        vault.write_body(title, "A line to comment on.").unwrap();
+    }
+    let agent = Vault::open(dir.path(), agent()).unwrap();
+    agent.write_body("Theirs", "Changed.").unwrap();
+    agent.write_body("Taken back", "Changed.").unwrap();
+    vault.write_body("Taken back", "Changed back.").unwrap();
+    // Comments aren't changes to the note, either way.
+    agent.add_comment("Mine", "A line", "A question.").unwrap();
+    vault.add_comment("Theirs", "Changed", "Looks right.").unwrap();
+
+    let library = kb_core::screens::library(&vault).unwrap();
+    let change = |title: &str| library.by_title(title).unwrap().agent_change.clone();
+    let theirs = change("Theirs").expect("the agent's change");
+    assert_eq!(theirs.by, "agent:claude-code");
+    assert!(kb_core::clock::now().duration_since(theirs.at) < jiff::SignedDuration::from_mins(1));
+    assert_eq!(change("Mine"), None);
+    assert_eq!(change("Taken back"), None);
+}
