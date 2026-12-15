@@ -1,0 +1,14 @@
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+])
+
+# Files the crates read in at compile time.
+filegroup(
+    name = "embedded",
+    srcs = glob([
+        "skills/**",
+        "hooks/**",
+    ]),
+    visibility = ["//visibility:public"],
+)

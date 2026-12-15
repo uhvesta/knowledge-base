@@ -1,0 +1,28 @@
+name: Mac cross build
+
+# Builds kb and the desktop app for both Macs from Linux with Bazel, the way
+# the release does, so a change to the Bazel files is checked before main.
+on:
+  push:
+    branches: [claude/bazel-mac]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Bazel (${{ matrix.config }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [macos_arm64, macos_x86_64]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel-disk
+          key: bazel-${{ matrix.config }}-${{ hashFiles('Cargo.lock', 'MODULE.bazel') }}
+          restore-keys: bazel-${{ matrix.config }}-
+      - run: >-
+          bazel build --config=${{ matrix.config }} --disk_cache=$HOME/.cache/bazel-disk
+          --keep_going //crates/kb //crates/kb-app:knowledge-base
+      - run: file bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base

@@ -1,0 +1,86 @@
+# Bazel builds the macOS downloads from Linux, the way uhvesta/atmosphere
+# does: every compiler, linker and the macOS SDK come from pinned Bazel
+# downloads, so no Mac is needed to make them. Cargo stays the build for
+# everything else; Bazel reads the crates from Cargo.toml and Cargo.lock.
+#
+#   bazel build --config=macos_arm64 //crates/kb //crates/kb-app:knowledge-base
+module(name = "knowledge_base")
+
+bazel_dep(name = "rules_rust", version = "0.74.0")
+bazel_dep(name = "rules_cc", version = "0.2.26")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "toml.bzl", version = "0.5.0")
+bazel_dep(name = "llvm", version = "0.8.18")
+
+# @llvm passes -rtlib=compiler-rt on every link; clang's Darwin driver ignores
+# it, so every macOS link warned. The patch keeps it for ELF targets only.
+single_version_override(
+    module_name = "llvm",
+    patch_strip = 1,
+    patches = ["//bazel/patches:llvm_no_rtlib_on_macos.patch"],
+)
+
+# rules_rust's build script runner drops AR when it is libtool, as @llvm's is
+# for macOS, so cc-rs falls back to /usr/bin/ar. The patch passes it through.
+single_version_override(
+    module_name = "rules_rust",
+    patch_strip = 1,
+    patches = ["//bazel/patches:rules_rust_libtool_ar.patch"],
+)
+
+# Hermetic LLVM: clang, lld and libc++ for every platform, with the macOS SDK
+# downloaded from Apple, so no Xcode or host compiler is used.
+register_toolchains("@llvm//toolchain:all")
+
+# The SDK is trimmed to the frameworks named here: the ones GPUI, notify and
+# the TLS certificate check link.
+osx = use_extension("@llvm//extensions:osx.bzl", "osx")
+osx.frameworks(names = [
+    "AppKit",
+    "ApplicationServices",
+    "Carbon",
+    "CFNetwork",
+    "CoreFoundation",
+    "CoreGraphics",
+    "CoreImage",
+    "CoreServices",
+    "CoreText",
+    "CoreVideo",
+    "Foundation",
+    "ImageIO",
+    "IOKit",
+    "IOSurface",
+    "Kernel",
+    "Metal",
+    "QuartzCore",
+    "Security",
+    "SystemConfiguration",
+    "UniformTypeIdentifiers",
+    "UserNotifications",
+])
+
+# Rust, at the version Cargo.toml's rust-version names.
+cargo = use_extension("//bazel:cargo.bzl", "cargo")
+use_repo(cargo, "cargo_meta", "rust_toolchains")
+register_toolchains("@rust_toolchains//:all")
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "crates",
+    cargo_lockfile = "//:Cargo.lock",
+    manifests = [
+        "//:Cargo.toml",
+        "//crates/kb:Cargo.toml",
+        "//crates/kb-app:Cargo.toml",
+        "//crates/kb-core:Cargo.toml",
+        "//crates/kb-server:Cargo.toml",
+        "//crates/kb-web:Cargo.toml",
+    ],
+    supported_platform_triples = [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "crates")
