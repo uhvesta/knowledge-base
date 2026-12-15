@@ -655,6 +655,62 @@ pub fn pills_in(block: &Block) -> Vec<String> {
         .collect()
 }
 
+/// Where a run of a block's drawn text, `range` of `plain`, is in the
+/// block's markdown `source`. Each drawn character is matched to the next
+/// like one in the source, so markup in between is passed over and a space
+/// matches a line break. A link, code or pill the run touches is taken
+/// whole, and bold or italics it starts or ends inside of are too, so the
+/// markup around a pill put there stays whole.
+pub fn source_span(source: &str, plain: &str, range: Range<usize>) -> Range<usize> {
+    let mut at = 0;
+    let mut start = None;
+    let mut end = 0;
+    for (i, c) in plain.char_indices() {
+        if i >= range.end {
+            break;
+        }
+        let found = source[at..]
+            .char_indices()
+            .find(|&(_, s)| s == c || (c == ' ' && s.is_whitespace()))
+            .map(|(j, s)| (at + j, at + j + s.len_utf8()));
+        let Some((from, to)) = found else { continue };
+        at = to;
+        if i >= range.start {
+            start.get_or_insert(from);
+            end = to;
+        }
+    }
+    let Some(start) = start else { return at..at };
+    let mut span = start..end.max(start);
+    let mut whole: Vec<Range<usize>> = kb_core::compact::pills(source).into_iter().map(|p| p.span).collect();
+    let mut nests = Vec::new();
+    for (event, range) in
+        Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_WIKILINKS).into_offset_iter()
+    {
+        match event {
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) | Event::Code(_) => whole.push(range),
+            Event::Start(Tag::Strong | Tag::Emphasis | Tag::Strikethrough) => nests.push(range),
+            _ => {}
+        }
+    }
+    let holds = |outer: &Range<usize>, inner: &Range<usize>| outer.start <= inner.start && inner.end <= outer.end;
+    loop {
+        let wider = whole
+            .iter()
+            .filter(|r| r.start < span.end && span.start < r.end && !holds(&span, r))
+            .chain(
+                nests
+                    .iter()
+                    .filter(|r| r.start < span.end && span.start < r.end && !holds(&span, r) && !holds(r, &span)),
+            )
+            .fold(span.clone(), |s, r| s.start.min(r.start)..s.end.max(r.end));
+        if wider == span {
+            return span;
+        }
+        span = wider;
+    }
+}
+
 /// The plain text of some spans.
 pub fn plain(spans: &[Span]) -> String {
     spans.iter().map(|span| span.text.as_str()).collect()
@@ -674,6 +730,27 @@ mod tests {
         let Block::Paragraph(spans) = &blocks[1] else { panic!() };
         assert_eq!(plain(spans), "See old runs here.");
         assert!(pills_in(&blocks[2]).is_empty());
+    }
+
+    #[test]
+    fn drawn_text_finds_its_markdown_and_pills_go_whole() {
+        let source = "- We **tried** [three](x.md) ways\n  to cache {{compacted:a1|old runs}} it.";
+        let blocks = parse(source);
+        let Block::Item { spans, .. } = &blocks[0] else {
+            panic!()
+        };
+        let plain = plain(spans);
+        assert_eq!(plain, "We tried three ways to cache old runs it.");
+        let at = |words: &str| {
+            let start = plain.find(words).unwrap();
+            let span = source_span(source, &plain, start..start + words.len());
+            &source[span]
+        };
+        assert_eq!(at("tried three"), "**tried** [three](x.md)");
+        assert_eq!(at("rie"), "rie");
+        assert_eq!(at("ways to"), "ways\n  to");
+        assert_eq!(at("cache old"), "cache {{compacted:a1|old runs}}");
+        assert_eq!(at("runs"), "{{compacted:a1|old runs}}");
     }
 
     /// The source of each block, as edited in place.

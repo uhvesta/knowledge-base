@@ -752,6 +752,8 @@ pub enum Action {
         text: String,
     },
     Apply(Op),
+    /// Writes one after another, stopping at the first that fails.
+    ApplyAll(Vec<Op>),
     Applied(Result<(), String>),
     /// Shows or hides the comments panel.
     ToggleComments,
@@ -877,6 +879,9 @@ pub enum Command {
     AttachUrl(String),
     /// Installs kb for the coding agents on this computer.
     InstallSkills,
+    /// Compacts the text selected in the open note into a pill where it
+    /// is. The window runs it, since it knows the selection.
+    CompactSelection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1071,6 +1076,17 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
             },
             "attach url link web pull request pr issue github address",
         ));
+        if !state.read_only() {
+            all.push((
+                Item {
+                    kind: ItemKind::Command(Command::CompactSelection),
+                    label: "Compact selection".into(),
+                    detail: "this note".into(),
+                    shortcut: "⌘⇧K",
+                },
+                "compact compress fold collapse hide pill selection highlighted text",
+            ));
+        }
         let now = state.note_mode();
         for mode in NoteMode::ALL.into_iter().filter(|m| *m != now) {
             all.push((
@@ -1486,6 +1502,7 @@ impl App {
                 }
                 None => Effect::none(),
             },
+            ItemKind::Command(Command::CompactSelection) => Effect::none(),
             ItemKind::Command(Command::InstallSkills) => {
                 let backend = self.backend.clone();
                 Effect::future(async move { Action::SkillsInstalled(backend.install_skills().await) })
@@ -1538,14 +1555,25 @@ fn reveal(state: &mut State, id: &str) {
 /// that's there once; otherwise `None`. An emptied block goes, with the
 /// blank line after it, and an empty range at the end adds a paragraph.
 pub fn splice_block(body: &str, range: std::ops::Range<usize>, original: &str, text: &str) -> Option<String> {
+    splice_block_at(body, range, original, text).map(|(body, _)| body)
+}
+
+/// [`splice_block`], with where the block's text starts in the new body.
+/// The block's text there is `text` without blank lines at either end.
+pub fn splice_block_at(
+    body: &str,
+    range: std::ops::Range<usize>,
+    original: &str,
+    text: &str,
+) -> Option<(String, usize)> {
     let text = text.trim_start_matches(['\n', '\r']).trim_end();
     if original.is_empty() {
         if text.is_empty() {
-            return Some(body.to_string());
+            return Some((body.to_string(), body.len()));
         }
         let base = body.trim_end();
         let gap = if base.is_empty() { "" } else { "\n\n" };
-        return Some(format!("{base}{gap}{text}\n"));
+        return Some((format!("{base}{gap}{text}\n"), base.len() + gap.len()));
     }
     let range = if body.get(range.clone()) == Some(original) {
         range
@@ -1568,7 +1596,7 @@ pub fn splice_block(body: &str, range: std::ops::Range<usize>, original: &str, t
             }
         }
     }
-    Some(format!("{}{}{}", &body[..range.start], text, &body[end..]))
+    Some((format!("{}{}{}", &body[..range.start], text, &body[end..]), range.start))
 }
 
 /// Ticks or unticks the markdown task on `line` of `body`; None if that
@@ -2001,6 +2029,17 @@ impl Reducer for App {
             Action::Apply(op) => {
                 let backend = self.backend.clone();
                 Effect::future(async move { Action::Applied(backend.apply(op).await) })
+            }
+            Action::ApplyAll(ops) => {
+                let backend = self.backend.clone();
+                Effect::future(async move {
+                    for op in ops {
+                        if let Err(error) = backend.apply(op).await {
+                            return Action::Applied(Err(error));
+                        }
+                    }
+                    Action::Applied(Ok(()))
+                })
             }
             Action::PickAttachment(name) => {
                 state.attachment = name;

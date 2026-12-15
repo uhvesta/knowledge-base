@@ -28,6 +28,18 @@ pub(super) struct BlockEditor {
     _subscription: Subscription,
 }
 
+impl BlockEditor {
+    /// Where the block's markdown was in the body when its field opened.
+    pub(super) fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+
+    /// What the block's markdown read when its field opened.
+    pub(super) fn original(&self) -> &str {
+        &self.original
+    }
+}
+
 /// How the field's text is drawn: like the block it stands for.
 #[derive(Clone, Copy)]
 enum Look {

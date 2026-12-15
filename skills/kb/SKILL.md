@@ -47,7 +47,7 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | Append to a section | `kb note append <note> --section "<heading>" --body - --agent <name>` |
 | Set status | `kb status set <note> <todo\|active\|shelved\|blocked\|done> --agent <name>` |
 | Archive, or bring back | `kb archive <note> --agent <name>`, `kb unarchive <note> --agent <name>`; `kb ls --status archived --json` lists them. Every note under a note has to be archived before it can be |
-| Compact part of a note, or open it again | `kb compact <note> ["<heading>"] --summary "..." --agent <name>`, `kb uncompact <note> <pill> --agent <name>`; `kb expand <note> <pill>` reads what's behind a pill (use the kb-compact skill, which asks what to compact first) |
+| Compact part of a note, or open it again | `kb compact <note> ["<heading>"] --summary "..." --agent <name>`, or a run of text in place with `--text "<exact text>"` or `--lines A-B`, `kb uncompact <note> <pill> --agent <name>`; `kb expand <note> <pill>` reads what's behind a pill (use the kb-compact skill, which asks what to compact first) |
 | A note's to-do list | `kb todo ls <note> --json`, `kb todo add <note> "<text>"`, `kb todo done <note> <n>`, `kb todo undo <note> <n>`, `kb todo rm <note> <n>` (with `--agent <name>`; items count from 1) |
 | Add tags | `kb tag add <note> <tag> [<tag> ...] --agent <name>` |
 | Link two notes (an edge in the graph) | `kb link <a> <b> [--label "<text>"] --agent <name>` (writes `- [[b]]` or `- label:: [[b]]` under `## Links` in a's text) |

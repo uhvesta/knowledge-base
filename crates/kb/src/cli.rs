@@ -82,18 +82,34 @@ pub(crate) enum Command {
     /// or with no heading everything so far, moves out of the note and is
     /// kept aside, and a pill like `{{compacted:a3f9c2|summary}}` at the
     /// bottom of the note points to it. Move the pill anywhere in the note.
-    /// `kb expand` reads what's behind it, and `kb uncompact` puts it back.
+    /// With `--text` or `--lines`, any run of text, a few words or whole
+    /// lines, is compacted where it is: the pill takes its place, inside
+    /// the sentence or on a line of its own. `kb expand` reads what's
+    /// behind a pill, and `kb uncompact` puts it back exactly.
     #[command(alias = "fold")]
     Compact {
         note: String,
         /// The heading whose section to compact. Leave it out to compact
         /// everything in the note so far, earlier pills included.
+        #[arg(conflicts_with_all = ["text", "lines"])]
         heading: Option<String>,
         /// What the pill says: what the compacted text held, such as
         /// decisions, numbers and open questions. `-` reads it from stdin.
-        /// Without it the pill says the heading.
+        /// Without it the pill says the heading, or the text's first words.
         #[arg(long, short)]
         summary: Option<String>,
+        /// Compact this exact text of the body where it is. It has to be
+        /// in the note once, or say which time with `--occurrence`.
+        #[arg(long, conflicts_with = "lines")]
+        text: Option<String>,
+        /// Which time `--text` is in the note, from 1.
+        #[arg(long, value_name = "N", requires = "text")]
+        occurrence: Option<usize>,
+        /// Compact whole lines of the body where they are, like `4-9` or
+        /// `7`, counting from 1 at the body's first line after the
+        /// frontmatter.
+        #[arg(long, value_name = "A-B", value_parser = parse_lines)]
+        lines: Option<(usize, usize)>,
     },
     /// Print the text behind a pill, by its id or its label. Pills inside
     /// it stay closed: expand them one at a time.
@@ -534,4 +550,23 @@ pub(crate) struct ServeArgs {
     /// Open the link in your browser.
     #[arg(long)]
     pub(crate) open: bool,
+}
+
+/// `A-B` or `A`, lines from 1.
+fn parse_lines(value: &str) -> Result<(usize, usize), String> {
+    let number = |s: &str| {
+        s.trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("\"{value}\" isn't lines like 4-9 or 7, counted from 1."))
+    };
+    let (first, last) = match value.split_once('-') {
+        Some((a, b)) => (number(a)?, number(b)?),
+        None => (number(value)?, number(value)?),
+    };
+    if first > last {
+        return Err(format!("\"{value}\" ends before it starts."));
+    }
+    Ok((first, last))
 }

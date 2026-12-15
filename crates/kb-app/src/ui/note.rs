@@ -399,11 +399,7 @@ fn bar(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> impl Into
                     .child("Compact")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.send(
-                            Action::Apply(kb_core::ops::Op::Compact {
-                                note: note.clone(),
-                                heading: None,
-                                summary: None,
-                            }),
+                            Action::Apply(kb_core::ops::Op::compact_section(note.clone(), None, None)),
                             cx,
                         )
                     })),
@@ -462,11 +458,11 @@ fn chevron(note: &str, index: usize, heading: &str, pinned: bool, cx: &mut Conte
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             this.send(
-                Action::Apply(kb_core::ops::Op::Compact {
-                    note: note.clone(),
-                    heading: Some(heading.clone()),
-                    summary: None,
-                }),
+                Action::Apply(kb_core::ops::Op::compact_section(
+                    note.clone(),
+                    Some(heading.clone()),
+                    None,
+                )),
                 cx,
             );
         }))

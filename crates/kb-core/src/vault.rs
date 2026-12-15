@@ -822,7 +822,7 @@ impl Vault {
                 heading.unwrap_or_default().trim(),
                 headings.join(", ")
             )),
-            CompactError::Empty | CompactError::NoPill(_) => Error::Invalid(match heading {
+            _ => Error::Invalid(match heading {
                 Some(heading) => format!("\"{}\" in {title} has nothing under it to compact.", heading.trim()),
                 None => format!("{title} has nothing to compact."),
             }),
@@ -852,6 +852,66 @@ impl Vault {
             Some(heading) => format!("compact: {title} ({heading})"),
             None => format!("compact: {title}"),
         };
+        self.save_with(stored, None, vec![event], &message, vec![relative])
+    }
+
+    /// Compacts a run of a note's body into a pill right where it was: a
+    /// few words inside a sentence, or whole lines. `body`, when given, is
+    /// the body as it reads now with edits not yet saved: it's saved along
+    /// with the pill, and the selection counts in it. The pill says
+    /// `summary`, or the text's first words.
+    pub fn compact_selection(
+        &self,
+        query: &str,
+        selection: &compact::Selection,
+        summary: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<Change, Error> {
+        let _lock = self.lock()?;
+        let mut stored = self.resolve(query)?;
+        self.check_write(&stored)?;
+        self.check_open(&stored)?;
+        let title = stored.summary.title.clone();
+        let base = body.unwrap_or(stored.note.body()).to_string();
+        let heap = self.compacted_of(&stored)?;
+        let id = loop {
+            let id = crate::clock::new_id().to_lowercase()[20..].to_string();
+            if !heap.contains_key(&id) && !base.contains(&id) {
+                break id;
+            }
+        };
+        let cut = selection
+            .locate(&base)
+            .and_then(|span| compact::cut_span(&base, span, &id, summary))
+            .map_err(|error| {
+                Error::Invalid(match error {
+                    CompactError::NotFound => match selection {
+                        compact::Selection::Text { text, .. } => {
+                            format!("{title} has no text \"{}\" to compact.", text.trim())
+                        }
+                        _ => format!("{title} has no such text to compact."),
+                    },
+                    CompactError::Many(n) => match selection {
+                        compact::Selection::Text {
+                            occurrence: Some(at), ..
+                        } => format!("That text is in {title} {n} times, so there's no occurrence {at}."),
+                        _ => format!(
+                            "That text is in {title} {n} times. Say which with an occurrence from 1 to {n}, or give more of it."
+                        ),
+                    },
+                    CompactError::NoLines(n) => {
+                        format!("{title}'s body has {n} lines: give lines from 1 to {n}, the first no later than the last.")
+                    }
+                    other => other.why(),
+                })
+            })?;
+        stored.note.set_body(cut.body);
+        let relative = compact::path(&stored.summary.id, &id);
+        if !self.dry_run {
+            self.write_aside(&relative, &cut.text)?;
+        }
+        let event = self.event(&stored, EventKind::Edited { title: title.clone() });
+        let message = format!("compact: {title} ({})", cut.label);
         self.save_with(stored, None, vec![event], &message, vec![relative])
     }
 
