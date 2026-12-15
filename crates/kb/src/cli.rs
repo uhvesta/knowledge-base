@@ -467,11 +467,12 @@ pub(crate) enum VaultsCommand {
     Rm { name: String },
     /// Give a vault another name.
     Rename { name: String, new_name: String },
-    /// Set the vault kb opens outside any vault, or with no name go back
-    /// to the one used last.
+    /// Set the vault kb opens outside any vault's folder. With no name,
+    /// shows it.
     Default {
         name: Option<String>,
-        /// Go back to the vault used last.
+        /// Have no default: outside a vault's folder kb then needs --vault,
+        /// and the app opens the vault used last.
         #[arg(long, conflicts_with = "name")]
         clear: bool,
     },

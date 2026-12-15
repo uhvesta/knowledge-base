@@ -64,7 +64,40 @@ kb undo                                   # revert your last change
 kb undo 4e1c9a2                           # or one commit, whoever made it
 ```
 
-Every command takes `--json`, `--vault <path>` (or `KB_VAULT`), `--agent <name>` (or `KB_AGENT`) and `--dry-run`, and never prompts. A note can be named by its title, a unique part of the title, its path or its id. Exit codes are 0 for success, 2 not found, 3 ambiguous, 4 invalid input, 5 refused, and 1 for anything else. `kb --help` lists every command.
+Every command takes `--json`, `--vault <path or name>` (or `KB_VAULT`), `--agent <name>` (or `KB_AGENT`) and `--dry-run`, and never prompts. A note can be named by its title, a unique part of the title, its path or its id. Exit codes are 0 for success, 2 not found, 3 ambiguous, 4 invalid input, 5 refused, and 1 for anything else. `kb --help` lists every command.
+
+### Your vaults
+
+Every vault `kb` or the app opens is added to a small store this computer keeps (a SQLite file in the app's folder: `~/Library/Application Support/Knowledge Base` on macOS, `~/.config/knowledge-base` on Linux, or `KB_HOME`), which the CLI and the desktop app share. Name a vault with `--vault notes` instead of its folder, and set a default so `kb` works from any folder:
+
+```sh
+kb vaults                                 # the vaults this computer knows, the one used last first
+kb vaults add ~/notes --name notes --default
+kb vaults default work                    # kb opens "work" outside any vault's folder
+kb vaults rename notes personal
+kb vaults rm old-notes                    # forget it; its folder stays
+kb vaults prune                           # forget the ones whose folders are gone
+```
+
+Inside a vault's folder `kb` uses that vault. Outside one it uses the default, and with none set it asks for `--vault`; the app opens the default, else the vault used last.
+
+A vault can also be another computer's: `kb vaults add http://devbox:7777 --token -` reads that `kb serve`'s token from stdin, and every command then runs against it over HTTP. Bodies over 1 KiB are compressed both ways, with lz4 up to 256 KiB and zstd above that. Commands about this computer itself, such as `kb init`, `kb serve` and `kb install-skills`, stay local.
+
+### Settings and the plugin switch
+
+`kb config` holds settings for every vault on this computer. `kb config todos off` hides to-do lists everywhere (the CLI, the app and the web app) and refuses `kb todo` changes; the lists stay in the notes, and `kb config todos on` brings them back. The app's palette has the same switch: **Turn off to-do lists**.
+
+`kb plugin off` turns the kb plugin off for every coding agent on this computer in one step: it takes the skills out of the agents and stops the Stop hook. `kb plugin on` puts them back, and `kb plugin` says which it is.
+
+### Another computer over SSH
+
+`kb ssh devbox` makes this computer's vault the default vault on `devbox`:
+
+1. It puts a `kb` that fits `devbox` in its `~/.local/bin`: this one if it's the same kind of computer, else the matching release, downloaded and checked against the release's checksums (or `--binary <file>`). A second run doesn't copy it again.
+2. It starts this vault's server here, if it isn't running, and shares it with `devbox` through the SSH connection (`ssh -R`), on port 7787 there.
+3. It registers it there as the default vault and opens a shell.
+
+Every `kb` command and agent on `devbox` then reads and writes this vault, as many sessions as you like. `--detach` keeps the connection open in the background with no shell, so plain `ssh devbox` sessions can use it, until `kb ssh devbox --stop`. A command after the host runs there instead of a shell: `kb ssh devbox plugin off`, or `kb ssh devbox -- ls --status active`. `--ssh-option "-p 2222"` passes options to ssh. `scripts/ssh-e2e.sh` tests all of this against an OpenSSH server in a container, and CI runs it.
 
 ## Agent skills
 
@@ -168,7 +201,7 @@ kb serve --web-dir target/web
 
 ## The desktop app
 
-The first time it opens, the app asks for the folder that holds your notes, and makes it a vault (with its own git history) if it isn't one yet. After that it reopens the last vault, and **File › Open Vault…** (⌘O) opens another in a new window. From a checkout:
+The first time it opens, the app lists the vaults this computer knows (the ones `kb` has used) and asks for one, or for any folder, which it makes a vault (with its own git history) if it isn't one yet. After that it opens the default vault, else the one used last, and **File › Open Vault…** (⌘O) shows the same list to open another in a new window. From a checkout:
 
 ```sh
 cargo run --release -p knowledge-base-app -- ~/notes            # open a vault
@@ -189,6 +222,7 @@ The window has the library and the note tree on the left, the note in the middle
 - **Drag** a note in the sidebar onto another note to put it under that note, or onto the **Notes** heading (or the space under the tree) to move it to the top level. A note can't go under one of its own children. This works in the web app too.
 - **Three ways to show a note**, switched at the top right of it. **Rendered** is for reading and commenting: select text to comment on it. **Source preview** (**⌘⇧E**) draws the note the same way, but click a paragraph, heading, list item, quote or code block to edit its markdown where it is, or click under the last block to add a paragraph, and tasks tick. It saves when you click away, on **⌘Enter** or **⌘S**; **Escape** puts it back as it was. **Source** (**⌘E**, or **Edit source** under a flowchart) is the whole file, frontmatter and all; it saves when you pause typing, on **⌘S**, and when you switch away. These work in the web app too.
 - **Compacting:** in Rendered and Source preview, each heading has a chevron in the margin that compacts its section into a pill, and **Compact** at the top of the note compacts everything so far. The pill shows at the bottom of the note. To compact any other text where it is, select it: in Rendered, press **Compact** beside **Comment** over the selection; in Source or Source preview, press Cmd-Shift-K (Ctrl-Shift-K elsewhere) or run **Compact selection** from the palette. The selection becomes a pill right where it was. Click it to open its text in place, and again to close it; pills inside it open the same way. **Uncompact** in an open pill puts the text back in the note. To move a pill, move its `{{compacted:…}}` line in Source or Source preview. When you scroll into a long section, a bar pinned at the top shows its heading and chevron.
+- **To-do lists** can be switched off for every vault on this computer from the palette (**Turn off to-do lists**), or with `kb config todos off`. The inspector and the board then hide them; the lists stay in the notes.
 - **The inspector** on the right folds: click a section's name (Attachments, Status, Type and tags, To-do, Parent, Links, Backlinks, History) to fold it away, and the app remembers. **To-do** is the note's optional checklist: **Add…** adds an item, a click ticks one. **Links** lists every note this one links to; the ones under its Links heading can be removed there, and the ones in its sentences go when you edit the sentence.
 - **⌘B** (or `⌘\`): hide or show the sidebar, and **⌘I** the inspector. Drag the sidebar's edge to widen it, or double click the edge to put it back; the app keeps its width, which sections are folded and what's hidden for next time.
 - **The sidebar**: type in its filter to narrow the tree to the notes whose titles have those words, and press Enter for the first match. The arrow keys move through the tree, Left and Right fold a note's children or go to its parent or first child, and Enter opens the note. Click Library, Status or Notes to fold the section away, and **+** to make a note.
@@ -245,7 +279,7 @@ Rust 1.100 or newer.
 
 ## Status
 
-The vault, the `kb` CLI, the skill installer, the web server, and the app's main screens, history, graph, comments and source editing work, on the desktop and in the browser. Release builds and downloads are next.
+Feature complete as of 0.3.0: the vault, the `kb` CLI with its vault store, HTTP vaults and `kb ssh`, the skill installer and plugin switch, the web server, and the app's screens, history and edit tree, graph, comments, code review, compacting and source editing, on the desktop and in the browser. Releases are built and published by CI.
 
 ## Contributing
 
