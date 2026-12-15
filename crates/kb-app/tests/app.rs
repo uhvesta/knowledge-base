@@ -1152,9 +1152,10 @@ fn editing_the_source_saves_the_note(cx: &mut TestAppContext) {
     let file = app.file("Sync engine design");
     assert!(file.contains("status: blocked"), "{file}");
     assert!(file.contains("- architecture"), "{file}");
-    // It is one commit.
-    let log = app.vault().log(None, 1).unwrap();
-    assert_eq!(log[0].summary, "edit: Sync engine design");
+    // It is one commit, made just after the file is written.
+    app.until(cx, "the edit's commit", |_, _| {
+        app.vault().log(None, 1).unwrap()[0].summary == "edit: Sync engine design"
+    });
 
     // The rendered note shows the change.
     app.act(cx, |window, cx| window.click("view-rendered", cx));
@@ -1214,7 +1215,9 @@ fn double_clicking_a_block_edits_it_in_place(cx: &mut TestAppContext) {
         file.contains("status: active") && file.contains("## Commit flow"),
         "{file}"
     );
-    assert_eq!(app.vault().log(None, 1).unwrap()[0].summary, "edit: Sync engine design");
+    app.until(cx, "the edit's commit", |_, _| {
+        app.vault().log(None, 1).unwrap()[0].summary == "edit: Sync engine design"
+    });
     let text = app.workspace.read_with(cx, |w, cx| w.editing_text(cx));
     assert_eq!(text.as_deref(), Some("## Open questions"));
 
