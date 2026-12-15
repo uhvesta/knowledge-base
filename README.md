@@ -257,7 +257,7 @@ The tap is updated after each release. With the tap's deploy key set as the `HOM
 Each release on GitHub has:
 
 - **kb** for macOS (Apple silicon and Intel), Linux (x86-64 and ARM) and Windows, with the web app built in.
-- **Knowledge Base** for macOS as a `.dmg` (one app for both kinds of Mac), and for Linux and Windows as an archive.
+- **Knowledge Base** for macOS as a `.zip` (one app for both kinds of Mac), and for Linux and Windows as an archive.
 
 The macOS app is signed ad hoc, not by an Apple developer ID, so the first time macOS says it can't check it. Right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine "/Applications/Knowledge Base.app"`. `SHA256SUMS` lists each file's checksum.
 
@@ -268,6 +268,8 @@ CI makes the releases by itself. `release.toml` names the series releases are in
 - A push that changes only docs (`*.md`, `docs/`), tests, CI or the release files themselves makes no release.
 - Releases run one at a time, and each works out its version once it starts, so two pushes close together get two versions, or one release with both changes. A commit that already has a release, or is older than the newest one, isn't released again.
 - If CI fails, nothing is released. Re-running CI until it passes releases that push.
+
+The Mac downloads are built on Linux with Bazel (`MODULE.bazel`), which brings its own LLVM and Apple's SDK, so a release never waits for a Mac runner. `scripts/package.sh macos` does it, and `bazel build --config=macos_arm64 //crates/kb //crates/kb-app:knowledge-base` builds just the binaries. The Mac test suite runs in its own workflow, which doesn't hold releases back.
 
 The version in `Cargo.toml` is what local builds report; releases carry the version CI gave them. `scripts/release-version.sh` prints the version the current commit would get, and `scripts/package.sh` builds the same files locally.
 
