@@ -869,6 +869,9 @@ impl Workspace {
     }
 }
 
+/// How many earlier saves the source field remembers.
+const EARLIER: usize = 8;
+
 /// How long typing in the source pauses before it's saved.
 const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
 
@@ -877,6 +880,10 @@ struct SourceEditor {
     note: String,
     /// The text last read from the vault or sent to it.
     saved: String,
+    /// What was saved before, until the vault's copy of the newest save
+    /// is read back: a read that comes back with one of these started
+    /// before that save.
+    earlier: Vec<String>,
     input: Entity<TextareaState>,
     /// The save that waits for typing to pause.
     pending: Option<Task<()>>,
@@ -911,14 +918,22 @@ impl Workspace {
         if let Some(editor) = self.source.as_mut()
             && editor.note == note
         {
-            if let Some(text) = text {
-                let value = editor.input.read(cx).value().to_string();
-                if value == editor.saved && value != text {
-                    editor
-                        .input
-                        .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+            match text {
+                // A read that started before the last save comes back with
+                // text the field held earlier: it's out of date, and taking
+                // it would throw away what was typed since.
+                Some(text) if editor.earlier.contains(&text) => {}
+                Some(text) => {
+                    let value = editor.input.read(cx).value().to_string();
+                    if value == editor.saved && value != text {
+                        editor
+                            .input
+                            .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+                    }
+                    editor.saved = text;
+                    editor.earlier.clear();
                 }
-                editor.saved = text;
+                None => editor.earlier.clear(),
             }
             return;
         }
@@ -945,6 +960,7 @@ impl Workspace {
         input.update(cx, |input, cx| input.focus(window, cx));
         self.source = Some(SourceEditor {
             note,
+            earlier: Vec::new(),
             saved: text,
             input,
             pending: None,
@@ -968,7 +984,11 @@ impl Workspace {
         if text == editor.saved {
             return;
         }
-        editor.saved = text.clone();
+        let before = std::mem::replace(&mut editor.saved, text.clone());
+        editor.earlier.push(before);
+        if editor.earlier.len() > EARLIER {
+            editor.earlier.remove(0);
+        }
         let note = editor.note.clone();
         self.send(Action::SaveSource { note, text }, cx);
     }

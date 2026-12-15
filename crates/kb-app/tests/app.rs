@@ -2232,3 +2232,67 @@ fn a_bar_over_the_note_pins_the_heading_youre_scrolled_into(cx: &mut TestAppCont
         window.try_find("pinned-heading").is_none() && window.try_find(format!("pill-{id}")).is_some()
     });
 }
+
+#[gpui_kit::test]
+fn enter_in_a_blocks_field_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.press(&primary("shift-e"), cx));
+    app.until(cx, "source preview", |window, _| window.try_find("note-end").is_some());
+    app.act(cx, |window, cx| {
+        window.scroll(
+            "note-scroll",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+            cx,
+        )
+    });
+    app.act(cx, |window, cx| window.click("note-end", cx));
+    app.until(cx, "the new paragraph's field", |window, _| {
+        window.try_find("block-editor").is_some()
+    });
+    app.act(cx, |window, cx| {
+        window.input("First line", cx);
+        window.press("enter", cx);
+    });
+    let text = app.workspace.read_with(cx, |w, cx| w.editing_text(cx));
+    assert_eq!(text.as_deref(), Some("First line\n"), "Enter dropped the text");
+    app.act(cx, |window, cx| {
+        window.input("Second line", cx);
+        window.press(&primary("enter"), cx);
+    });
+    app.until_file(cx, "Sync engine design", "First line\nSecond line\n");
+}
+
+#[gpui_kit::test]
+fn enter_in_the_source_keeps_what_was_typed_through_a_save(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_source(&app, cx);
+    app.act(cx, |window, cx| {
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-down"
+            } else {
+                "ctrl-end"
+            },
+            cx,
+        );
+        window.press("enter", cx);
+        window.press("enter", cx);
+        window.input("A new line", cx);
+        window.press("enter", cx);
+    });
+    let typed = app.workspace.read_with(cx, |w, cx| w.source_text(cx)).unwrap();
+    assert!(typed.ends_with("A new line\n"), "{typed:?}");
+    // The save after a pause, and the note read back after it, leave the
+    // field as typed.
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    app.until_file(cx, "Sync engine design", "A new line");
+    for _ in 0..5 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+    let after = app.workspace.read_with(cx, |w, cx| w.source_text(cx)).unwrap();
+    assert_eq!(after, typed);
+    app.act(cx, |window, cx| window.input("More", cx));
+    let more = app.workspace.read_with(cx, |w, cx| w.source_text(cx)).unwrap();
+    assert!(more.ends_with("A new line\nMore"), "{more:?}");
+}
