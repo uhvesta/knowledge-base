@@ -52,6 +52,8 @@ osx.frameworks(names = [
     "CoreText",
     "CoreVideo",
     "Foundation",
+    # Private; only so the links ApplicationServices makes to it resolve.
+    "FontServices",
     "ImageIO",
     "IOKit",
     "IOSurface",

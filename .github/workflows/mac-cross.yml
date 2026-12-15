@@ -8,22 +8,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  look:
-    name: Look at the SDK
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - run: bazel fetch --repo=@@llvm++osx+macos_sdk || true
-      - run: |
-          base=$(bazel info output_base)
-          r=$base/external/llvm++osx+macos_sdk/sysroot/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/ATS.framework/Versions/A/Resources
-          ls -la "$r/"
-          stat "$r/libFontParser.tbd" || true
-          readlink -v "$r/libFontParser.tbd" || true
-          find "$base/external/llvm++osx+macos_sdk/" -xtype l | head -20
-          find "$base/external/llvm+/" -name '*.bzl' | grep -i -e osx -e sdk | head
-          for f in $(find "$base/external/llvm+/" -name '*.bzl' | grep -i -e osx -e sdk | head -4); do echo "== $f"; cat "$f"; done
-
   build:
     name: Bazel (${{ matrix.config }})
     runs-on: ubuntu-latest
