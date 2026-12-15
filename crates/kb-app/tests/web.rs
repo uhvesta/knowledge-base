@@ -221,9 +221,12 @@ fn the_status_menu_saves_through_the_server(cx: &mut TestAppContext) {
     app.until(cx, "the button to show it", |window, _| {
         window.find("status-button").label() == Some("Status: Blocked")
     });
-    // The server writes as the person it serves.
-    let log = app.vault().log(None, 1).unwrap();
-    assert_eq!(log[0].actor.as_deref(), Some("human:jeff"));
+    // The server writes as the person it serves. The file lands before
+    // its commit, so wait for the commit too.
+    app.until(cx, "the change's commit", |_, _| {
+        let log = app.vault().log(None, 1).unwrap();
+        log[0].actor.as_deref() == Some("human:jeff")
+    });
 }
 
 #[gpui_kit::test]

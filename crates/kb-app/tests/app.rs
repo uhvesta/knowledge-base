@@ -211,8 +211,13 @@ fn undo_and_redo_step_through_changes_to_the_vault(cx: &mut TestAppContext) {
     app.until(cx, "the button to show it", |window, _| {
         window.find("status-button").label() == Some("Status: Done")
     });
+    // The file lands before its commit.
+    app.until(cx, "the redo's commit", |_, _| {
+        app.vault().log(None, 1).unwrap()[0]
+            .summary
+            .starts_with("redo: status:")
+    });
     let log = app.vault().log(None, 1).unwrap();
-    assert!(log[0].summary.starts_with("redo: status:"), "{}", log[0].summary);
     // Nothing is left to redo: the key changes nothing.
     app.act(cx, |window, cx| window.press(&redo, cx));
     cx.run_until_parked();
@@ -1189,8 +1194,10 @@ fn a_comment_starts_on_selected_text(cx: &mut TestAppContext) {
         assert_eq!(label(window, "comments-open").as_deref(), Some("Open 3"));
     });
     // The comment is committed with the note's history.
-    let log = app.vault().log(None, 1).unwrap();
-    assert!(log[0].summary.starts_with("comment:"), "{}", log[0].summary);
+    // The file lands before its commit.
+    app.until(cx, "the comment's commit", |_, _| {
+        app.vault().log(None, 1).unwrap()[0].summary.starts_with("comment:")
+    });
 }
 
 #[gpui_kit::test]
@@ -2925,8 +2932,10 @@ fn a_change_from_outside_stops_the_keys_walking_the_edits(cx: &mut TestAppContex
     app.act(cx, |window, cx| window.press(&primary("z"), cx));
     app.until_file(cx, title, "status: active");
     assert!(app.file(title).contains("- [x] Decide the push interval"));
-    let log = app.vault().log(None, 1).unwrap();
-    assert!(log[0].summary.starts_with("undo:"), "{}", log[0].summary);
+    // The file lands before its commit.
+    app.until(cx, "the undo's commit", |_, _| {
+        app.vault().log(None, 1).unwrap()[0].summary.starts_with("undo:")
+    });
 }
 
 #[gpui_kit::test]
