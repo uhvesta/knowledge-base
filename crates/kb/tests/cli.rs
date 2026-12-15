@@ -813,3 +813,119 @@ fn highlighted_text_or_lines_compact_where_they_are() {
     assert_eq!(shown["body"].as_str().unwrap(), before);
     assert!(shown["pills"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn attached_diffs_print_and_take_comments_on_their_lines() {
+    let dir = vault();
+    let path = dir.path();
+    ok(path, &["new", "Review", "--agent", "claude", "--json"]);
+    let patch = "diff --git a/src/sync.rs b/src/sync.rs\n--- a/src/sync.rs\n+++ b/src/sync.rs\n@@ -1,3 +1,3 @@\n fn sync() {\n-    pull();\n+    pull_and_merge();\n }\n";
+    let run = kb_in(
+        path,
+        &["attach", "Review", "-", "--name", "fix.diff", "--json"],
+        Some(patch),
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+
+    let shown = kb_in(path, &["diff", "Review", "--attachment", "fix.diff"], None);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    assert_eq!(shown.stdout, patch);
+
+    let thread = ok(
+        path,
+        &[
+            "comments",
+            "add",
+            "Review",
+            "--file",
+            "sync.rs",
+            "--line",
+            "2",
+            "--body",
+            "Why merge here?",
+            "--agent",
+            "claude",
+            "--json",
+        ],
+    );
+    assert_eq!(thread["quote"], "    pull_and_merge();");
+    assert_eq!(thread["code"]["path"], "src/sync.rs");
+    assert_eq!(thread["code"]["side"], "new");
+    assert_eq!(thread["code"]["attachment"], "fix.diff");
+    ok(
+        path,
+        &[
+            "comments",
+            "add",
+            "Review",
+            "--file",
+            "src/sync.rs",
+            "--line",
+            "1-2",
+            "--side",
+            "old",
+            "--body",
+            "Was fine",
+            "--json",
+        ],
+    );
+
+    let list = kb_in(path, &["comments", "list", "Review"], None);
+    assert!(
+        list.stdout.contains("src/sync.rs:2  \"pull_and_merge();\""),
+        "{}",
+        list.stdout
+    );
+    assert!(list.stdout.contains("src/sync.rs:1-2 (old)"), "{}", list.stdout);
+
+    // A line past the end, and a file that isn't in the diff, are errors.
+    let run = kb_in(
+        path,
+        &[
+            "comments",
+            "add",
+            "Review",
+            "--file",
+            "src/sync.rs",
+            "--line",
+            "40",
+            "--body",
+            "x",
+        ],
+        None,
+    );
+    assert_ne!(run.code, 0);
+    let run = kb_in(
+        path,
+        &[
+            "comments", "add", "Review", "--file", "nope.rs", "--line", "1", "--body", "x",
+        ],
+        None,
+    );
+    assert_ne!(run.code, 0);
+}
+
+#[test]
+fn a_pull_request_diff_comes_from_the_vault_cache() {
+    let dir = vault();
+    let path = dir.path();
+    ok(path, &["new", "Review", "--json"]);
+    ok(path, &["attach", "Review", "https://github.com/o/r/pull/7", "--json"]);
+    // Fetched before, so nothing goes to the network.
+    let cache = path.join(".kb/cache/pulls");
+    std::fs::create_dir_all(&cache).unwrap();
+    let patch = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1,2 @@\n x = 1\n+y = 2\n";
+    std::fs::write(cache.join("o-r-7.diff"), patch).unwrap();
+
+    let diff = ok(path, &["diff", "Review", "--attachment", "o/r #7", "--json"]);
+    assert_eq!(diff["source"], "pull");
+    assert_eq!(diff["text"], patch);
+    let thread = ok(
+        path,
+        &[
+            "comments", "add", "Review", "--file", "a.py", "--line", "2", "--body", "Name it", "--json",
+        ],
+    );
+    assert_eq!(thread["quote"], "y = 2");
+    assert_eq!(thread["code"]["attachment"], "o-r-pr-7.url");
+}

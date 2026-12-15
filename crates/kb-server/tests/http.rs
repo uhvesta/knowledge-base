@@ -374,3 +374,38 @@ async fn the_apps_screens_read_back_as_the_app_reads_them() {
     let (status, _) = s.get("/api/screens/version?note=Plan").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn an_attached_patch_reads_as_a_diff_and_takes_comments_on_its_lines() {
+    let s = server();
+    s.op(json!({ "op": "create", "title": "Review" })).await;
+    let patch = "--- a/main.rs\n+++ b/main.rs\n@@ -1,2 +1,2 @@\n fn main() {\n-    old();\n+    new();\n";
+    let request = Request::post("/api/attach?note=Review&name=fix.patch")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .body(Body::from(patch));
+    let (status, _, _) = s.send(request.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, diff) = s.get("/api/screens/attachment-diff?note=Review&name=fix.patch").await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert_eq!(diff["source"], "patch");
+    assert_eq!(diff["text"], patch);
+
+    let (status, thread) = s
+        .op(
+            json!({ "op": "code_comment", "note": "Review", "path": "main.rs", "side": "old",
+                    "start": 2, "end": 2, "body": "Why?" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{thread}");
+    assert_eq!(thread["quote"], "    old();");
+    let (_, threads) = s.get("/api/comments?note=Review").await;
+    assert_eq!(threads[0]["code"]["attachment"], "fix.patch");
+
+    let (status, error) = s.get("/api/screens/attachment-diff?note=Review&name=nope.diff").await;
+    assert!(status.is_client_error());
+    assert!(
+        error["error"]["message"].as_str().unwrap().contains("fix.patch"),
+        "{error}"
+    );
+}

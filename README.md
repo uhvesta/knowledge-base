@@ -40,8 +40,8 @@ A vault is a folder of markdown files in a git repository, with a `.kb/` folder 
 - **To-dos:** any note can carry an optional checklist, kept as `- [ ]` lines under its `## Todo` heading. `kb todo add`, `done`, `undo` and `rm` change it, and the app ticks it from the inspector.
 - **The tree** comes from each note's one `parent:` field, and is separate from folders on disk. A parent that would make a loop is refused.
 - **History:** every change is a git commit with an `Actor:` trailer (`cli:<machine>`, or `agent:<name> via cli:<machine>`) and a line in `.kb/events/`.
-- **Comments** are threads on a quoted passage, kept in `.kb/comments/`.
-- **Attachments** are files kept with a note in `.kb/attachments/<note id>/`: a diff, a screenshot, a log, or a web link such as a pull request, which is a small `.url` file. A GitHub pull request reads as `owner/repo #142`. Removing one is a commit like any other, so undoing it, or restoring an earlier version, brings the file back.
+- **Comments** are threads on a quoted passage, kept in `.kb/comments/`. A thread can also sit on lines of code in an attached diff, with the file, the side (old or new) and the lines (`kb comments add <note> --file src/sync.rs --line 10-12 --body …`).
+- **Attachments** are files kept with a note in `.kb/attachments/<note id>/`: a diff, a screenshot, a log, or a web link such as a pull request, which is a small `.url` file. A GitHub pull request reads as `owner/repo #142`. `kb diff <note> --attachment <name>` shows a patch, a code file's last change or a pull request's diff; a pull request's diff is fetched once (with `GH_TOKEN` or `GITHUB_TOKEN` for a private repository) and kept in `.kb/cache/pulls/`. Removing one is a commit like any other, so undoing it, or restoring an earlier version, brings the file back.
 - **Agent limits** live in `.kb/agents.yaml`. Agents can't delete notes, and can be kept out of folders with `deny_paths`.
 
 ## Using `kb`
@@ -153,7 +153,7 @@ The API, for scripts that prefer HTTP to the CLI:
 
 Errors use the same JSON shape and codes as `kb --json`, with HTTP statuses 404, 409, 422, 403 and 400.
 
-The app's own screens come from `GET /api/screens/library`, `/detail?note=`, `/search?q=`, `/revisions?note=` and `/version?note=&at=`, which return what the desktop app reads from the vault.
+The app's own screens come from `GET /api/screens/library`, `/detail?note=`, `/search?q=`, `/revisions?note=`, `/version?note=&at=` and `/attachment-diff?note=&name=&refresh=`, which return what the desktop app reads from the vault.
 
 Release builds of `kb` carry the web app. From a checkout, build it into `target/web` and serve it from there:
 

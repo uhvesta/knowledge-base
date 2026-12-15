@@ -23,6 +23,8 @@ use crate::search::{SearchHit, search};
 use crate::status::Status;
 use crate::view::NoteView;
 
+mod review;
+
 /// The section `kb shelve` appends handoffs to.
 pub const HANDOFF_SECTION: &str = "Where I left off";
 
@@ -1517,6 +1519,7 @@ impl Vault {
                 suffix,
                 comment: crate::clock::new_id(),
                 body: body.trim().to_string(),
+                code: None,
             },
         };
         let note_event = self.event(&stored, EventKind::CommentAdded { thread: id.clone() });

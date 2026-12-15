@@ -194,6 +194,15 @@ pub enum Op {
         note: String,
         name: String,
     },
+    /// Starts a thread on lines of code in one of the note's attached
+    /// diffs: a `.diff` or `.patch` file, a code file's change, or a pull
+    /// request.
+    CodeComment {
+        note: String,
+        #[serde(flatten)]
+        at: crate::CodeAnchor,
+        body: String,
+    },
     /// Attaches a web link, such as a pull request.
     AttachLink {
         note: String,
@@ -353,6 +362,9 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
         }
         Op::ResolveThread { thread, resolved, note } => {
             serde_json::to_value(vault.resolve_thread(&thread, resolved, note.as_deref())?).unwrap_or(Value::Null)
+        }
+        Op::CodeComment { note, at, body } => {
+            serde_json::to_value(vault.add_code_comment(&note, at, &body)?).unwrap_or(Value::Null)
         }
         Op::Detach { note, name } => change(vault.detach(&note, &name)?),
         Op::AttachLink { note, url, name, place } => {

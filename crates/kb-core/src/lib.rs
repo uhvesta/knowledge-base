@@ -28,6 +28,7 @@ pub mod skills;
 
 pub use actor::Actor;
 pub use attachments::{Attachment, Kind as AttachmentKind, LinkInfo, Place, Placement};
+pub use comments::{CodeAnchor, Side};
 pub use comments::{Comment, CommentEvent, CommentEventKind, Thread, ThreadState};
 pub use compact::{CompactError, Pill};
 pub use error::Error;
