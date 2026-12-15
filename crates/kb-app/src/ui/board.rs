@@ -60,6 +60,7 @@ fn subtitle(scope: &Scope) -> String {
         Scope::All => "Every note, grouped by status. Drag a card to change it.".into(),
         Scope::Pinned => "Pinned notes, grouped by status. Drag a card to change it.".into(),
         Scope::Status(Status::Archived) => "Put away for good. Open one to read it or unarchive it.".into(),
+        Scope::Status(Status::Shelved) => "Neat but not urgent: worth keeping, and nobody is on them now.".into(),
         Scope::Status(status) => format!("Notes that are {}.", status_label(*status).to_lowercase()),
         Scope::Tag(tag) => format!("Notes tagged #{tag}, grouped by status. Drag a card to change it."),
     }
@@ -67,8 +68,8 @@ fn subtitle(scope: &Scope) -> String {
 
 /// Two buttons in a track, one of them pressed, as the board and table
 /// switch and the sort switch draw.
-fn segmented(
-    options: [(&'static str, &'static str, bool, Action); 2],
+fn segmented<const N: usize>(
+    options: [(&'static str, &'static str, bool, Action); N],
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let option = |id: &'static str, label: &'static str, pressed: bool, to: Action, cx: &mut Context<Workspace>| {
@@ -96,7 +97,10 @@ fn segmented(
             .on_click(cx.listener(move |this, _, _, cx| this.send(to.clone(), cx)))
             .child(label)
     };
-    let [a, b] = options;
+    let options: Vec<_> = options
+        .into_iter()
+        .map(|(id, label, pressed, to)| option(id, label, pressed, to, cx))
+        .collect();
     div()
         .flex()
         .flex_none()
@@ -104,8 +108,7 @@ fn segmented(
         .rounded(px(7.))
         .bg(color(SEGMENTED))
         .text_size(px(12.))
-        .child(option(a.0, a.1, a.2, a.3, cx))
-        .child(option(b.0, b.1, b.2, b.3, cx))
+        .children(options)
 }
 
 fn meta(note: &NoteRow, now: &jiff::Zoned) -> String {
@@ -120,6 +123,15 @@ fn meta(note: &NoteRow, now: &jiff::Zoned) -> String {
         parts.push(format!("{} of {} done", todo.done, todo.total));
     }
     parts.join(" · ")
+}
+
+/// When the note is due, as a card or a row says it, and whether it's
+/// late: done notes are never late.
+fn due_label(note: &NoteRow, now: &jiff::Zoned) -> Option<(String, bool)> {
+    let due = note.summary.due?;
+    let today = now.date();
+    let late = due < today && !matches!(note.summary.status, Status::Done | Status::Archived);
+    Some((kb_core::due::describe(due, today), late))
 }
 
 fn tags(note: &NoteRow) -> impl IntoElement {
@@ -146,8 +158,9 @@ fn card(note: &NoteRow, now: &jiff::Zoned, cx: &mut Context<Workspace>) -> impl 
         title: note.summary.title.clone(),
         from: note.summary.status,
     };
-    let handoff = note.handoff.as_ref().filter(|_| note.summary.status == Status::Shelved);
+    let handoff = note.handoff.as_ref();
     let meta = meta(note, now);
+    let due = due_label(note, now);
     div()
         .id(SharedString::from(format!("card-{id}")))
         .test_support()
@@ -186,6 +199,24 @@ fn card(note: &NoteRow, now: &jiff::Zoned, cx: &mut Context<Workspace>) -> impl 
                 .line_height(relative(1.3))
                 .child(note.summary.title.clone()),
         )
+        .when_some(due, |d, (text, late)| {
+            d.child(
+                div().flex().child(
+                    div()
+                        .id(SharedString::from(format!("card-due-{}", note.summary.id)))
+                        .test_support()
+                        .aria_label(text.clone())
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .bg(color(if late { 0xFCE8E6 } else { SEGMENTED }))
+                        .text_color(color(if late { DANGER } else { SOFT }))
+                        .child(text),
+                ),
+            )
+        })
         .when_some(handoff, |d, handoff| {
             let when = handoff.on.map(|date| {
                 if date == now.date() {
@@ -226,8 +257,8 @@ fn card(note: &NoteRow, now: &jiff::Zoned, cx: &mut Context<Workspace>) -> impl 
                                     .child("›"),
                             )
                             .child(div().flex_1().min_w_0().child(match when {
-                                Some(when) => format!("Shelved by {} · {when}", handoff.by),
-                                None => format!("Shelved by {}", handoff.by),
+                                Some(when) => format!("Handed off by {} · {when}", handoff.by),
+                                None => format!("Handed off by {}", handoff.by),
                             })),
                     )
                     .child(format!("Resume: {}", handoff.resume)),
@@ -332,6 +363,7 @@ fn table(notes: &[&NoteRow], now: &jiff::Zoned, cx: &mut Context<Workspace>) -> 
                 .child(header("Title").flex_1())
                 .child(header("Status").w(px(90.)))
                 .child(header("Tags").w(px(200.)))
+                .child(header("Due").w(px(100.)))
                 .child(header("Created").w(px(90.)))
                 .child(header("Edited").w(px(90.))),
         )
@@ -404,6 +436,15 @@ fn table(notes: &[&NoteRow], now: &jiff::Zoned, cx: &mut Context<Workspace>) -> 
                                 .join(" "),
                         ),
                 )
+                .child({
+                    let due = due_label(note, now);
+                    let late = due.as_ref().is_some_and(|(_, late)| *late);
+                    div()
+                        .w(px(100.))
+                        .whitespace_nowrap()
+                        .text_color(color(if late { DANGER } else { MUTED }))
+                        .child(due.map(|(text, _)| text).unwrap_or_default())
+                })
                 .child(
                     div()
                         .w(px(90.))
@@ -506,6 +547,7 @@ pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
                             state.sort == Sort::Created,
                             Action::SetSort(Sort::Created),
                         ),
+                        ("sort-due", "Due", state.sort == Sort::Due, Action::SetSort(Sort::Due)),
                     ],
                     cx,
                 ))

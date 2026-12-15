@@ -28,12 +28,20 @@ pub enum Op {
         body: Option<String>,
         #[serde(default)]
         links: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        due: Option<jiff::civil::Date>,
     },
     SetStatus {
         note: String,
         status: Status,
         #[serde(default)]
         reason: Option<String>,
+    },
+    /// Sets the day a note is due, or with none takes it away.
+    SetDue {
+        note: String,
+        #[serde(default)]
+        due: Option<jiff::civil::Date>,
     },
     /// Adds an item to a note's to-do list.
     AddTodo {
@@ -57,14 +65,11 @@ pub enum Op {
         key: String,
         value: String,
     },
-    /// Compacts the section under a heading, or with none everything so
-    /// far, into a pill that says the summary (or the heading). Given
-    /// `text`, `lines` or `span` instead, it compacts that run of the body
-    /// where it is, and the pill takes its place.
+    /// Compacts everything in the note so far into a pill at its bottom
+    /// that says the summary. Given `text`, `lines` or `span`, it compacts
+    /// that run of the body where it is, and the pill takes its place.
     Compact {
         note: String,
-        #[serde(default)]
-        heading: Option<String>,
         #[serde(default)]
         summary: Option<String>,
         /// Exact text of the body to compact.
@@ -158,7 +163,9 @@ pub enum Op {
     Revert {
         at: String,
     },
-    Shelve {
+    /// Writes a handoff on a note. `shelve` is its older name.
+    #[serde(alias = "shelve")]
+    Handoff {
         title: String,
         summary: String,
         #[serde(default)]
@@ -173,6 +180,8 @@ pub enum Op {
         links: Vec<String>,
         #[serde(default)]
         meta: BTreeMap<String, String>,
+        #[serde(default)]
+        status: Option<Status>,
     },
     Resume {
         note: String,
@@ -222,12 +231,10 @@ pub enum Op {
 }
 
 impl Op {
-    /// Compacts the section under `heading`, or with none everything so
-    /// far.
-    pub fn compact_section(note: String, heading: Option<String>, summary: Option<String>) -> Op {
+    /// Compacts everything in the note so far.
+    pub fn compact_all(note: String, summary: Option<String>) -> Op {
         Op::Compact {
             note,
-            heading,
             summary,
             text: None,
             occurrence: None,
@@ -242,7 +249,6 @@ impl Op {
     pub fn compact_span(note: String, span: std::ops::Range<usize>, body: Option<String>) -> Op {
         Op::Compact {
             note,
-            heading: None,
             summary: None,
             text: None,
             occurrence: None,
@@ -285,6 +291,7 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
             parent,
             body,
             links,
+            due,
         } => change(vault.create(NewNote {
             title,
             kind,
@@ -294,7 +301,9 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
             parent,
             body,
             links,
+            due,
         })?),
+        Op::SetDue { note, due } => change(vault.set_due(&note, due)?),
         Op::SetStatus { note, status, reason } => change(vault.set_status(&note, status, reason.as_deref())?),
         Op::AddTodo { note, text } => change(vault.add_todo(&note, &text)?),
         Op::SetTodo { note, index, done } => change(vault.set_todo(&note, index, done)?),
@@ -303,7 +312,6 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
         Op::Unarchive { note } => change(vault.unarchive(&note)?),
         Op::Compact {
             note,
-            heading,
             summary,
             text,
             occurrence,
@@ -319,11 +327,6 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
                 _ => return Err(Error::Invalid("Compact one of text, lines or span, not more.".into())),
             };
             match selection {
-                Some(_) if heading.is_some() => {
-                    return Err(Error::Invalid(
-                        "Compact a heading's section or a run of text, not both.".into(),
-                    ));
-                }
                 None if body.is_some() => {
                     return Err(Error::Invalid(
                         "A body to compact in goes with text, lines or span.".into(),
@@ -332,7 +335,7 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
                 Some(selection) => {
                     change(vault.compact_selection(&note, &selection, summary.as_deref(), body.as_deref())?)
                 }
-                None => change(vault.compact(&note, heading.as_deref(), summary.as_deref())?),
+                None => change(vault.compact(&note, summary.as_deref())?),
             }
         }
         Op::Uncompact { note, which } => change(vault.uncompact(&note, &which)?),
@@ -351,7 +354,7 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
         Op::Undo => json!({ "commit": vault.undo()? }),
         Op::Redo { at } => json!({ "commit": vault.redo(&at)? }),
         Op::Revert { at } => json!({ "commit": vault.revert(&at)? }),
-        Op::Shelve {
+        Op::Handoff {
             title,
             summary,
             next,
@@ -360,7 +363,8 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
             parent,
             links,
             meta,
-        } => change(vault.shelve(Handoff {
+            status,
+        } => change(vault.handoff(Handoff {
             title,
             summary,
             next,
@@ -370,6 +374,7 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
             links,
             meta: meta.into_iter().collect(),
             kind: None,
+            status,
         })?),
         Op::Resume { note } => serde_json::to_value(vault.resume(&note)?).unwrap_or(Value::Null),
         Op::Comment { note, quote, body } => {

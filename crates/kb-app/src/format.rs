@@ -91,6 +91,13 @@ pub fn change(subject: &str, title: &str) -> String {
     match verb {
         "new" => "Created".into(),
         "status" => format!("Status → {}", after_arrow(rest)),
+        "due" => match after_arrow(rest).as_str() {
+            "none" => "Due date cleared".into(),
+            date => match date.parse::<jiff::civil::Date>() {
+                Ok(date) => format!("Due → {}", date.strftime("%b %-d, %Y")),
+                Err(_) => format!("Due → {date}"),
+            },
+        },
         "tag" if rest.starts_with('+') => format!("Tagged {}", rest.replace('+', "#")),
         "tag" => format!("Untagged {}", rest.replace('-', "#")),
         "link" => {
@@ -116,6 +123,7 @@ pub fn change(subject: &str, title: &str) -> String {
             None => "Restored".into(),
         },
         "shelve" => "Shelved".into(),
+        "handoff" => "Handoff".into(),
         "resume" => "Resumed".into(),
         "comment" => "Comment".into(),
         "attach" => format!("Attached {rest}"),

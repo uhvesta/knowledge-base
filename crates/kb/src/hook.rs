@@ -14,7 +14,7 @@ const READS: [&str; 2] = ["show", "resume"];
 
 /// Commands that change the vault. Their read-only subcommands (`todo ls`,
 /// `comments ls`, …) don't count.
-const WRITES: [&str; 25] = [
+const WRITES: &[&str] = &[
     "new",
     "note",
     "status",
@@ -38,6 +38,8 @@ const WRITES: [&str; 25] = [
     "restore",
     "undo",
     "shelve",
+    "handoff",
+    "due",
     "comments",
     "sync",
 ];

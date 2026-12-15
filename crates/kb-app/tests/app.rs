@@ -2130,7 +2130,8 @@ fn the_mouse_wheel_over_the_palette_leaves_the_note_where_it_is(cx: &mut TestApp
         workspace.send(kb_app::model::Action::VaultChanged, cx)
     });
     app.until(cx, "the long section", |window, _| {
-        window.try_find("compact-6").is_none()
+        // Its tasks moved down past the new rows.
+        (60..120).any(|line| window.try_find(format!("task-{line}")).is_some())
     });
     let note_top = |window: &Window| window.find("note-title").bounds().top();
     let before = app.act(cx, |window, _| note_top(window));
@@ -2175,24 +2176,58 @@ fn the_mouse_wheel_over_the_palette_leaves_the_note_where_it_is(cx: &mut TestApp
 #[gpui_kit::test]
 fn the_sidebar_marks_the_notes_an_agent_changed_last(cx: &mut TestAppContext) {
     let app = open(cx);
-    let (sync, primer) = (app.id("Sync engine design"), app.id("Git primer"));
+    let (sync, primer, resolver) = (
+        app.id("Sync engine design"),
+        app.id("Git primer"),
+        app.id("Conflict resolver"),
+    );
     let mark = |window: &Window, id: &str| {
         window
             .try_find(format!("agent-change-{id}"))
             .and_then(|e| e.label().map(str::to_string))
     };
-    // The fixture's agent edited the design last; nobody but jeff touched
-    // the primer.
+    // The fixture's agent changed the design and the resolver last; the
+    // design is open, so only the resolver is marked. Nobody but jeff
+    // touched the primer.
     app.act(cx, |window, _| {
-        assert_eq!(mark(window, &sync).as_deref(), Some("Changed by Claude Code just now"));
+        assert_eq!(
+            mark(window, &resolver).as_deref(),
+            Some("Changed by Claude Code just now")
+        );
+        assert_eq!(mark(window, &sync), None);
         assert_eq!(mark(window, &primer), None);
     });
-    // Someone else's change since takes the mark off.
-    app.vault().add_tags("Sync engine design", &["later".into()]).unwrap();
+    // Opening it takes the mark off, and it stays off once you've moved on.
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::Select(resolver.clone()), cx)
+    });
+    app.until_open(cx, "Conflict resolver");
+    app.act(cx, |window, _| assert_eq!(mark(window, &resolver), None));
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::Select(sync.clone()), cx)
+    });
+    app.until_open(cx, "Sync engine design");
+    app.act(cx, |window, _| assert_eq!(mark(window, &resolver), None));
+    // An agent's change marks a note; someone else's change since takes the
+    // mark off.
+    let agent = kb_core::Vault::open(
+        app.root(),
+        kb_core::Actor::Agent {
+            name: "claude-code".into(),
+            machine: "laptop".into(),
+        },
+    )
+    .unwrap();
+    agent.add_tags("Git primer", &["later".into()]).unwrap();
     app.workspace.update(cx, |workspace, cx| {
         workspace.send(kb_app::model::Action::VaultChanged, cx)
     });
-    app.until(cx, "the mark to go", |window, _| mark(window, &sync).is_none());
+    app.until(cx, "the primer's mark", |window, _| mark(window, &primer).is_some());
+    app.vault().add_tags("Git primer", &["now".into()]).unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    app.until(cx, "the mark to go", |window, _| mark(window, &primer).is_none());
 }
 
 fn sidebar_width(app: &Harness, cx: &mut TestAppContext) -> f32 {
@@ -2347,22 +2382,45 @@ fn first_pill(text: &str) -> String {
         .unwrap_or_else(|| panic!("no pill in {text}"))
 }
 
+/// Compacts the "Commit flow" section of "Sync engine design" into a pill
+/// in place, as selecting it and compacting does.
+fn compact_commit_flow(app: &Harness, cx: &mut TestAppContext, summary: &str) {
+    let section = kb_app::fixture::SYNC_ENGINE
+        .split("## Open questions")
+        .next()
+        .and_then(|before| before.split_once("## Commit flow"))
+        .map(|(_, rest)| format!("## Commit flow{}", rest.trim_end()))
+        .unwrap();
+    app.vault()
+        .compact_selection(
+            "Sync engine design",
+            &kb_core::compact::Selection::Text {
+                text: section,
+                occurrence: None,
+            },
+            Some(summary),
+            None,
+        )
+        .unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+}
+
 #[gpui_kit::test]
-fn a_headings_chevron_compacts_its_section_into_a_pill_that_opens_in_place(cx: &mut TestAppContext) {
+fn compacted_text_is_a_pill_that_opens_in_place(cx: &mut TestAppContext) {
     let app = open(cx);
-    app.act(cx, |window, cx| window.click("compact-2", cx));
+    compact_commit_flow(&app, cx, "Commit flow");
     app.until_file(cx, "Sync engine design", "|Commit flow}}");
     let text = app.file("Sync engine design");
     assert!(!text.contains("## Commit flow"), "{text}");
-    assert!(text.trim_end().ends_with("|Commit flow}}"), "{text}");
+    // The pill is where the section was, not at the bottom.
+    assert!(text.contains("the basics.\n\n{{compacted:"), "{text}");
     let id = first_pill(&text);
     app.until(cx, "the pill, closed", |window, _| {
         window
             .try_find(format!("pill-{id}"))
             .is_some_and(|p| p.expanded() == Some(false))
-            && window
-                .try_find("compact-2")
-                .is_none_or(|c| c.label() != Some("Compact Commit flow"))
     });
     // Clicking the pill opens its text in place; the note keeps the pill.
     app.act(cx, |window, cx| window.click(format!("pill-{id}"), cx));
@@ -2397,16 +2455,7 @@ fn a_headings_chevron_compacts_its_section_into_a_pill_that_opens_in_place(cx: &
 fn compacting_the_whole_note_puts_earlier_pills_inside_the_new_one(cx: &mut TestAppContext) {
     let app = open(cx);
     // An agent compacts a section first, with a summary.
-    app.vault()
-        .compact(
-            "Sync engine design",
-            Some("Commit flow"),
-            Some("Commits go through one queue."),
-        )
-        .unwrap();
-    app.workspace.update(cx, |workspace, cx| {
-        workspace.send(kb_app::model::Action::VaultChanged, cx)
-    });
+    compact_commit_flow(&app, cx, "Commits go through one queue.");
     let inner = first_pill(&app.file("Sync engine design"));
     app.until(cx, "the agent's pill", |window, _| {
         window
@@ -2445,40 +2494,6 @@ fn compacting_the_whole_note_puts_earlier_pills_inside_the_new_one(cx: &mut Test
     app.until_file(cx, "Sync engine design", "Try two queues.");
     let text = app.file("Sync engine design");
     assert!(text.contains("|Compacted}}\n\n## Next\n\nTry two queues."), "{text}");
-}
-
-#[gpui_kit::test]
-fn a_bar_over_the_note_pins_the_heading_youre_scrolled_into(cx: &mut TestAppContext) {
-    let app = open(cx);
-    let rows: String = (1..=60).map(|n| format!("- row {n}\n")).collect();
-    app.vault().append("Sync engine design", "Commit flow", &rows).unwrap();
-    app.workspace.update(cx, |workspace, cx| {
-        workspace.send(kb_app::model::Action::VaultChanged, cx)
-    });
-    app.until(cx, "the long section", |window, _| {
-        // Open questions moved down past the new rows.
-        window.try_find("compact-6").is_none()
-    });
-    app.act(cx, |window, _| assert!(window.try_find("pinned-heading").is_none()));
-    app.act(cx, |window, cx| {
-        window.scroll(
-            "note-scroll",
-            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-900.))),
-            cx,
-        )
-    });
-    app.until(cx, "the pinned heading", |window, _| {
-        window
-            .try_find("pinned-heading")
-            .is_some_and(|h| h.label().is_some_and(|l| l == "Commit flow"))
-    });
-    // Its chevron compacts the section into a pill.
-    app.act(cx, |window, cx| window.click("pinned-compact", cx));
-    app.until_file(cx, "Sync engine design", "|Commit flow}}");
-    let id = first_pill(&app.file("Sync engine design"));
-    app.until(cx, "the pill in place of the section", |window, _| {
-        window.try_find("pinned-heading").is_none() && window.try_find(format!("pill-{id}")).is_some()
-    });
 }
 
 #[gpui_kit::test]

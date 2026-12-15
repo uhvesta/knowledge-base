@@ -73,7 +73,16 @@ pub enum EventKind {
     Restored {
         from_commit: String,
     },
-    Shelved {
+    /// The day the note is due changed, or it was taken away.
+    DueChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<jiff::civil::Date>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<jiff::civil::Date>,
+    },
+    /// A handoff was written. Older logs call it `shelved`.
+    #[serde(alias = "shelved")]
+    HandedOff {
         summary: String,
         next: Option<String>,
     },

@@ -219,7 +219,7 @@ fn dry_run_prints_a_diff_and_changes_nothing() {
 }
 
 #[test]
-fn shelve_then_resume_round_trips_a_handoff() {
+fn handoff_then_resume_round_trips_a_handoff() {
     let dir = vault();
     let d = dir.path();
     ok(d, &["new", "Sync engine design", "--json"]);
@@ -228,7 +228,7 @@ fn shelve_then_resume_round_trips_a_handoff() {
         &[
             "--agent",
             "claude-code",
-            "shelve",
+            "handoff",
             "Sync conflict resolution",
             "--summary",
             "Body merge works; frontmatter merge drops lists.",
@@ -247,7 +247,7 @@ fn shelve_then_resume_round_trips_a_handoff() {
         Some("### Tried and ruled out\n- Merging YAML as text.\n"),
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(run.json()["note"]["status"], "shelved");
+    assert_eq!(run.json()["note"]["status"], "todo");
 
     let pack = ok(d, &["--agent", "codex", "resume", "Sync conflict resolution", "--json"]);
     assert_eq!(pack["note"]["status"], "active");
@@ -669,16 +669,20 @@ fn a_note_keeps_a_todo_list_and_links_in_its_text() {
 }
 
 #[test]
-fn a_section_compacts_into_a_pill_that_an_agent_opens_on_purpose() {
+fn text_compacts_into_a_pill_that_an_agent_opens_on_purpose() {
     let dir = vault();
     ok(dir.path(), &["new", "Run", "--json"]);
     ok(dir.path(), &["todo", "add", "Run", "check the rows", "--json"]);
+    // There's no compacting by heading: the heading's lines go by text.
+    let by_heading = kb_in(dir.path(), &["compact", "Run", "Todo"], None);
+    assert_ne!(by_heading.code, 0);
     ok(
         dir.path(),
         &[
             "compact",
             "Run",
-            "todo",
+            "--text",
+            "## Todo\n\n- [ ] check the rows",
             "--summary",
             "One check, still open.",
             "--json",
@@ -937,4 +941,41 @@ fn a_pull_request_diff_comes_from_the_vault_cache() {
     );
     assert_eq!(thread["quote"], "y = 2");
     assert_eq!(thread["code"]["attachment"], "o-r-pr-7.url");
+}
+
+#[test]
+fn a_note_can_have_a_due_date_and_lose_it() {
+    let dir = vault();
+    let d = dir.path();
+    let made = ok(d, &["new", "Ship the beta", "--due", "2027-01-15", "--json"]);
+    assert_eq!(made["note"]["due"], "2027-01-15");
+    ok(d, &["new", "No date", "--json"]);
+    assert!(
+        std::fs::read_to_string(d.join("ship-the-beta.md"))
+            .unwrap()
+            .contains("due: 2027-01-15")
+    );
+
+    let set = ok(d, &["due", "No date", "2027-01-02", "--json"]);
+    assert_eq!(set["note"]["due"], "2027-01-02");
+    let listed = ok(d, &["ls", "--due", "--json"]);
+    let titles: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["No date", "Ship the beta"]);
+    assert_eq!(ok(d, &["due", "Ship the beta", "--json"])["due"], "2027-01-15");
+
+    let cleared = ok(d, &["due", "Ship the beta", "--clear", "--json"]);
+    assert!(cleared["note"].get("due").is_none());
+    assert_eq!(ok(d, &["ls", "--due", "--json"]).as_array().unwrap().len(), 1);
+
+    let wrong = kb_in(d, &["due", "No date", "soon"], None);
+    assert_ne!(wrong.code, 0);
+    assert!(wrong.stderr.contains("isn't a date"), "{}", wrong.stderr);
+    // kb manages the field, so metadata can't set it.
+    let meta = kb_in(d, &["meta", "set", "No date", "due=2027-02-01"], None);
+    assert_ne!(meta.code, 0);
 }

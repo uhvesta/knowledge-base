@@ -63,6 +63,9 @@ pub(crate) enum Command {
         kind: Option<String>,
         #[arg(long)]
         tag: Option<String>,
+        /// Only notes with a due date, soonest first.
+        #[arg(long)]
+        due: bool,
     },
     /// Search titles, tags and bodies. Every word must match.
     Find {
@@ -75,30 +78,38 @@ pub(crate) enum Command {
     /// Set a note's status.
     #[command(subcommand)]
     Status(StatusCommand),
+    /// Show, set or clear the day a note is due.
+    ///
+    /// The date can be YYYY-MM-DD, today, tomorrow, a weekday like fri (the
+    /// next one), or +3d or +2w from today. A due date is optional.
+    Due {
+        note: String,
+        /// The day it's due. Leave it out to see the date the note has.
+        #[arg(conflicts_with = "clear")]
+        date: Option<String>,
+        /// Take the due date away.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Archive a note: it leaves the tree, the board and the graph, and
     /// can't be changed until it's unarchived. Every note under it has to
     /// be archived first.
     Archive { note: String },
     /// Take a note out of the archive, back to the status it had before.
     Unarchive { note: String },
-    /// Compact part of a note into a pill: the section under a heading,
-    /// or with no heading everything so far, moves out of the note and is
-    /// kept aside, and a pill like `{{compacted:a3f9c2|summary}}` at the
-    /// bottom of the note points to it. Move the pill anywhere in the note.
-    /// With `--text` or `--lines`, any run of text, a few words or whole
-    /// lines, is compacted where it is: the pill takes its place, inside
-    /// the sentence or on a line of its own. `kb expand` reads what's
-    /// behind a pill, and `kb uncompact` puts it back exactly.
+    /// Compact part of a note into a pill: with `--text` or `--lines`, any
+    /// run of text, a few words or whole lines, moves out of the note and
+    /// is kept aside, and a pill like `{{compacted:a3f9c2|summary}}` takes
+    /// its place, inside the sentence or on a line of its own. With
+    /// neither, everything so far is compacted into a pill at the bottom
+    /// of the note. `kb expand` reads what's behind a pill, and
+    /// `kb uncompact` puts it back exactly.
     #[command(alias = "fold")]
     Compact {
         note: String,
-        /// The heading whose section to compact. Leave it out to compact
-        /// everything in the note so far, earlier pills included.
-        #[arg(conflicts_with_all = ["text", "lines"])]
-        heading: Option<String>,
         /// What the pill says: what the compacted text held, such as
         /// decisions, numbers and open questions. `-` reads it from stdin.
-        /// Without it the pill says the heading, or the text's first words.
+        /// Without it the pill says the text's first words.
         #[arg(long, short)]
         summary: Option<String>,
         /// Compact this exact text of the body where it is. It has to be
@@ -264,9 +275,15 @@ pub(crate) enum Command {
     Tree,
     /// The event log, for the vault or one note.
     Events { note: Option<String> },
-    /// Shelve work with a handoff: status shelved and a dated "Where I left off" entry.
-    Shelve(ShelveArgs),
-    /// Pick up shelved work: the note, its newest handoff, links and open comments. Sets it active.
+    /// Hand work off: a dated "Where I left off" entry on its note, made in
+    /// work/ if there's none yet.
+    ///
+    /// Active work goes back to todo so someone picks it up, and a note in
+    /// any other status keeps it, unless --status says otherwise. `kb
+    /// shelve` is its older name.
+    #[command(alias = "shelve")]
+    Handoff(HandoffArgs),
+    /// Pick up handed-off work: the note, its newest handoff, links and open comments. Sets it active.
     Resume { note: String },
     /// Comment threads on notes.
     #[command(subcommand)]
@@ -388,6 +405,9 @@ pub(crate) struct NewArgs {
     /// The body, or `-` to read it from stdin.
     #[arg(long)]
     pub(crate) body: Option<String>,
+    /// The day it's due: YYYY-MM-DD, today, tomorrow, a weekday, or +3d.
+    #[arg(long)]
+    pub(crate) due: Option<String>,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -512,7 +532,7 @@ pub(crate) enum MetaCommand {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-pub(crate) struct ShelveArgs {
+pub(crate) struct HandoffArgs {
     pub(crate) title: String,
     /// Two or three sentences: the goal and where it stands.
     #[arg(long, required = true)]
@@ -534,6 +554,9 @@ pub(crate) struct ShelveArgs {
     /// Details for the handoff, or `-` to read them from stdin.
     #[arg(long)]
     pub(crate) body: Option<String>,
+    /// The status to leave the note in: todo, active, shelved, blocked or done.
+    #[arg(long)]
+    pub(crate) status: Option<Status>,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]

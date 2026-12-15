@@ -38,13 +38,14 @@ pub fn section(lines: &[&str], heading: &str) -> Option<(usize, usize)> {
 }
 
 /// Fields kb manages itself. Everything else is free metadata.
-pub const RESERVED_FIELDS: [&str; 8] = [
+pub const RESERVED_FIELDS: [&str; 9] = [
     "id",
     "title",
     "type",
     "status",
     "tags",
     "created",
+    crate::due::DUE_FIELD,
     PARENT_FIELD,
     LINKS_FIELD,
 ];
@@ -273,6 +274,25 @@ impl Note {
             self.set("tags", Value::Sequence(kept.into_iter().map(Value::from).collect()));
         }
         removed
+    }
+
+    /// The day the note is due, if it has one.
+    pub fn due(&self) -> Option<jiff::civil::Date> {
+        let text = match self.frontmatter.get(crate::due::DUE_FIELD)? {
+            Value::String(s) => s.clone(),
+            other => serde_yaml_ng::to_string(other).ok()?.trim().to_string(),
+        };
+        text.trim().parse().ok()
+    }
+
+    /// Sets the day the note is due, or takes it away.
+    pub fn set_due(&mut self, due: Option<jiff::civil::Date>) {
+        match due {
+            Some(due) => self.set(crate::due::DUE_FIELD, Value::from(due.to_string())),
+            None => {
+                self.frontmatter.remove(crate::due::DUE_FIELD);
+            }
+        }
     }
 
     pub fn created(&self) -> Option<String> {
@@ -619,6 +639,9 @@ pub struct NoteSummary {
     pub status: Status,
     pub tags: Vec<String>,
     pub created: Option<String>,
+    /// The day it's due, as `YYYY-MM-DD`, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<jiff::civil::Date>,
 }
 
 /// A `#` heading line's level and text.

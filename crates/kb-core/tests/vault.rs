@@ -221,7 +221,8 @@ fn a_note_keeps_an_optional_todo_list() {
 }
 
 #[test]
-fn a_section_compacts_into_a_pill_and_comes_back() {
+fn compacted_text_nests_inside_compacting_everything_and_comes_back() {
+    use kb_core::compact::Selection;
     let (dir, vault) = vault();
     vault
         .create(NewNote {
@@ -230,30 +231,32 @@ fn a_section_compacts_into_a_pill_and_comes_back() {
             ..NewNote::default()
         })
         .unwrap();
-    let change = vault.compact("Run", Some("results"), Some("Two rows.")).unwrap();
+    let results = Selection::Text {
+        text: "## Results\n\nrows".into(),
+        occurrence: None,
+    };
+    let change = vault
+        .compact_selection("Run", &results, Some("Two rows."), None)
+        .unwrap();
     assert!(change.commit.is_some());
     let stored = vault.read("run.md").unwrap();
     let body = stored.note.body().to_string();
-    // The section is gone from the note, and a pill at the bottom points to it.
+    // The text is gone from the note, and a pill where it was points to it.
     assert!(!body.contains("rows\n"), "{body}");
     let pills = kb_core::compact::pills(&body);
     assert_eq!(pills.len(), 1);
     assert_eq!(pills[0].label, "Two rows.");
-    assert!(body.trim_end().ends_with("|Two rows.}}"), "{body}");
+    assert!(body.contains("|Two rows.}}\n\n## Next"), "{body}");
     let file = dir
         .path()
         .join(kb_core::compact::path(&stored.summary.id, &pills[0].id));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "## Results\n\nrows\n");
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim_end(), "## Results\n\nrows");
     // Reading it is asked for, one level at a time.
     let (_, text) = vault.expand("Run", &pills[0].id).unwrap();
-    assert_eq!(text, "## Results\n\nrows\n");
+    assert_eq!(text.trim_end(), "## Results\n\nrows");
     assert_eq!(vault.expand("Run", "two rows").unwrap().1, text);
-    let Err(Error::Invalid(message)) = vault.compact("Run", Some("Nope"), None) else {
-        panic!("a missing heading compacts nothing");
-    };
-    assert!(message.contains("Next"), "{message}");
     // Compacting the rest takes the first pill along inside the second.
-    vault.compact("Run", None, None).unwrap();
+    vault.compact("Run", None).unwrap();
     let body = vault.read("run.md").unwrap().note.body().to_string();
     let outer = kb_core::compact::pills(&body);
     assert_eq!(outer.len(), 1);
@@ -271,7 +274,7 @@ fn a_section_compacts_into_a_pill_and_comes_back() {
     vault.uncompact("Run", "compacted").unwrap();
     let body = vault.read("run.md").unwrap().note.body().to_string();
     assert!(kb_core::compact::pills(&body).is_empty());
-    assert!(body.contains("## Next\n\nmore\n\n## Results\n\nrows\n"), "{body}");
+    assert!(body.contains("## Results\n\nrows\n\n## Next\n\nmore"), "{body}");
     let Err(Error::Invalid(message)) = vault.uncompact("Run", "x") else {
         panic!("nothing is compacted");
     };
@@ -355,7 +358,6 @@ fn highlighted_text_compacts_where_it_is_and_comes_back_exactly() {
     let start = edited.find("New").unwrap();
     let op = Op::Compact {
         note: "Cache".into(),
-        heading: None,
         summary: None,
         text: None,
         occurrence: None,
@@ -528,12 +530,12 @@ fn renaming_a_file_keeps_links_by_title_working() {
 }
 
 #[test]
-fn shelving_creates_a_work_note_with_a_handoff_and_resume_reads_it_back() {
+fn a_handoff_creates_a_work_note_and_resume_reads_it_back() {
     let (_dir, vault) = vault();
     new(&vault, "Sync engine design");
     new(&vault, "Git primer");
-    let shelved = vault
-        .shelve(Handoff {
+    let handed = vault
+        .handoff(Handoff {
             title: "Sync conflict resolution".into(),
             summary: "Body merge works; frontmatter merge drops lists.".into(),
             next: Some("Write a failing test for tag merging".into()),
@@ -544,11 +546,12 @@ fn shelving_creates_a_work_note_with_a_handoff_and_resume_reads_it_back() {
             ..Handoff::default()
         })
         .unwrap();
-    assert_eq!(shelved.note.summary.path, "work/sync-conflict-resolution.md");
-    assert_eq!(shelved.note.summary.status, Status::Shelved);
+    assert_eq!(handed.note.summary.path, "work/sync-conflict-resolution.md");
+    // Someone picks handed-off work up, so it waits in to do.
+    assert_eq!(handed.note.summary.status, Status::Todo);
     assert_eq!(
         vault.log(None, 1).unwrap()[0].summary,
-        "shelve: Sync conflict resolution"
+        "handoff: Sync conflict resolution"
     );
 
     let pack = vault.resume("Sync conflict resolution").unwrap();
@@ -558,15 +561,26 @@ fn shelving_creates_a_work_note_with_a_handoff_and_resume_reads_it_back() {
     assert_eq!(pack.note.status, Status::Active);
 
     // A second handoff goes under the first, and resume returns the newest.
-    vault
-        .shelve(Handoff {
+    // Active work goes back to to do; a status given wins.
+    let handed = vault
+        .handoff(Handoff {
             title: "Sync conflict resolution".into(),
             summary: "Fixed tags.".into(),
             ..Handoff::default()
         })
         .unwrap();
+    assert_eq!(handed.note.summary.status, Status::Todo);
+    let handed = vault
+        .handoff(Handoff {
+            title: "Sync conflict resolution".into(),
+            summary: "Waiting on the YAML crate's release.".into(),
+            status: Some(Status::Blocked),
+            ..Handoff::default()
+        })
+        .unwrap();
+    assert_eq!(handed.note.summary.status, Status::Blocked);
     let pack = vault.resume("Sync conflict resolution").unwrap();
-    assert!(pack.handoff.unwrap().contains("Fixed tags."));
+    assert!(pack.handoff.unwrap().contains("YAML crate"));
     assert!(pack.body.contains("Body merge works"));
 }
 

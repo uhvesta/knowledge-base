@@ -21,7 +21,7 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | Work through comments they or others left on a note | kb-comments |
 | Note something for later: an idea, a decision, a lesson, a follow-up | kb-capture |
 | Split part of the work off to a child session, or work as one | kb-child |
-| Shelve work and hand it off, or pick it back up | kb-handoff |
+| Hand work off, or pick it back up | kb-handoff |
 | Compact part of a note into a pill, or open it again | kb-compact |
 
 ## Ground rules
@@ -46,8 +46,9 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | Create a note | `kb new "<title>" --type <type> --body - --agent <name>` (body on stdin) |
 | Append to a section | `kb note append <note> --section "<heading>" --body - --agent <name>` |
 | Set status | `kb status set <note> <todo\|active\|shelved\|blocked\|done> --agent <name>` |
+| Set or clear a due date (optional) | `kb due <note> <YYYY-MM-DD\|today\|tomorrow\|fri\|+3d> --agent <name>`, `kb due <note> --clear --agent <name>`; `kb new --due`; `kb ls --due --json` lists notes by due date |
 | Archive, or bring back | `kb archive <note> --agent <name>`, `kb unarchive <note> --agent <name>`; `kb ls --status archived --json` lists them. Every note under a note has to be archived before it can be |
-| Compact part of a note, or open it again | `kb compact <note> ["<heading>"] --summary "..." --agent <name>`, or a run of text in place with `--text "<exact text>"` or `--lines A-B`, `kb uncompact <note> <pill> --agent <name>`; `kb expand <note> <pill>` reads what's behind a pill (use the kb-compact skill, which asks what to compact first) |
+| Compact part of a note, or open it again | `kb compact <note> --text "<exact text>" --summary "..." --agent <name>` or `--lines A-B` for a run of text in place, with neither for everything so far, `kb uncompact <note> <pill> --agent <name>`; `kb expand <note> <pill>` reads what's behind a pill (use the kb-compact skill, which asks what to compact first) |
 | A note's to-do list | `kb todo ls <note> --json`, `kb todo add <note> "<text>"`, `kb todo done <note> <n>`, `kb todo undo <note> <n>`, `kb todo rm <note> <n>` (with `--agent <name>`; items count from 1) |
 | Add tags | `kb tag add <note> <tag> [<tag> ...] --agent <name>` |
 | Link two notes (an edge in the graph) | `kb link <a> <b> [--label "<text>"] --agent <name>` (writes `- [[b]]` or `- label:: [[b]]` under `## Links` in a's text) |
@@ -66,7 +67,8 @@ These skills cover common jobs step by step. They all follow the rules on this p
 
 - **Title:** a plain noun phrase a person would search for ("Sync conflict resolution"), not a sentence or a date.
 - **Type:** reuse an existing type (`kb ls --json` shows the types in use). Common ones: `project`, `work`, `decision`, `reference`, `meeting`, `doc`.
-- **Status:** new notes start in `todo` unless the user said otherwise. Use `active` for work in progress, `shelved` for paused work, `blocked` when something outside the note must happen first, and `done` when finished. `archived` is for notes the user wants put away; only archive when they ask.
+- **Status:** new notes start in `todo` unless the user said otherwise. Use `active` for work in progress, `shelved` for things that are neat but not urgent (worth keeping, and nobody is working on them now; paused work goes back to `todo` instead), `blocked` when something outside the note must happen first, and `done` when finished. `archived` is for notes the user wants put away; only archive when they ask.
+- **Due dates:** set one only when the user gives a date or a deadline, or asks for one. Don't invent deadlines. When you finish work on a note with a due date, say whether it was on time if it matters.
 - **Tags:** two to four, lowercase, reusing existing tags where they fit (`kb ls --json` lists them). Do not invent near-duplicates such as `bug` and `bugs`.
 - **Tree and links:** notes relate in two ways. Give the note one parent, the note it belongs under, so it shows in the right place in the sidebar tree. Then link any other notes it touches. Links live in the markdown, as Obsidian keeps them: any `[[Other note]]` in the text is a link, and `kb link` adds a line under the note's `## Links` heading, `- [[Other note]]` or, with a label, `- blocked by:: [[Other note]]`. A short label such as "blocked by" or "replaces" helps when the relation isn't obvious. Add a parent whenever there is an obvious home, and at least one link when the note clearly relates to others. (Older vaults kept links in a frontmatter `links:` list; they still count, and `kb move-links` moves them into the text.)
 - **Pills:** a `{{compacted:id|label}}` in a note is compacted text kept aside. `kb show` leaves it closed. The label is a lead: when your answer depends on the detail, run `kb expand <note> <id>`, and expand pills inside it one at a time only as you need them. Only compact after asking what to compact (kb-compact).

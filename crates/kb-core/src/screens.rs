@@ -22,7 +22,8 @@ pub struct NoteRow {
     pub updated: Option<Timestamp>,
     pub pinned: bool,
     pub open_comments: usize,
-    /// The newest handoff, for a shelved note.
+    /// The newest handoff, for a note waiting to be picked up: to do,
+    /// shelved or blocked.
     pub handoff: Option<Handoff>,
     /// How far along its to-do list is, if it has one.
     #[serde(default)]
@@ -94,7 +95,7 @@ impl TodoCount {
     }
 }
 
-/// A handoff as a card shows it: who shelved the note, when, and where to
+/// A handoff as a card shows it: who handed the note off, when, and where to
 /// pick it up.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handoff {
@@ -286,10 +287,13 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
                 .threads_on(&stored)
                 .map(|threads| threads.iter().filter(|t| t.state == crate::ThreadState::Open).count())
                 .unwrap_or(0);
-            let handoff = (stored.summary.status == crate::Status::Shelved)
-                .then(|| crate::latest_handoff(stored.note.body()))
-                .flatten()
-                .and_then(|entry| Handoff::parse(&entry));
+            let handoff = matches!(
+                stored.summary.status,
+                crate::Status::Todo | crate::Status::Shelved | crate::Status::Blocked
+            )
+            .then(|| crate::latest_handoff(stored.note.body()))
+            .flatten()
+            .and_then(|entry| Handoff::parse(&entry));
             let todo = todos.then(|| TodoCount::of(&stored.note.todos())).flatten();
             let agent_change = agent_changes.remove(&stored.summary.id);
             NoteRow {

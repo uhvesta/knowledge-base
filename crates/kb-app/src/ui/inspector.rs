@@ -421,6 +421,7 @@ pub fn view(
         cx,
     );
     let todo_section = todos(state, detail, read_only, todo_input, cx);
+    let due_row = due(state, note, read_only, cx);
 
     // A note that links here twice, in its text and as a labelled link,
     // shows once, with the label.
@@ -537,7 +538,7 @@ pub fn view(
             "Status".into(),
             6.,
             Vec::new(),
-            vec![status_button.into_any_element()],
+            vec![status_button.into_any_element(), due_row],
             cx,
         ))
         .child(panel(
@@ -639,6 +640,75 @@ pub fn view(
 /// The note's optional to-do list: a box to tick for each item, and a field
 /// to add one. Kept in the note as a `## Todo` list, so it's in the
 /// markdown too.
+/// The day the note is due and how far off it is, in red once it's late,
+/// on one line under the status, with a way to set, change or clear it.
+fn due(state: &State, note: &kb_core::NoteSummary, read_only: bool, cx: &mut Context<Workspace>) -> AnyElement {
+    // The library's row has a change made a moment ago before the note
+    // reloads.
+    let due = state.selected_row().map_or(note.due, |row| row.summary.due);
+    let today = format::now().date();
+    let link = |id: &'static str, label: &'static str| {
+        div()
+            .id(id)
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label)
+            .text_color(color(LINK))
+            .cursor_pointer()
+            .child(label)
+    };
+    let mut row = div()
+        .id("due-date")
+        .test_support()
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .gap_x(px(8.))
+        .text_size(px(12.));
+    match due {
+        Some(when) => {
+            let late = when < today && !matches!(note.status, Status::Done | Status::Archived);
+            let text = kb_core::due::describe(when, today);
+            row = row
+                .aria_label(text.clone())
+                .child(
+                    div()
+                        .text_color(color(if late { DANGER } else { TEXT }))
+                        .font_weight(if late { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                        .child(text),
+                )
+                .child(
+                    div()
+                        .text_color(color(MUTED))
+                        .child(when.strftime("%b %-d, %Y").to_string()),
+                );
+            if !read_only {
+                let id = note.id.clone();
+                row = row
+                    .child(link("set-due", "Change").on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.pick_note(Pick::Due, window, cx)),
+                    ))
+                    .child(link("clear-due", "Clear").on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::SetDue(id.clone(), None), cx)),
+                    ));
+            }
+        }
+        None if read_only => {
+            row = row
+                .aria_label("No due date")
+                .text_color(color(MUTED))
+                .child("No due date")
+        }
+        None => {
+            row = row.aria_label("No due date").child(
+                link("set-due", "Add due date")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_note(Pick::Due, window, cx))),
+            )
+        }
+    }
+    row.into_any_element()
+}
+
 fn todos(
     state: &State,
     detail: &Detail,

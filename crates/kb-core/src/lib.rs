@@ -20,6 +20,7 @@ mod view;
 
 pub mod attachments;
 pub mod clock;
+pub mod due;
 #[cfg(feature = "global")]
 pub mod global;
 #[cfg(feature = "net")]

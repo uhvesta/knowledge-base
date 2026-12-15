@@ -12,8 +12,11 @@ pub enum Status {
     #[default]
     #[serde(alias = "inbox")]
     Todo,
+    /// Being worked on now.
     Active,
+    /// Neat but not urgent: worth keeping, and nobody is working on it now.
     Shelved,
+    /// Waiting on something outside the note.
     Blocked,
     Done,
     /// Put away for good: hidden from the tree, the board and the graph

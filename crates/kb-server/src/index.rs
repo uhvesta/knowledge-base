@@ -18,7 +18,7 @@ use serde::Serialize;
 const LEVEL: i32 = 3;
 
 /// Bumped when the schema changes; an older index is rebuilt.
-const SCHEMA: i64 = 1;
+const SCHEMA: i64 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
@@ -120,6 +120,7 @@ impl Index {
              DROP TABLE IF EXISTS notes;
              DROP TABLE IF EXISTS notes_fts;
              DROP TABLE IF EXISTS blobs;
+             DROP TABLE IF EXISTS fts_rows;
              CREATE TABLE notes (
                  path TEXT PRIMARY KEY,
                  id TEXT NOT NULL,
@@ -128,6 +129,7 @@ impl Index {
                  status TEXT NOT NULL,
                  tags TEXT NOT NULL,
                  created TEXT,
+                 due TEXT,
                  mtime INTEGER NOT NULL,
                  size INTEGER NOT NULL,
                  text_len INTEGER NOT NULL,
@@ -201,7 +203,7 @@ impl Index {
 
     pub fn list(&self, filter: &Filter) -> Result<Vec<NoteSummary>, IndexError> {
         let mut stmt = self.sql(self.conn.prepare(
-            "SELECT id, title, path, kind, status, tags, created FROM notes
+            "SELECT id, title, path, kind, status, tags, created, due FROM notes
              WHERE (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR kind = ?2)
              ORDER BY title COLLATE NOCASE",
         ))?;
@@ -247,14 +249,14 @@ impl Index {
             return Ok(Vec::new());
         }
         let mut stmt = self.sql(self.conn.prepare(
-            "SELECT n.id, n.title, n.path, n.kind, n.status, n.tags, n.created, n.text
+            "SELECT n.id, n.title, n.path, n.kind, n.status, n.tags, n.created, n.due, n.text
              FROM notes_fts f JOIN fts_rows r ON r.rowid = f.rowid JOIN notes n ON n.path = r.path
              WHERE notes_fts MATCH ?1
              ORDER BY bm25(notes_fts, 10.0, 5.0, 1.0)
              LIMIT ?2",
         ))?;
         let rows = self.sql(stmt.query_map(params![words.join(" AND "), limit as i64], |r| {
-            Ok((summary_row(r)?, r.get::<_, Vec<u8>>(7)?))
+            Ok((summary_row(r)?, r.get::<_, Vec<u8>>(8)?))
         }))?;
         let mut hits = Vec::new();
         for row in rows {
@@ -327,6 +329,7 @@ fn summary_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<NoteSummary> {
         status: status.parse().unwrap_or_default(),
         tags: serde_json::from_str(&tags).unwrap_or_default(),
         created: r.get(6)?,
+        due: r.get::<_, Option<String>>(7)?.and_then(|d| d.parse().ok()),
     })
 }
 
@@ -341,8 +344,8 @@ fn write_note(
     let data = compress(text).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let tags = serde_json::to_string(&note.tags).unwrap_or_else(|_| "[]".into());
     tx.execute(
-        "INSERT OR REPLACE INTO notes (path, id, title, kind, status, tags, created, mtime, size, text_len, text)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT OR REPLACE INTO notes (path, id, title, kind, status, tags, created, due, mtime, size, text_len, text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             path,
             note.id,
@@ -351,6 +354,7 @@ fn write_note(
             note.status.as_str(),
             tags,
             note.created,
+            note.due.map(|d| d.to_string()),
             mtime,
             size,
             text.len() as i64,

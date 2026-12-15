@@ -489,7 +489,7 @@ fn agent_changes(state: &State) -> HashMap<&str, &AgentChange> {
         .library
         .iter()
         .flat_map(|library| &library.notes)
-        .filter_map(|note| Some((note.summary.id.as_str(), note.agent_change.as_ref()?)))
+        .filter_map(|note| Some((note.summary.id.as_str(), state.agent_mark(note)?)))
         .collect()
 }
 

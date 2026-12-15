@@ -1,8 +1,7 @@
 //! The open note: its title, status and tags, its body drawn from markdown
 //! (Mermaid flowcharts included), and the footer under it.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -20,47 +19,17 @@ use crate::model::{Action, NoteMode, State, status_label};
 use crate::theme::*;
 use kb_core::{Thread, ThreadState};
 
-/// Each heading's bounds and the scroll offset when it was laid out, by
-/// block index.
-type Laid = Rc<RefCell<BTreeMap<usize, (Bounds<Pixels>, Point<Pixels>)>>>;
-
-/// What the note's view keeps between frames for its sections: where the
-/// headings were drawn, for the bar pinned over the note, and which pills
+/// What the note's view keeps between frames: its scroll, and which pills
 /// are open.
 #[derive(Default)]
 pub struct Sections {
     pub scroll: ScrollHandle,
-    /// Each heading's bounds and the scroll offset when it was laid out,
-    /// by block index, from the last frame.
-    laid: Laid,
-    /// The heading pinned over the note when last drawn.
-    pinned: Cell<Option<usize>>,
     /// Pills opened to read, by note id and pill id. They stay compacted
     /// in the note.
     pub pills: HashSet<(String, String)>,
 }
 
 impl Sections {
-    /// The heading whose section the top of the note is in, once that
-    /// heading has scrolled out of sight: its block index.
-    fn pinned_now(&self) -> Option<usize> {
-        let top = self.scroll.bounds().top();
-        let now = self.scroll.offset();
-        self.laid
-            .borrow()
-            .iter()
-            .filter_map(|(index, (bounds, then))| {
-                let at = bounds.top() + (now.y - then.y);
-                (at < top - px(1.)).then_some(*index)
-            })
-            .next_back()
-    }
-
-    /// Redraws the note when scrolling changes which heading is pinned.
-    pub(super) fn scrolled(&self) -> bool {
-        self.pinned_now() != self.pinned.get()
-    }
-
     fn is_open(&self, note: &str, pill: &str) -> bool {
         self.pills.contains(&(note.to_string(), pill.to_string()))
     }
@@ -114,12 +83,6 @@ pub fn view(
             .into_any_element();
     }
     let detail = state.open_detail();
-    // Where the headings were drawn last frame says which one to pin; this
-    // frame lays them out again.
-    let pinned = sections.pinned_now();
-    sections.pinned.set(pinned);
-    sections.laid.borrow_mut().clear();
-    let mut pin: Option<AnyElement> = None;
     let content: AnyElement = match (state.open_detail(), blocks) {
         (Some(detail), Some(blocks)) => {
             let note = &detail.view.note;
@@ -143,8 +106,7 @@ pub fn view(
             let editing = editing.filter(|e| e.note == note.id && edit);
             for (index, block) in blocks.iter().enumerate() {
                 let drawn = draw_block(
-                    state, detail, &blocks, index, block, marks, editing, edit, open, pictures, sections, pinned,
-                    &mut pin, cx,
+                    state, detail, index, block, marks, editing, edit, open, pictures, sections, cx,
                 );
                 body.extend(drawn);
                 // A pill opened to read shows under the block it's in.
@@ -228,46 +190,30 @@ pub fn view(
         .flex_col()
         .when_some(detail, |d, detail| d.child(bar(state, detail, cx)))
         .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id("note-scroll")
-                        .test_support()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&sections.scroll)
-                        .on_scroll(cx.listener(|_, _: &ScrollEvent, window, cx| {
-                            // After the scroll has moved the note.
-                            cx.defer_in(window, |this: &mut Workspace, _, cx| {
-                                if this.sections.scrolled() {
-                                    cx.notify();
-                                }
-                            });
-                        }))
-                        .px(px(56.))
-                        .pt(px(36.))
-                        .pb(px(56.))
-                        .child(content),
-                )
-                .children(pin),
+            div().flex_1().min_h_0().relative().flex().flex_col().child(
+                div()
+                    .id("note-scroll")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&sections.scroll)
+                    .px(px(56.))
+                    .pt(px(36.))
+                    .pb(px(56.))
+                    .child(content),
+            ),
         )
         .child(footer(state))
         .into_any_element()
 }
 
-/// One block of the note as drawn, with a heading's chevron and the mark
-/// that pins it; `None` for a first heading that repeats the title.
+/// One block of the note as drawn; `None` for a first heading that repeats
+/// the title.
 #[allow(clippy::too_many_arguments)]
 fn draw_block(
     state: &State,
     detail: &Detail,
-    blocks: &[Block],
     index: usize,
     block: &Block,
     marks: &HashMap<usize, Vec<Mark>>,
@@ -276,8 +222,6 @@ fn draw_block(
     open: Option<&str>,
     pictures: &HashMap<String, std::sync::Arc<Image>>,
     sections: &Sections,
-    pinned: Option<usize>,
-    pin: &mut Option<AnyElement>,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let note = &detail.view.note;
@@ -300,42 +244,11 @@ fn draw_block(
         let marks = marks.get(&index).map_or(&[][..], Vec::as_slice);
         self::block(open, edit, index, block, marks, cx)
     };
-    let mut drawn = if edit {
+    let drawn = if edit {
         super::edit::editable(index, drawn, cx)
     } else {
         drawn
     };
-    if let Block::Heading { spans, .. } = block {
-        let text = plain(spans);
-        let read_only = state.read_only();
-        if pinned == Some(index) {
-            *pin = Some(pinned_bar(&id, index, &text, read_only, cx));
-        }
-        let laid = sections.laid.clone();
-        let scroll = sections.scroll.clone();
-        let mark = canvas(
-            move |bounds, _, _| {
-                laid.borrow_mut().insert(index, (bounds, scroll.offset()));
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-        // A heading with nothing under it has nothing to compact.
-        let has_body = blocks.get(index + 1).is_some_and(|next| {
-            !matches!(next, Block::Heading { level, .. } if matches!(block, Block::Heading { level: l, .. } if level <= l))
-        });
-        drawn = div()
-            .relative()
-            .child(drawn)
-            .child(mark)
-            .when(has_body && !read_only, |d| {
-                d.child(chevron(&id, index, &text, false, cx))
-            })
-            .into_any_element();
-    }
     Some(drawn)
 }
 
@@ -398,10 +311,7 @@ fn bar(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> impl Into
                     .hover(|style| style.bg(color(HOVER)).text_color(color(TEXT)))
                     .child("Compact")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.send(
-                            Action::Apply(kb_core::ops::Op::compact_section(note.clone(), None, None)),
-                            cx,
-                        )
+                        this.send(Action::Apply(kb_core::ops::Op::compact_all(note.clone(), None)), cx)
                     })),
             )
         })
@@ -424,51 +334,6 @@ fn bar(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> impl Into
         })
 }
 
-/// The chevron by a heading: it compacts the section into a pill.
-fn chevron(note: &str, index: usize, heading: &str, pinned: bool, cx: &mut Context<Workspace>) -> AnyElement {
-    let id = if pinned {
-        SharedString::from("pinned-compact")
-    } else {
-        SharedString::from(format!("compact-{index}"))
-    };
-    let note = note.to_string();
-    let heading = heading.to_string();
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Compact {heading}")))
-        .w(px(18.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.))
-        .child(
-            svg()
-                .path(icon("chevron-down"))
-                .size(px(10.))
-                .text_color(color(NODE_BORDER)),
-        )
-        .absolute()
-        .left(px(-22.))
-        .top_0()
-        .bottom_0()
-        .cursor_pointer()
-        .hover(|style| style.bg(color(HOVER)))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.send(
-                Action::Apply(kb_core::ops::Op::compact_section(
-                    note.clone(),
-                    Some(heading.clone()),
-                    None,
-                )),
-                cx,
-            );
-        }))
-        .into_any_element()
-}
-
 fn small_button(
     id: String,
     label: &'static str,
@@ -489,49 +354,6 @@ fn small_button(
         .cursor_pointer()
         .child(label)
         .on_click(click)
-        .into_any_element()
-}
-
-/// The bar pinned over the note while you're scrolled into a section whose
-/// heading is out of sight: the heading, and its chevron.
-fn pinned_bar(note: &str, index: usize, heading: &str, read_only: bool, cx: &mut Context<Workspace>) -> AnyElement {
-    div()
-        .id("pinned-heading")
-        .test_support()
-        .role(Role::Heading)
-        .aria_label(SharedString::from(heading.to_string()))
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .px(px(56.))
-        .bg(color(WHITE))
-        .border_b_1()
-        .border_color(color(HAIRLINE))
-        .child(
-            div()
-                .max_w(px(640.))
-                .w_full()
-                .mx_auto()
-                .h(px(36.))
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .when(!read_only, |d| d.child(chevron(note, index, heading, true, cx)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(TEXT))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(heading.to_string()),
-                ),
-        )
         .into_any_element()
 }
 

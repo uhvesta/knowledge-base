@@ -11,8 +11,8 @@ use kb_core::{
 use serde_json::{Value, json};
 
 use crate::cli::{
-    Cli, Command, CommentsCommand, HookCommand, InstallSkillsArgs, MetaCommand, NewArgs, NoteCommand, PluginState,
-    ShelveArgs, SkillCommand, StatusCommand, TagCommand, TodoCommand, VaultsCommand,
+    Cli, Command, CommentsCommand, HandoffArgs, HookCommand, InstallSkillsArgs, MetaCommand, NewArgs, NoteCommand,
+    PluginState, SkillCommand, StatusCommand, TagCommand, TodoCommand, VaultsCommand,
 };
 use crate::output;
 use crate::skills::{self, SkillError, Step};
@@ -347,17 +347,55 @@ pub(crate) fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result
         }
         Command::New(args) => change(vault.create(new_note(args)?)?, json, "Created"),
         Command::Show { note, at } => show(vault, note, at.as_deref(), json)?,
-        Command::Ls { status, kind, tag } => {
-            let notes = vault.list(&Filter {
+        Command::Ls { status, kind, tag, due } => {
+            let mut notes = vault.list(&Filter {
                 status: *status,
                 kind: kind.clone(),
                 tag: tag.clone(),
             })?;
+            if *due {
+                notes.retain(|n| n.due.is_some());
+                notes.sort_by_key(|n| n.due);
+            }
             if json {
                 output::json(&notes);
             } else {
+                let today = kb_core::clock::zoned_now().date();
                 for note in &notes {
-                    output::line(format_args!("{:<8} {}  ({})", note.status, note.title, note.path));
+                    match note.due {
+                        Some(when) => output::line(format_args!(
+                            "{:<8} {}  ({})  {}",
+                            note.status,
+                            note.title,
+                            note.path,
+                            kb_core::due::describe(when, today).to_lowercase()
+                        )),
+                        None => output::line(format_args!("{:<8} {}  ({})", note.status, note.title, note.path)),
+                    }
+                }
+            }
+        }
+        Command::Due { note, date, clear } => {
+            let today = kb_core::clock::zoned_now().date();
+            if *clear {
+                change(vault.set_due(note, None)?, json, "Cleared the due date of")
+            } else if let Some(date) = date {
+                let when = kb_core::due::parse(date, today).map_err(Error::Invalid)?;
+                change(vault.set_due(note, Some(when))?, json, "Updated")
+            } else {
+                let stored = vault.resolve(note)?;
+                let due = stored.note.due();
+                if json {
+                    output::json(&json!({ "note": stored.summary.title, "due": due }));
+                } else {
+                    match due {
+                        Some(when) => output::line(format_args!(
+                            "{}: {} ({when})",
+                            stored.summary.title,
+                            kb_core::due::describe(when, today)
+                        )),
+                        None => output::line(format_args!("{} has no due date.", stored.summary.title)),
+                    }
                 }
             }
         }
@@ -395,7 +433,6 @@ pub(crate) fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result
         Command::Unarchive { note } => change(vault.unarchive(note)?, json, "Unarchived"),
         Command::Compact {
             note,
-            heading,
             summary,
             text: words,
             occurrence,
@@ -415,7 +452,7 @@ pub(crate) fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result
             };
             let done = match selection {
                 Some(selection) => vault.compact_selection(note, &selection, summary.as_deref(), None)?,
-                None => vault.compact(note, heading.as_deref(), summary.as_deref())?,
+                None => vault.compact(note, summary.as_deref())?,
             };
             change(done, json, "Compacted")
         }
@@ -727,7 +764,7 @@ pub(crate) fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result
                 }
             }
         }
-        Command::Shelve(args) => change(vault.shelve(handoff(args)?)?, json, "Shelved"),
+        Command::Handoff(args) => change(vault.handoff(handoff(args)?)?, json, "Handed off"),
         Command::Resume { note } => {
             let pack = vault.resume(note)?;
             if json {
@@ -787,10 +824,15 @@ fn new_note(args: &NewArgs) -> Result<NewNote, CliError> {
         parent: args.parent.clone(),
         body: args.body.as_deref().map(text).transpose()?,
         links: args.links.clone(),
+        due: args
+            .due
+            .as_deref()
+            .map(|d| kb_core::due::parse(d, kb_core::clock::zoned_now().date()).map_err(Error::Invalid))
+            .transpose()?,
     })
 }
 
-fn handoff(args: &ShelveArgs) -> Result<Handoff, CliError> {
+fn handoff(args: &HandoffArgs) -> Result<Handoff, CliError> {
     Ok(Handoff {
         title: args.title.clone(),
         summary: args.summary.clone(),
@@ -801,6 +843,7 @@ fn handoff(args: &ShelveArgs) -> Result<Handoff, CliError> {
         links: args.links.clone(),
         meta: fields(&args.meta)?,
         kind: args.kind.clone(),
+        status: args.status,
     })
 }
 

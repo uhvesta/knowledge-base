@@ -57,6 +57,8 @@ pub struct NewNote {
     pub body: Option<String>,
     /// Notes to link to.
     pub links: Vec<String>,
+    /// The day it's due.
+    pub due: Option<jiff::civil::Date>,
 }
 
 /// Which notes to list.
@@ -98,7 +100,7 @@ impl Change {
     }
 }
 
-/// What `kb shelve` records.
+/// What `kb handoff` records.
 #[derive(Debug, Clone, Default)]
 pub struct Handoff {
     pub title: String,
@@ -111,6 +113,10 @@ pub struct Handoff {
     pub meta: Vec<(String, String)>,
     /// The type for a new work note; `work` if not given.
     pub kind: Option<String>,
+    /// The status to leave the note in. Without one, a new note or an
+    /// active one goes to `todo`, so someone picks it up, and any other
+    /// keeps its status.
+    pub status: Option<Status>,
 }
 
 /// A note at the other end of an edge.
@@ -418,6 +424,9 @@ impl Vault {
         if let Some(kind) = &new.kind {
             note.set("type", Value::from(kind.as_str()));
         }
+        if new.due.is_some() {
+            note.set_due(new.due);
+        }
         note.add_tags(new.tags.iter().map(String::as_str));
         for link in &new.links {
             let target = resolve_in(&notes, link)?;
@@ -484,6 +493,27 @@ impl Vault {
         );
         let title = stored.summary.title.clone();
         self.save(stored, None, vec![event], &format!("status: {title} -> {status}"))
+    }
+
+    /// Sets the day a note is due, or with `None` takes its due date away.
+    pub fn set_due(&self, query: &str, due: Option<jiff::civil::Date>) -> Result<Change, Error> {
+        let _lock = self.lock()?;
+        let mut stored = self.resolve(query)?;
+        self.check_write(&stored)?;
+        self.check_open(&stored)?;
+        let from = stored.note.due();
+        if from == due {
+            return Ok(Change::unchanged(stored));
+        }
+        stored.note.set_due(due);
+        let event = self.event(&stored, EventKind::DueChanged { from, to: due });
+        let title = stored.summary.title.clone();
+        let message = match due {
+            Some(due) => format!("due: {title} -> {due}"),
+            None => format!("due: {title} -> none"),
+        };
+        let stored = summarize(&stored.summary.path, stored.note)?;
+        self.save(stored, None, vec![event], &message)
     }
 
     /// A note is archived only after every note under it, so no note is
@@ -820,26 +850,14 @@ impl Vault {
     /// file kept beside it, and a pill at the bottom of the note points to
     /// it. The pill says `summary`, or the heading. Compacting everything
     /// takes earlier pills along, so pills end up inside pills.
-    pub fn compact(&self, query: &str, heading: Option<&str>, summary: Option<&str>) -> Result<Change, Error> {
+    pub fn compact(&self, query: &str, summary: Option<&str>) -> Result<Change, Error> {
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         self.check_open(&stored)?;
         let title = stored.summary.title.clone();
-        let cut = compact::cut(stored.note.body(), heading, &title).map_err(|error| match error {
-            CompactError::NoHeading(headings) if headings.is_empty() => Error::Invalid(format!(
-                "{title} has no headings. Leave the heading out to compact the whole note."
-            )),
-            CompactError::NoHeading(headings) => Error::Invalid(format!(
-                "{title} has no heading \"{}\". Its headings: {}.",
-                heading.unwrap_or_default().trim(),
-                headings.join(", ")
-            )),
-            _ => Error::Invalid(match heading {
-                Some(heading) => format!("\"{}\" in {title} has nothing under it to compact.", heading.trim()),
-                None => format!("{title} has nothing to compact."),
-            }),
-        })?;
+        let cut = compact::cut(stored.note.body(), &title)
+            .map_err(|_| Error::Invalid(format!("{title} has nothing to compact.")))?;
         let heap = self.compacted_of(&stored)?;
         let id = loop {
             let id = crate::clock::new_id().to_lowercase()[20..].to_string();
@@ -851,7 +869,6 @@ impl Vault {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .or_else(|| cut.heading.clone())
             .unwrap_or_else(|| "Compacted".to_string());
         stored
             .note
@@ -861,11 +878,7 @@ impl Vault {
             self.write_aside(&relative, &cut.text)?;
         }
         let event = self.event(&stored, EventKind::Edited { title: title.clone() });
-        let message = match &cut.heading {
-            Some(heading) => format!("compact: {title} ({heading})"),
-            None => format!("compact: {title}"),
-        };
-        self.save_with(stored, None, vec![event], &message, vec![relative])
+        self.save_with(stored, None, vec![event], &format!("compact: {title}"), vec![relative])
     }
 
     /// Compacts a run of a note's body into a pill right where it was: a
@@ -1277,9 +1290,14 @@ impl Vault {
     }
 
     /// Records a handoff: finds the work note by title, or makes one in
-    /// `work/`, sets it to shelved and appends a dated "Where I left off"
-    /// entry, all in one commit.
-    pub fn shelve(&self, handoff: Handoff) -> Result<Change, Error> {
+    /// `work/`, appends a dated "Where I left off" entry and leaves it in
+    /// the status [`Handoff::status`] says, all in one commit.
+    pub fn handoff(&self, handoff: Handoff) -> Result<Change, Error> {
+        if handoff.status == Some(Status::Archived) {
+            return Err(Error::Invalid(
+                "a handoff is for work someone picks up, so it can't archive the note.".into(),
+            ));
+        }
         let _lock = self.lock()?;
         let notes = self.notes()?;
         let (mut stored, created) = match resolve_in(&notes, &handoff.title) {
@@ -1293,7 +1311,7 @@ impl Vault {
                 let mut note = Note::new(
                     &id,
                     title,
-                    Status::Shelved,
+                    handoff.status.unwrap_or(Status::Todo),
                     &crate::clock::zoned_now().date().to_string(),
                 );
                 note.set("type", Value::from(handoff.kind.as_deref().unwrap_or("work")));
@@ -1315,16 +1333,13 @@ impl Vault {
             ));
         }
         let from = stored.note.status().ok().flatten();
-        stored.note.set_status(Status::Shelved);
-        if !created && from != Some(Status::Shelved) {
-            events.push(self.event(
-                &stored,
-                EventKind::StatusChanged {
-                    from,
-                    to: Status::Shelved,
-                    reason: None,
-                },
-            ));
+        let to = handoff.status.unwrap_or(match from {
+            None | Some(Status::Active) => Status::Todo,
+            Some(other) => other,
+        });
+        if !created && from != Some(to) {
+            stored.note.set_status(to);
+            events.push(self.event(&stored, EventKind::StatusChanged { from, to, reason: None }));
         }
         let added = stored.note.add_tags(handoff.tags.iter().map(String::as_str));
         if !added.is_empty() {
@@ -1394,12 +1409,12 @@ impl Vault {
         stored.note.append_to_section(HANDOFF_SECTION, &entry);
         events.push(self.event(
             &stored,
-            EventKind::Shelved {
+            EventKind::HandedOff {
                 summary: handoff.summary.clone(),
                 next: handoff.next.clone(),
             },
         ));
-        let message = format!("shelve: {}", stored.summary.title);
+        let message = format!("handoff: {}", stored.summary.title);
         let stored = summarize(&stored.summary.path, stored.note)?;
         self.save(stored, None, events, &message)
     }
@@ -2165,6 +2180,7 @@ fn summarize(path: &str, note: Note) -> Result<StoredNote, Error> {
             status,
             tags: note.tags(),
             created: note.created(),
+            due: note.due(),
         },
         note,
     })

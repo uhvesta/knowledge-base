@@ -250,6 +250,8 @@ pub enum Pick {
     Link,
     /// Not a note: a web address, such as a pull request, to attach.
     Url,
+    /// Not a note: the day the open note is due.
+    Due,
 }
 
 /// The open note's attached diff on its own screen: a patch, a code file's
@@ -343,6 +345,10 @@ pub struct State {
     pub mode: NoteMode,
     /// The inspector's sections that are folded away.
     pub panel_folded: BTreeSet<Panel>,
+    /// When you last opened each note an agent changed, by note id: its
+    /// mark in the sidebar goes once you have, until an agent changes it
+    /// again.
+    pub seen: BTreeMap<String, jiff::Timestamp>,
     /// The attached file picked in the inspector or the note.
     pub attachment: Option<String>,
     /// Attached diffs shown side by side rather than unified, by name.
@@ -481,6 +487,7 @@ pub struct Layout {
     pub table: bool,
     pub sort: Sort,
     pub panel_folded: BTreeSet<Panel>,
+    pub seen: BTreeMap<String, jiff::Timestamp>,
 }
 
 /// How the board and the table order notes, newest first.
@@ -492,6 +499,8 @@ pub enum Sort {
     Updated,
     /// By the day it was made.
     Created,
+    /// By the day it's due, soonest first; notes with none come last.
+    Due,
 }
 
 impl Sort {
@@ -505,6 +514,12 @@ impl Sort {
                     .created
                     .cmp(&a.summary.created)
                     .then_with(|| b.updated.cmp(&a.updated)),
+                Sort::Due => match (a.summary.due, b.summary.due) {
+                    (Some(a), Some(b)) => a.cmp(&b),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => b.updated.cmp(&a.updated),
+                },
             };
             by.then_with(|| a.summary.title.cmp(&b.summary.title))
         });
@@ -531,6 +546,7 @@ impl Default for Layout {
             table: false,
             sort: Sort::Updated,
             panel_folded: BTreeSet::new(),
+            seen: BTreeMap::new(),
         }
     }
 }
@@ -653,6 +669,7 @@ impl Default for State {
             comments: CommentsView::default(),
             mode: NoteMode::Rendered,
             panel_folded: BTreeSet::new(),
+            seen: BTreeMap::new(),
             attachment: None,
             split: BTreeSet::new(),
             images: BTreeMap::new(),
@@ -694,6 +711,7 @@ impl State {
             table: self.table,
             sort: self.sort,
             panel_folded: self.panel_folded.clone(),
+            seen: self.seen.clone(),
         }
     }
 
@@ -710,7 +728,37 @@ impl State {
         self.table = layout.table;
         self.sort = layout.sort;
         self.panel_folded = layout.panel_folded;
+        self.seen = layout.seen;
         self
+    }
+
+    /// The agent's change to mark on a note's row: none once you've opened
+    /// the note since, or while it's open.
+    pub fn agent_mark<'a>(&self, note: &'a NoteRow) -> Option<&'a kb_core::screens::AgentChange> {
+        let change = note.agent_change.as_ref()?;
+        let id = &note.summary.id;
+        let seen = self.selected.as_ref() == Some(id) || self.seen.get(id).is_some_and(|at| *at >= change.at);
+        (!seen).then_some(change)
+    }
+
+    /// Notes that the open note's agent change is seen, and forgets notes
+    /// with no change left to mark. True when that changed what's kept.
+    fn see(&mut self) -> bool {
+        let Some(library) = &self.library else {
+            return false;
+        };
+        let before = self.seen.len();
+        self.seen
+            .retain(|id, _| library.note(id).is_some_and(|n| n.agent_change.is_some()));
+        let mut changed = self.seen.len() != before;
+        if let Some(change) = self.selected_row().and_then(|n| n.agent_change.clone()) {
+            let id = self.selected.clone().unwrap_or_default();
+            if self.seen.get(&id).is_none_or(|at| *at < change.at) {
+                self.seen.insert(id, change.at);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// The tree row the keyboard works on: the one it moved to, or the open
@@ -797,6 +845,8 @@ pub enum Action {
     ShowScope(Scope),
     ShowNote,
     SetStatus(String, Status),
+    /// Sets the day a note is due, or with none takes it away.
+    SetDue(String, Option<jiff::civil::Date>),
     /// Puts a note under another, or at the top level with `None`: a note
     /// dragged onto a row of the sidebar's tree. A note can't go under
     /// itself or one of its own children, and dropping it where it already
@@ -976,6 +1026,8 @@ pub enum Command {
     CompactSelection,
     /// Turns to-do lists on or off for every vault on this computer.
     SetTodos(bool),
+    /// Sets the open note's due date, or with none takes it away.
+    SetDue(Option<jiff::civil::Date>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1161,6 +1213,28 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
             },
             "link connect relate edge blocked depends label graph",
         ));
+        if !state.read_only() {
+            all.push((
+                Item {
+                    kind: ItemKind::Command(Command::Pick(Pick::Due)),
+                    label: "Set due date…".into(),
+                    detail: "this note".into(),
+                    shortcut: "",
+                },
+                "due date deadline when by day schedule calendar",
+            ));
+            if state.selected_row().is_some_and(|n| n.summary.due.is_some()) {
+                all.push((
+                    Item {
+                        kind: ItemKind::Command(Command::SetDue(None)),
+                        label: "Clear due date".into(),
+                        detail: "this note".into(),
+                        shortcut: "",
+                    },
+                    "due date deadline remove clear none",
+                ));
+            }
+        }
         all.push((
             Item {
                 kind: ItemKind::Command(Command::Pick(Pick::Url)),
@@ -1299,6 +1373,49 @@ pub fn can_move_under(library: &Library, note: &str, parent: Option<&str>) -> bo
     }
 }
 
+/// The palette's rows while it picks the open note's due date: what was
+/// typed, read as a date, or with nothing typed a few days to pick from.
+fn due_picks(state: &State, query: &str) -> Vec<Item> {
+    let today = kb_core::clock::zoned_now().date();
+    let has = state.selected_row().and_then(|n| n.summary.due);
+    let item = |date: jiff::civil::Date, label: String| Item {
+        detail: if has == Some(date) {
+            "its due date now".into()
+        } else {
+            date.strftime("%a, %b %-d, %Y").to_string()
+        },
+        kind: ItemKind::Command(Command::SetDue(Some(date))),
+        label,
+        shortcut: "",
+    };
+    let query = query.trim();
+    let mut items = Vec::new();
+    if query.is_empty() {
+        for (text, label) in [
+            ("today", "Today"),
+            ("tomorrow", "Tomorrow"),
+            ("mon", "Next Monday"),
+            ("+1w", "In a week"),
+            ("+2w", "In two weeks"),
+        ] {
+            if let Ok(date) = kb_core::due::parse(text, today) {
+                items.push(item(date, label.into()));
+            }
+        }
+    } else if let Ok(date) = kb_core::due::parse(query, today) {
+        items.push(item(date, kb_core::due::describe(date, today)));
+    }
+    if has.is_some() {
+        items.push(Item {
+            kind: ItemKind::Command(Command::SetDue(None)),
+            label: "Clear due date".into(),
+            detail: "no due date".into(),
+            shortcut: "",
+        });
+    }
+    items
+}
+
 /// The palette's rows while it picks a note for the open one.
 fn picks(state: &State, pick: Pick, query: &str) -> Vec<Item> {
     let (Some(library), Some(open)) = (&state.library, state.selected.as_deref()) else {
@@ -1321,6 +1438,7 @@ fn picks(state: &State, pick: Pick, query: &str) -> Vec<Item> {
                 Err(_) => Vec::new(),
             };
         }
+        Pick::Due => return due_picks(state, query),
     };
     let hits = state.palette.as_ref().map_or(&[][..], |p| &p.hits[..]);
     let hits: Vec<SearchHit> = if label.is_some() { Vec::new() } else { hits.to_vec() };
@@ -1342,7 +1460,7 @@ fn picks(state: &State, pick: Pick, query: &str) -> Vec<Item> {
                     kind: ItemKind::Command(Command::MoveUnder(Some(id.clone()))),
                     ..item
                 }),
-                Pick::Url => None,
+                Pick::Url | Pick::Due => None,
                 Pick::Link if id == open => None,
                 Pick::Link => Some(Item {
                     detail: match &label {
@@ -1553,10 +1671,15 @@ impl App {
             state.comments.code = None;
         }
         state.selected = Some(id.clone());
-        if changed || state.open_detail().is_none() {
+        let fetch = if changed || state.open_detail().is_none() {
             self.fetch(id)
         } else {
             Effect::none()
+        };
+        if state.see() {
+            Effect::merge(vec![fetch, self.keep(state)])
+        } else {
+            fetch
         }
     }
 
@@ -1568,6 +1691,7 @@ impl App {
                 let status = palette.and_then(|p| p.status);
                 state.opening = Some(title.clone());
                 let op = Op::Create {
+                    due: None,
                     title,
                     kind: None,
                     status,
@@ -1581,6 +1705,10 @@ impl App {
             }
             ItemKind::Command(Command::SetStatus(status)) => match state.selected.clone() {
                 Some(id) => self.reduce(state, Action::SetStatus(id, status)),
+                None => Effect::none(),
+            },
+            ItemKind::Command(Command::SetDue(due)) => match state.selected.clone() {
+                Some(id) => self.reduce(state, Action::SetDue(id, due)),
                 None => Effect::none(),
             },
             ItemKind::Command(Command::Open(scope)) => self.reduce(state, Action::ShowScope(scope)),
@@ -1828,7 +1956,7 @@ impl Reducer for App {
                         return self.select(state, id);
                     }
                 }
-                Effect::none()
+                if state.see() { self.keep(state) } else { Effect::none() }
             }
             Action::Loaded(Err(error)) => {
                 state.error = Some(error);
@@ -2242,6 +2370,21 @@ impl Reducer for App {
                     }),
                 )
             }
+            Action::SetDue(id, due) => {
+                if state.read_only() && state.selected.as_ref() == Some(&id) {
+                    return Effect::none();
+                }
+                // Shown at once; the reload after the write confirms it.
+                if let Some(library) = &mut state.library
+                    && let Some(row) = library.notes.iter_mut().find(|n| n.summary.id == id)
+                {
+                    if row.summary.due == due {
+                        return Effect::none();
+                    }
+                    row.summary.due = due;
+                }
+                self.reduce(state, Action::Apply(Op::SetDue { note: id, due }))
+            }
             Action::ToggleTask(id, line) => {
                 if state.read_only() {
                     return Effect::none();
@@ -2444,7 +2587,7 @@ impl Reducer for App {
                 palette.query = query.clone();
                 palette.selected = 0;
                 palette.moved = false;
-                if palette.pick == Some(Pick::Url) {
+                if matches!(palette.pick, Some(Pick::Url | Pick::Due)) {
                     return Effect::none();
                 }
                 // The last search's matches stay until this one's come, so

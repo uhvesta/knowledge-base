@@ -63,10 +63,12 @@ fn loading_opens_the_latest_active_note() {
 }
 
 #[test]
-fn a_shelved_note_carries_its_handoff() {
+fn a_note_waiting_to_be_picked_up_carries_its_handoff() {
     let (_dir, store) = store();
     let library = store.state().library.as_ref().unwrap();
-    let handoff = library.by_title("Conflict resolver").unwrap().handoff.clone().unwrap();
+    let resolver = library.by_title("Conflict resolver").unwrap();
+    assert_eq!(resolver.summary.status, Status::Todo);
+    let handoff = resolver.handoff.clone().unwrap();
     assert_eq!(handoff.by, "Claude Code via cli");
     assert_eq!(handoff.resume, "wire the merge driver into the commit loop.");
     assert!(library.by_title("Sync engine design").unwrap().handoff.is_none());
@@ -879,4 +881,116 @@ fn to_do_lists_switch_off_and_on_from_the_palette() {
     store.send(Action::PaletteQuery(">to-do".into()), |_| {});
     let first = palette_items(store.state()).into_iter().next().unwrap();
     assert_eq!(first.label, "Turn on to-do lists");
+}
+
+#[test]
+fn your_own_change_in_the_app_clears_an_agents_mark() {
+    let (_dir, mut store) = store_with(|root| {
+        let agent = Actor::Agent {
+            name: "claude-code".into(),
+            machine: "laptop".into(),
+        };
+        let vault = Vault::open(root, agent).unwrap();
+        vault.add_todo("Sync engine design", "Write the commit loop").unwrap();
+    });
+    let note = id(&store, "Sync engine design");
+    let mark = |store: &TestStore<App>| {
+        store
+            .state()
+            .library
+            .as_ref()
+            .unwrap()
+            .note(&note)
+            .unwrap()
+            .agent_change
+            .clone()
+    };
+    assert!(mark(&store).is_some());
+    let body = store.state().open_detail().unwrap().view.body.clone();
+    let line = body.lines().position(|l| l.contains("push interval")).unwrap();
+    store.send(Action::ToggleTask(note.clone(), line), |_| {});
+    saved(&mut store);
+    assert_eq!(mark(&store), None);
+}
+
+#[test]
+fn opening_a_note_clears_an_agents_mark_until_an_agent_changes_it_again() {
+    let agent = || Actor::Agent {
+        name: "claude-code".into(),
+        machine: "laptop".into(),
+    };
+    let (dir, mut store) = store_with(|root| {
+        let vault = Vault::open(root, agent()).unwrap();
+        vault.add_todo("Git primer", "Add a section on rebasing").unwrap();
+    });
+    let primer = id(&store, "Git primer");
+    let marked = |store: &TestStore<App>| {
+        let state = store.state();
+        let row = state.library.as_ref().unwrap().note(&primer).unwrap();
+        state.agent_mark(row).is_some()
+    };
+    assert!(marked(&store));
+
+    store.send(Action::Select(primer.clone()), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    assert!(!marked(&store));
+    // It stays seen once you've moved on, and it's kept for the next run.
+    let other = id(&store, "Sync engine design");
+    store.send(Action::Select(other), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    assert!(!marked(&store));
+    assert!(store.state().layout().seen.contains_key(&primer));
+
+    // A new change by an agent marks it again.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    Vault::open(dir.path(), agent())
+        .unwrap()
+        .add_todo("Git primer", "Add a section on bisect")
+        .unwrap();
+    store.send(Action::VaultChanged, |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    assert!(marked(&store));
+}
+
+#[test]
+fn a_due_date_is_typed_in_the_palette_and_sorts_the_board() {
+    let (dir, mut store) = store();
+    let note = id(&store, "Sync engine design");
+    store.send(Action::Select(note.clone()), |_| {});
+    store.send(Action::PickNote(kb_app::model::Pick::Due), |_| {});
+    // With nothing typed, it offers days to pick from.
+    let labels = |store: &TestStore<App>| -> Vec<String> {
+        kb_app::model::palette_items(store.state())
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    };
+    assert_eq!(labels(&store)[..2], ["Today", "Tomorrow"]);
+    store.send(Action::PaletteQuery("2027-03-01".into()), |_| {});
+    assert_eq!(labels(&store), ["Due Mar 1, 2027"]);
+    store.send(Action::PaletteRun, |_| {});
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    let due = vault(&dir).resolve(&note).unwrap().summary.due;
+    assert_eq!(due, Some("2027-03-01".parse().unwrap()));
+    assert!(
+        vault(&dir)
+            .resolve(&note)
+            .unwrap()
+            .note
+            .to_markdown()
+            .contains("due: 2027-03-01")
+    );
+
+    // Sorted by due date, the soonest come first and notes with none last.
+    let state = store.state();
+    let library = state.library.as_ref().unwrap();
+    let mut rows: Vec<&kb_app::backend::NoteRow> = library.notes.iter().collect();
+    kb_app::model::Sort::Due.apply(&mut rows);
+    let titles: Vec<&str> = rows.iter().take(3).map(|r| r.summary.title.as_str()).collect();
+    assert_eq!(titles, ["Graph view", "Inline comments", "Sync engine design"]);
+
+    // Clearing it takes the field away.
+    store.send(Action::SetDue(note.clone(), None), |_| {});
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    assert_eq!(vault(&dir).resolve(&note).unwrap().summary.due, None);
 }

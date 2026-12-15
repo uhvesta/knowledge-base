@@ -11,9 +11,9 @@ Compacting moves part of a note out of the note and keeps it aside in the vault.
 {{compacted:a3f9c2|Run 1: B was 12% faster than A at 4 workers; C crashed. Superseded by Run 3.}}
 ```
 
-The pill is all the note holds of that text. A section's pill goes at the bottom of the note; a run of text compacted in place leaves its pill right where the text was, inside the sentence or on a line of its own. Pills can be moved anywhere in the note, even into a sentence. Nothing is deleted: `kb expand` reads what's behind a pill, and `kb uncompact` puts it back where the pill is. People click a pill in the app to open it in place.
+The pill is all the note holds of that text. Text compacted in place leaves its pill right where the text was, inside the sentence or on a line of its own; compacting everything so far puts the pill at the bottom of the note. Pills can be moved anywhere in the note, even into a sentence. Nothing is deleted: `kb expand` reads what's behind a pill, and `kb uncompact` puts it back where the pill is. People click a pill in the app to open it in place.
 
-You can compact one heading's section (the heading and everything down to the next heading of the same or a higher level), with no heading everything in the note so far, or any run of text where it is: a few words, a sentence, a list, some lines, headings or not. Compacting takes the pills inside along, so pills end up inside pills.
+You can compact any run of text where it is (a few words, a sentence, a list, some lines, a whole part with its headings) or everything in the note so far. There is no compacting by heading: to put away a part, take its lines. Compacting takes the pills inside along, so pills end up inside pills.
 
 ## 1. Read the note
 
@@ -33,7 +33,7 @@ List the choices, the ones you'd suggest first, with a few words on why: finishe
 >
 > Open questions and Run 3 stay as they are unless you say so.
 
-If two headings have the same text, say so and ask which one; `kb compact` takes the first match. If the user names something that isn't a heading, show them the headings there are.
+When they name a part by its heading, find its lines in the body and quote the first and last line back when you ask, so they see exactly what goes.
 
 ## 3. Write a label that points the way
 
@@ -44,20 +44,20 @@ The pill's label is what readers and agents see instead of the text, so make it 
 - what's still open or was left unfinished;
 - names of files, notes, branches, PRs and commands, so a reader can find them.
 
-Leave out the story of how the work went. One or two sentences on one line. Never put secrets or anything you wouldn't write in the note itself. Without `--summary`, the pill says the heading, or for text compacted in place its first few words.
+Leave out the story of how the work went. One or two sentences on one line. Never put secrets or anything you wouldn't write in the note itself. Without `--summary`, the pill says the text's first few words, or "Compacted" for everything so far.
 
 ## 4. Compact what they picked
 
-`kb --agent <your-name> compact "<note>" "<heading>" --summary "<label>" --json` for a section, or leave the heading out for everything so far. For a long label, pass `--summary -` and give it on stdin.
-
-For a run of text that isn't a section, compact it in place:
+Compact a run of text in place:
 
 - `kb --agent <your-name> compact "<note>" --text "<exact text>" --summary "<label>" --json` takes that exact text, copied from the `body` of `kb show --json`, markup and all. If it's in the note more than once, the error says how many times: add `--occurrence N` (from 1) or give more of the text.
 - `kb --agent <your-name> compact "<note>" --lines A-B --summary "<label>" --json` takes whole lines A to B of the body, counting from 1 at the body's first line (the `body` of `kb show --json`, after the frontmatter). `--lines 7` is one line.
 
-The text can't cut a pill token or a code block in half: take all of it or none. Without `--summary`, the pill says the text's first few words. Then say in one line what you compacted and that it can be opened with a click in the app, `kb expand` or `kb uncompact`.
+`kb --agent <your-name> compact "<note>" --summary "<label>" --json`, with neither, compacts everything so far. For a long label, pass `--summary -` and give it on stdin.
 
-Headings match without regard to case or markup, so `"run 3"` finds `## Run **3**`. New writing goes in the note as usual; the pill stays where it is.
+The text can't cut a pill token or a code block in half: take all of it or none. Then say in one line what you compacted and that it can be opened with a click in the app, `kb expand` or `kb uncompact`.
+
+New writing goes in the note as usual; the pill stays where it is.
 
 ## 5. Expand pills on purpose
 

@@ -233,6 +233,7 @@ pub fn fill(root: &Path) {
         tags: vec!["ui".into()],
         ..note("GPUI notes")
     });
+    let today = kb_core::clock::zoned_now().date();
     // The rest of the app's plan, linked the way the graph mockup shows it.
     for (title, kind, status, tags, parent, body) in [
         (
@@ -298,6 +299,12 @@ pub fn fill(root: &Path) {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             parent: parent.map(Into::into),
             body: Some(body.into()),
+            // Two due dates: one coming up, one already late.
+            due: match title {
+                "Inline comments" => today.checked_add(jiff::ToSpan::days(3)).ok(),
+                "Graph view" => today.checked_sub(jiff::ToSpan::days(2)).ok(),
+                _ => None,
+            },
             ..note(title)
         });
     }
@@ -310,7 +317,7 @@ pub fn fill(root: &Path) {
     )
     .expect("open");
     agent
-        .shelve(Handoff {
+        .handoff(Handoff {
             title: "Conflict resolver".into(),
             summary: "The merge driver is written and tested on its own.".into(),
             next: Some("wire the merge driver into the commit loop.".into()),
@@ -320,8 +327,9 @@ pub fn fill(root: &Path) {
             links: vec!["Sync engine design".into()],
             meta: Vec::new(),
             kind: None,
+            status: None,
         })
-        .expect("shelve");
+        .expect("handoff");
     let body = agent
         .resolve("Sync engine design")
         .expect("find the note")

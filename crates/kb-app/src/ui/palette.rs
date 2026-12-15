@@ -367,6 +367,7 @@ pub fn view(
                                         Pick::Parent => "Move under",
                                         Pick::Link => "Link to",
                                         Pick::Url => "Attach URL",
+                                        Pick::Due => "Due",
                                     }),
                             )
                         })
@@ -446,6 +447,7 @@ pub fn view(
                             Some(Pick::Parent) => "Pick the note to put this one under",
                             Some(Pick::Link) => "Type label: note for a labelled link, like blocked by: Sync",
                             Some(Pick::Url) => "Paste a link, like a pull request",
+                            Some(Pick::Due) => "Type a day: 2027-01-15, fri, tomorrow or +3d",
                             None => "Type a note name to jump, > for commands, # for tags",
                         })
                         .when(count > PALETTE_ROWS, |d| {

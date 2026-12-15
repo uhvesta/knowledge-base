@@ -101,8 +101,6 @@ pub fn pills(text: &str) -> Vec<Pill> {
 /// Why a part couldn't be compacted or opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompactError {
-    /// No heading by that name; these are the headings there are.
-    NoHeading(Vec<String>),
     /// Nothing under it to compact.
     Empty,
     /// No pill by that id or label; these are the ones there are.
@@ -296,8 +294,6 @@ pub struct Cut {
     pub body: String,
     /// The text that came out.
     pub text: String,
-    /// The heading it was under, when it was a section.
-    pub heading: Option<String>,
 }
 
 /// A body's lines, each with the byte where it starts.
@@ -312,55 +308,19 @@ fn lines(body: &str) -> Vec<(usize, &str)> {
         .collect()
 }
 
-/// Takes the section under `heading`, heading and all, out of a body; or
-/// with no heading everything in it but a first heading that repeats the
-/// title.
-pub fn cut(body: &str, heading: Option<&str>, title: &str) -> Result<Cut, CompactError> {
+/// Takes everything so far out of a body, but a first heading that
+/// repeats the title.
+pub fn cut(body: &str, title: &str) -> Result<Cut, CompactError> {
     let lines = lines(body);
-    let (from, to, name) = match heading {
-        Some(wanted) => {
-            let wanted = heading_key(wanted);
-            let mut fence = false;
-            let mut found: Option<(usize, usize)> = None;
-            let mut end = lines.len();
-            let mut headings = Vec::new();
-            for (i, (_, line)) in lines.iter().enumerate() {
-                if is_fence(line) {
-                    fence = !fence;
-                    continue;
-                }
-                if fence {
-                    continue;
-                }
-                let Some((level, text)) = heading_level(line) else {
-                    continue;
-                };
-                match found {
-                    None if heading_key(text) == wanted => found = Some((i, level)),
-                    Some((_, at_level)) if end == lines.len() && level <= at_level => end = i,
-                    _ => {}
-                }
-                headings.push(text.trim().trim_end_matches('#').trim().to_string());
-            }
-            let (at, _) = found.ok_or(CompactError::NoHeading(headings))?;
-            let name = heading_level(lines[at].1).map(|(_, text)| text.trim().trim_end_matches('#').trim().to_string());
-            (at, end, name)
-        }
-        None => {
-            let first = lines.iter().position(|(_, l)| !l.trim().is_empty());
-            let skip = first.filter(|&i| {
-                heading_level(lines[i].1)
-                    .is_some_and(|(level, text)| level == 1 && heading_key(text) == heading_key(title))
-            });
-            (skip.map_or(0, |i| i + 1), lines.len(), None)
-        }
-    };
+    let first = lines.iter().position(|(_, l)| !l.trim().is_empty());
+    let skip = first.filter(|&i| {
+        heading_level(lines[i].1).is_some_and(|(level, text)| level == 1 && heading_key(text) == heading_key(title))
+    });
+    let (from, to) = (skip.map_or(0, |i| i + 1), lines.len());
     let start = lines.get(from).map_or(body.len(), |(at, _)| *at);
     let end = lines.get(to).map_or(body.len(), |(at, _)| *at);
     let text = body[start..end].trim_matches('\n').to_string();
-    // A heading alone has nothing under it to keep.
-    let only_heading = name.is_some() && text.lines().filter(|l| !l.trim().is_empty()).count() <= 1;
-    if text.trim().is_empty() || only_heading {
+    if text.trim().is_empty() {
         return Err(CompactError::Empty);
     }
     let before = body[..start].trim_end_matches('\n');
@@ -370,11 +330,7 @@ pub fn cut(body: &str, heading: Option<&str>, title: &str) -> Result<Cut, Compac
         (false, true) => format!("{before}\n"),
         (false, false) => format!("{before}\n\n{after}"),
     };
-    Ok(Cut {
-        body,
-        text,
-        heading: name,
-    })
+    Ok(Cut { body, text })
 }
 
 /// Puts a pill at the bottom of a body.
@@ -454,11 +410,12 @@ mod tests {
     const BODY: &str = "# A\n\nIntro.\n\n## Run 1\n\nrows\n\n### Detail\n\nx\n\n## Run 2\n\nlatest\n";
 
     #[test]
-    fn a_section_comes_out_whole_and_goes_back_where_its_pill_is() {
-        let cut = cut(BODY, Some("run 1"), "A").unwrap();
-        assert_eq!(cut.heading.as_deref(), Some("Run 1"));
-        assert_eq!(cut.text, "## Run 1\n\nrows\n\n### Detail\n\nx");
-        assert_eq!(cut.body, "# A\n\nIntro.\n\n## Run 2\n\nlatest\n");
+    fn a_section_compacted_by_an_older_version_goes_back_where_its_pill_is() {
+        // Versions before 0.3.1 compacted a heading's section to the bottom.
+        let cut = Cut {
+            text: "## Run 1\n\nrows\n\n### Detail\n\nx".into(),
+            body: "# A\n\nIntro.\n\n## Run 2\n\nlatest\n".into(),
+        };
         let pill = token("a1b2", "Run 1: two rows");
         let body = place(&cut.body, &pill);
         assert_eq!(
@@ -479,9 +436,8 @@ mod tests {
 
     #[test]
     fn everything_so_far_comes_out_with_its_pills_inside() {
-        let first = cut(BODY, Some("Run 1"), "A").unwrap();
-        let body = place(&first.body, &token("a1", "Run 1"));
-        let all = cut(&body, None, "A").unwrap();
+        let body = place("# A\n\nIntro.\n", &token("a1", "Run 1"));
+        let all = cut(&body, "A").unwrap();
         assert_eq!(all.body, "# A\n");
         assert!(all.text.ends_with("{{compacted:a1|Run 1}}"), "{}", all.text);
         assert_eq!(pills(&all.text).len(), 1);
@@ -612,20 +568,7 @@ mod tests {
 
     #[test]
     fn says_what_there_is_when_nothing_matches() {
-        assert_eq!(
-            cut(BODY, Some("Nope"), "A"),
-            Err(CompactError::NoHeading(vec![
-                "A".into(),
-                "Run 1".into(),
-                "Detail".into(),
-                "Run 2".into()
-            ]))
-        );
-        assert_eq!(
-            cut("## Empty\n\n## Next\n\nx\n", Some("Empty"), "A"),
-            Err(CompactError::Empty)
-        );
-        assert_eq!(cut("# A\n", None, "A"), Err(CompactError::Empty));
+        assert_eq!(cut("# A\n", "A"), Err(CompactError::Empty));
         assert!(find(BODY, "x").is_none());
     }
 

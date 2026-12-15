@@ -394,9 +394,23 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
         window.try_find("scope-todo").is_some()
     });
 
-    // A heading's chevron compacts its section into a pill at the bottom
-    // of the note, and clicking the pill opens it in place.
-    screen.click("compact-2");
+    // Compacting a selection puts a pill in its place, and clicking the
+    // pill opens it in place.
+    let section = kb_app::fixture::SYNC_ENGINE
+        .split("## Open questions")
+        .next()
+        .and_then(|before| before.split_once("## Commit flow"))
+        .map(|(_, rest)| format!("## Commit flow{}", rest.trim_end()))
+        .unwrap();
+    screen.send(kb_app::model::Action::Apply(kb_core::ops::Op::Compact {
+        note: "Sync engine design".into(),
+        summary: Some("Commit flow".into()),
+        text: Some(section),
+        occurrence: None,
+        lines: None,
+        span: None,
+        body: None,
+    }));
     let mut pill = None;
     screen.until("the pill", |window, _| {
         pill = window
@@ -462,10 +476,7 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
         at: "HEAD~2".into(),
     }));
     screen.until("the section back in the note", |window, _| {
-        window.try_find(pill.clone()).is_none()
-            && window
-                .try_find("compact-2")
-                .is_some_and(|c| c.label() == Some("Compact Commit flow"))
+        window.try_find(pill.clone()).is_none() && window.try_find("compact-note").is_some()
     });
 
     screen.click("copy-button");
