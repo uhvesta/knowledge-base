@@ -8,6 +8,19 @@ on:
   workflow_dispatch:
 
 jobs:
+  look:
+    name: Look at the SDK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: bazel fetch --repo=@@llvm++osx+macos_sdk || true
+      - run: |
+          base=$(bazel info output_base)
+          d=$base/external/llvm++osx+macos_sdk/sysroot/System/Library/Frameworks/ApplicationServices.framework
+          ls -laR "$d" | head -80
+          find "$base/external/llvm++osx+macos_sdk" ! -type f ! -type d -exec ls -la {} + | head -40
+          find "$base/external/llvm+" -name 'osx*.bzl' | head
+          for f in $(find "$base/external/llvm+" -name 'osx*.bzl' -o -name 'macos_sdk*.bzl' | head -4); do echo "== $f"; cat "$f"; done
   build:
     name: Bazel (${{ matrix.config }})
     runs-on: ubuntu-latest

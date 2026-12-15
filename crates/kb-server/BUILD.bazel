@@ -5,11 +5,17 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 
 exports_files(["Cargo.toml"])
 
-# Embeds the web app named by KB_WEB_DIST (see .bazelrc).
+# The built web app, when it is copied to crates/kb-server/web (the release
+# does this), is embedded in kb. Naming its files makes them inputs, so a new
+# web app never reuses a cached build of the old one.
+WEB = glob(["web/**"], allow_empty = True)
+
 cargo_build_script(
     name = "build_script",
     srcs = ["build.rs"],
+    build_script_env = {"KB_WEB_DIST": "${pwd}/crates/kb-server/web"} if WEB else {},
     crate_name = "build_script_build",
+    data = WEB,
     edition = "2024",
     version = VERSION,
 )
@@ -18,6 +24,7 @@ rust_library(
     name = "kb-server",
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
+    compile_data = WEB,
     crate_name = "kb_server",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     version = VERSION,

@@ -6,6 +6,9 @@
 #   scripts/package.sh app <target>   the desktop app for Linux or Windows
 #   scripts/package.sh macos-app      Knowledge Base.app for Apple silicon and
 #                                     Intel, ad-hoc signed, as a .dmg and .zip
+#   scripts/package.sh macos          on Linux: kb for both Macs and
+#                                     Knowledge Base.app, built with Bazel,
+#                                     ad-hoc signed with rcodesign, as .zip
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -93,8 +96,57 @@ case "${1:-}" in
     done
     ;;
 
+  macos)
+    # Built on Linux with Bazel's hermetic LLVM and Apple's SDK (MODULE.bazel),
+    # so it needs no Mac. Needs bazel (or bazelisk), rcodesign
+    # (cargo install apple-codesign) and llvm-lipo.
+    lipo=$(command -v llvm-lipo || ls /usr/bin/llvm-lipo-* 2>/dev/null | sort -V | tail -n 1)
+    if [ -z "$lipo" ] || ! command -v rcodesign >/dev/null; then
+      echo "package: needs llvm-lipo and rcodesign" >&2
+      exit 1
+    fi
+    # kb embeds the web app from crates/kb-server/web (its BUILD.bazel).
+    rm -rf crates/kb-server/web
+    cp -R target/web crates/kb-server/web
+    bins=$(mktemp -d)
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+      case "$target" in
+        aarch64*) config=macos_arm64 ;;
+        *) config=macos_x86_64 ;;
+      esac
+      bazel build ${BAZEL_FLAGS:-} --config="$config" //crates/kb //crates/kb-app:knowledge-base
+      mkdir -p "$bins/$target"
+      cp bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base "$bins/$target/"
+      chmod u+w "$bins/$target/"*
+      if ! grep -qaF "$version" "$bins/$target/kb"; then
+        echo "package: $target kb doesn't carry version $version" >&2
+        exit 1
+      fi
+
+      stage=$(mktemp -d)
+      cp "$bins/$target/kb" README.md LICENSE "$stage/"
+      rcodesign sign "$stage/kb"
+      pack "$target" "$stage" "kb-$version-$target"
+    done
+
+    stage=$(mktemp -d)
+    app="$stage/Knowledge Base.app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    "$lipo" -create -output "$app/Contents/MacOS/knowledge-base" \
+      "$bins/aarch64-apple-darwin/knowledge-base" \
+      "$bins/x86_64-apple-darwin/knowledge-base"
+    sed "s/VERSION/$version/g" crates/kb-app/bundle/Info.plist > "$app/Contents/Info.plist"
+    cp crates/kb-app/bundle/icon.icns "$app/Contents/Resources/icon.icns"
+    # Ad-hoc: signed, so it runs on Apple silicon, but by no developer ID.
+    echo "package: signing $app"
+    rcodesign sign "$app"
+    rcodesign verify "$app/Contents/MacOS/knowledge-base"
+    echo "package: zipping"
+    (cd "$stage" && zip -qry "$dist/Knowledge-Base-$version-macos.zip" "Knowledge Base.app")
+    ;;
+
   *)
-    sed -n '2,9p' "$0" >&2
+    sed -n '2,12p' "$0" >&2
     exit 1
     ;;
 esac
