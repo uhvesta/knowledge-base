@@ -244,7 +244,8 @@ pub(crate) enum SkillCommand {
     },
     /// Print a skill's SKILL.md.
     Show {
-        /// `kb` or `kb-handoff`.
+        /// kb, kb-push, kb-pull, kb-design-review, kb-comments, kb-capture,
+        /// kb-child or kb-handoff.
         name: String,
     },
 }

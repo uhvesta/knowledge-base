@@ -1,7 +1,7 @@
 {
   "name": "kb",
   "displayName": "Knowledge Base",
-  "description": "Read and write your Knowledge Base, a git-backed store of markdown notes with statuses, links and history, through the kb CLI; and shelve and resume work with handoffs.",
+  "description": "Read and write your Knowledge Base, a git-backed store of markdown notes with statuses, links and history, through the kb CLI: push and pull docs, review designs, answer comments, capture notes for later, start child sessions, and shelve and resume work with handoffs.",
   "author": {
     "name": "Knowledge Base contributors"
   },
@@ -9,5 +9,14 @@
   "repository": "https://github.com/uhvesta/knowledge-base",
   "license": "Apache-2.0",
   "keywords": ["notes", "knowledge-base", "markdown", "handoff", "status"],
-  "skills": ["./skills/kb", "./skills/kb-handoff"]
+  "skills": [
+    "./skills/kb",
+    "./skills/kb-push",
+    "./skills/kb-pull",
+    "./skills/kb-design-review",
+    "./skills/kb-comments",
+    "./skills/kb-capture",
+    "./skills/kb-child",
+    "./skills/kb-handoff"
+  ]
 }

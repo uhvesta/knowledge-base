@@ -61,7 +61,20 @@ Every command takes `--json`, `--vault <path>` (or `KB_VAULT`), `--agent <name>`
 
 ## Agent skills
 
-`kb` ships two skills that teach coding agents to use it: `kb` (reading and writing notes, answering comments) and `kb-handoff` (shelving work with a handoff and resuming it). `kb install-skills` installs them as a plugin for the agents that have plugins, and as skills for Codex:
+`kb` ships skills that teach coding agents to use it:
+
+| Skill | For when you |
+|---|---|
+| `kb` | want something saved, looked up, tagged, linked or given a status. The others build on it. |
+| `kb-push` | want a design doc or other document put into kb, or edits pushed back. |
+| `kb-pull` | want a note read, what changed in it since a version, or a copy written out to a file. |
+| `kb-design-review` | are reviewing a design doc and want the agent's review left as comments on it. |
+| `kb-comments` | left comments on a note and want them worked through: fixed, answered or asked about. |
+| `kb-capture` | want an idea, a decision, a lesson or a follow-up noted for the future. |
+| `kb-child` | want part of the work split off to a child session, with a brief it starts from and a result it writes back. |
+| `kb-handoff` | want work shelved with a handoff, or picked back up. It asks where the handoff should go first. |
+
+`kb install-skills` installs them as a plugin for the agents that have plugins, and as skills for Codex:
 
 ```sh
 kb install-skills                  # every agent set up on this computer
@@ -76,7 +89,7 @@ kb skill uninstall
 | Claude Code | the `kb` plugin, turned on with `claude plugin` as `kb@kb` | `~/.claude/plugins/kb` |
 | Copilot CLI | the `kb` plugin, installed with `copilot plugin install` | Copilot's own plugin folder |
 | Antigravity | the `kb` plugin | `~/.gemini/config/plugins/kb` |
-| Codex | the two skills | `~/.agents/skills` |
+| Codex | the skills | `~/.agents/skills` |
 
 Where `claude` or `copilot` isn't on this computer, the plugin is written and kb prints the one command that turns it on. Running it again updates what it installed, keeps files you added to a plugin's folder, and removes the plain skill copies older versions of kb put in `~/.claude/skills` and the like (ones you edited stay unless you pass `--force`). The desktop app does the same from its palette: **Install agent skills**. `kb skill install` is another name for `kb install-skills`.
 

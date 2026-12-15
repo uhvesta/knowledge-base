@@ -1,6 +1,6 @@
 ---
 name: kb
-description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base"; to set or check a note's status (inbox, active, shelved, blocked, done); to push a design doc or document into the knowledge base; or to pull and answer comments left on a document. Also use it before starting work that may already have notes, to check what is recorded. For pausing and resuming a piece of work, use the kb-handoff skill, which builds on this one.
+description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base", or to set or check a note's status (inbox, active, shelved, blocked, done). Also use it before starting work that may already have notes, to check what is recorded. For specific jobs, the specialist kb skills build on this one: kb-push (put a doc into kb), kb-pull (read a note and what changed), kb-design-review (review a doc and leave comments), kb-comments (work through comments left on a note), kb-capture (notes for the future), kb-child (child sessions) and kb-handoff (pause and resume work).
 ---
 
 # Knowledge Base (`kb`)
@@ -8,6 +8,20 @@ description: Read and write the user's Knowledge Base (a git-backed store of mar
 The Knowledge Base is a folder of plain markdown files in a git repo. Each note has YAML frontmatter (id, title, type, status, tags, typed links, free-form metadata) and a markdown body. Every change is a git commit and a line in the event log, so nothing you do is lost and the user can see exactly what you changed.
 
 You work with it only through the `kb` CLI. Never edit files in the vault directly, never run git commands in the vault, and never touch `.kb/`.
+
+## Specialist skills
+
+These skills cover common jobs step by step. They all follow the rules on this page.
+
+| The user wants to | Skill |
+|---|---|
+| Put a design doc or other document into kb, or push edits back | kb-push |
+| Read a note, see what changed in it, or bring it out to a file | kb-pull |
+| Review a design doc and leave comments on it | kb-design-review |
+| Work through comments they or others left on a note | kb-comments |
+| Note something for later: an idea, a decision, a lesson, a follow-up | kb-capture |
+| Split part of the work off to a child session, or work as one | kb-child |
+| Shelve work and hand it off, or pick it back up | kb-handoff |
 
 ## Ground rules
 
@@ -64,11 +78,7 @@ When the user asks you to clean up or prune a note's attachments, do it with `kb
 
 ## Pushing a document
 
-When the user asks you to put a design doc or other document into the knowledge base:
-
-1. `kb find` for an existing note with the same subject. If one exists, update it rather than creating a second copy; ask the user first if the change would replace most of the body.
-2. Create or update it with `--type doc`, a clear title, tags and `--parent` set to the project it belongs under.
-3. Tell the user the note's title and path so they can open it and comment.
+Use the kb-push skill. In short: look for an existing note first, update it rather than making a second copy, and ask before replacing most of a body.
 
 ## Comments
 
@@ -82,12 +92,7 @@ The user comments on rendered notes in the desktop or web app. You read and answ
 | Reply and resolve | `kb --agent <name> comments reply <thread> --resolve --body -` |
 | Start a thread on a passage | `kb --agent <name> comments add <note> --quote "<exact text>" --body -` |
 
-Working through comments:
-
-1. List the open threads and read each one with its quoted passage before changing anything.
-2. If a comment asks for a change you can make, edit the note, then reply saying what you changed and resolve the thread.
-3. If it asks a question only the user can answer, or you disagree, reply with your reasoning and leave the thread open. Never resolve a thread just to clear the list.
-4. Finish by telling the user how many threads you resolved and which ones are waiting on them.
+To work through the open comments on a note, use the kb-comments skill. To review a doc and leave comments, use kb-design-review. Never resolve a thread just to clear the list.
 
 ## When something goes wrong
 

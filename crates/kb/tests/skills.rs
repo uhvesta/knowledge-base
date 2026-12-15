@@ -58,6 +58,7 @@ fn installs_a_plugin_for_the_agents_set_up_in_the_home_folder() {
         ".claude/plugins/kb/.claude-plugin/marketplace.json",
         ".claude/plugins/kb/skills/kb/SKILL.md",
         ".claude/plugins/kb/skills/kb-handoff/SKILL.md",
+        ".claude/plugins/kb/skills/kb-child/SKILL.md",
         ".claude/plugins/kb/.kb-manifest",
         ".copilot/installed-plugins/kb/plugin.json",
         ".copilot/installed-plugins/kb/com.github.copilot/agents/kb.agent.md",
@@ -71,7 +72,16 @@ fn installs_a_plugin_for_the_agents_set_up_in_the_home_folder() {
     .unwrap();
     assert_eq!(
         plugin["skills"],
-        serde_json::json!(["./skills/kb", "./skills/kb-handoff"])
+        serde_json::json!([
+            "./skills/kb",
+            "./skills/kb-push",
+            "./skills/kb-pull",
+            "./skills/kb-design-review",
+            "./skills/kb-comments",
+            "./skills/kb-capture",
+            "./skills/kb-child",
+            "./skills/kb-handoff"
+        ])
     );
     // With no `claude` command here, it says how to turn the plugin on.
     assert!(notes(&steps[0]).contains("claude plugin install kb@kb"), "{steps}");
@@ -97,7 +107,8 @@ fn codex_gets_skills_and_antigravity_a_plugin() {
         home.path(),
         &["install-skills", "--for", "codex", "--for", "antigravity"],
     );
-    assert_eq!(steps.as_array().unwrap().len(), 3, "{steps}");
+    // Codex gets each of the eight skills; Antigravity gets one plugin.
+    assert_eq!(steps.as_array().unwrap().len(), 9, "{steps}");
     assert!(home.path().join(".agents/skills/kb/SKILL.md").is_file());
     assert!(home.path().join(".agents/skills/kb-handoff/SKILL.md").is_file());
     let root = home.path().join(".gemini/config/plugins/kb");
@@ -199,11 +210,17 @@ fn updates_untouched_skill_copies_but_keeps_edited_ones() {
     std::fs::write(&kb_skill, "my own notes").unwrap();
 
     let (_, steps) = kb(home.path(), &["install-skills", "--for", "codex"]);
-    assert_eq!(outcomes(&steps), ["kept_edited", "updated"]);
+    // kb comes first and kb-handoff last; the skills between are unchanged.
+    let mut expected = vec!["kept_edited"];
+    expected.extend(["up_to_date"; 6]);
+    expected.push("updated");
+    assert_eq!(outcomes(&steps), expected);
     assert_eq!(std::fs::read_to_string(&kb_skill).unwrap(), "my own notes");
 
     let (_, steps) = kb(home.path(), &["install-skills", "--for", "codex", "--force"]);
-    assert_eq!(outcomes(&steps), ["updated", "up_to_date"]);
+    let mut expected = vec!["updated"];
+    expected.extend(["up_to_date"; 7]);
+    assert_eq!(outcomes(&steps), expected);
 }
 
 #[test]
@@ -212,8 +229,9 @@ fn project_install_uses_repo_folders_and_uninstall_removes_only_ours() {
     let repo = tempfile::tempdir().unwrap();
     let repo_path = repo.path().to_str().unwrap();
     let (_, steps) = kb(home.path(), &["install-skills", "--project", repo_path]);
-    // Claude, Copilot, and one shared folder for Codex and Antigravity.
-    assert_eq!(steps.as_array().unwrap().len(), 6);
+    // Eight skills each for Claude, Copilot, and one shared folder for
+    // Codex and Antigravity.
+    assert_eq!(steps.as_array().unwrap().len(), 24);
     for dir in [".claude/skills", ".agents/skills", ".github/skills"] {
         assert!(repo.path().join(dir).join("kb/SKILL.md").is_file(), "{dir}");
     }

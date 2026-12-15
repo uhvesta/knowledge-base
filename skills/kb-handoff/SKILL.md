@@ -1,6 +1,6 @@
 ---
 name: kb-handoff
-description: Leave a clean handoff in the user's Knowledge Base when work stops, and pick work back up from one. Use this when the user says to shelve, park, pause, put aside or "save for later" what you are working on, when they say they're done for the day or switching to something else, when a session is about to end with work unfinished, or when they ask you to resume, continue or pick up something from before (for example "pick up the sync work"). Writes through the `kb` CLI; read the kb skill for the general rules on writing to the knowledge base.
+description: Leave a clean handoff in the user's Knowledge Base when work stops, and pick work back up from one. Use this when the user says to shelve, park, pause, put aside or "save for later" what you are working on, when they say they're done for the day or switching to something else, when a session is about to end with work unfinished, or when they ask you to resume, continue or pick up something from before (for example "pick up the sync work"). Before writing, it asks the user where the handoff should go. Writes through the `kb` CLI; read the kb skill for the general rules on writing to the knowledge base.
 ---
 
 # Handoffs in the Knowledge Base
@@ -13,9 +13,28 @@ All the rules of the kb skill apply: use `--json` on reads, `--agent <your-name>
 
 ## Shelving work
 
-### 1. Find or choose the note
+### 1. Ask where the handoff goes
 
-`kb find "<subject>" --json`. If a work note for this already exists, shelve that one. Only create a new note when nothing matches. Use a title a person would search for later ("Sync conflict resolution", not "Fix stuff").
+A handoff in the wrong place is one nobody finds. Before you write anything, look first, then ask the user in **one message** with your best guess for each question, so they can answer with a word or just "yes". Use your agent's ask-the-user tool if it has one; otherwise ask in plain text and wait.
+
+Look first:
+
+- `kb find "<subject>" --json` for work notes this could go on.
+- `kb tree --json` for the project it would sit under.
+- `git status` and `git branch --show-current` for uncommitted work.
+
+Then ask:
+
+1. **Which note:** the existing note you found ("Shelve it on 'Sync conflict resolution'?"), or a new one with the title you'd give it. If several notes match, list them.
+2. **Where in the tree:** the parent it goes under, if it's new or has none.
+3. **Shelved or blocked:** paused by choice, or waiting on something. If blocked, on what (a review, a decision, another note)?
+4. **Who picks it up:** the user later, a child session or another agent, or a teammate. A handoff for someone else needs more context and fewer shortcuts; for a child session, use the kb-child skill instead.
+5. **Uncommitted code:** only if there is some. Leave it where it is, commit it to the branch, or stash it? Do nothing to it until they answer.
+6. **Tags:** the two to four you'd use.
+
+Skip any question the user has already answered, and don't ask about what you can see for yourself. If no one is there to answer (the session is ending on its own), use your best guesses, write the handoff, and say in it and to the user what you assumed.
+
+Use a title a person would search for later ("Sync conflict resolution", not "Fix stuff"). Only create a new note when nothing matches.
 
 ### 2. Gather the facts before you write
 
@@ -29,7 +48,7 @@ Check these yourself rather than recalling them:
 - Decisions made and their reasons, and questions still open for the user.
 - Where things live: repo, branch, PR, files, commands to run tests.
 
-If there is uncommitted code, say so plainly in the handoff and name the branch and files. Do not commit or push code just to shelve unless the user asked.
+If there is uncommitted code, say so plainly in the handoff and name the branch and files. Do with it only what the user chose in step 1; never commit or push code just to shelve unless they said to.
 
 ### 3. Write the handoff
 
@@ -75,7 +94,7 @@ Attach the work's pull request, if it has one, so the next session finds it from
 
 ### 5. Confirm to the user
 
-Tell the user in one or two lines: the note's title, that it is shelved, and the next step you recorded. If you left uncommitted work, say where.
+Tell the user in one or two lines: the note's title and where it sits, that it is shelved or blocked, and the next step you recorded. If you left uncommitted work, say where. If you guessed any answer in step 1, say which.
 
 ## Resuming work
 

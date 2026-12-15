@@ -30,7 +30,9 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Skill(#[from] SkillError),
 
-    #[error("there's no skill called `{0}`. The skills are kb and kb-handoff.")]
+    #[error(
+        "there's no skill called `{0}`. The skills are kb, kb-push, kb-pull, kb-design-review, kb-comments, kb-capture, kb-child and kb-handoff."
+    )]
     NoSkill(String),
 
     #[error(transparent)]

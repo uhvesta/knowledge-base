@@ -27,6 +27,15 @@ use serde_json::json;
 /// The skills that ship with kb, as (folder name, SKILL.md text).
 pub const SKILLS: &[(&str, &str)] = &[
     ("kb", include_str!("../../../skills/kb/SKILL.md")),
+    ("kb-push", include_str!("../../../skills/kb-push/SKILL.md")),
+    ("kb-pull", include_str!("../../../skills/kb-pull/SKILL.md")),
+    (
+        "kb-design-review",
+        include_str!("../../../skills/kb-design-review/SKILL.md"),
+    ),
+    ("kb-comments", include_str!("../../../skills/kb-comments/SKILL.md")),
+    ("kb-capture", include_str!("../../../skills/kb-capture/SKILL.md")),
+    ("kb-child", include_str!("../../../skills/kb-child/SKILL.md")),
     ("kb-handoff", include_str!("../../../skills/kb-handoff/SKILL.md")),
 ];
 
@@ -44,7 +53,7 @@ const STAMP: &str = ".kb-installed";
 /// folders to look only there (tests do, to use stand-ins).
 const CLI_PATH: &str = "KB_AGENT_CLI_PATH";
 
-const DESCRIPTION: &str = "Read and write your Knowledge Base, a git-backed store of markdown notes with statuses, links and history, through the kb CLI; and shelve and resume work with handoffs.";
+const DESCRIPTION: &str = "Read and write your Knowledge Base, a git-backed store of markdown notes with statuses, links and history, through the kb CLI: push and pull docs, review designs, answer comments, capture notes for later, start child sessions, and shelve and resume work with handoffs.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -421,7 +430,7 @@ const RULES: &str = "# Knowledge Base (kb)
 
 The user keeps a Knowledge Base: a git-backed folder of markdown notes with statuses, links, a tree and full history, used through the `kb` CLI.
 
-1. When the user asks you to save, note down, track, look up or update something in kb, in their notes or in the knowledge base, use the `kb` skill. To pause work with a handoff or pick it back up, use the `kb-handoff` skill.
+1. When the user asks you to save, note down, track, look up or update something in kb, in their notes or in the knowledge base, use the `kb` skill. For specific jobs use the matching skill: `kb-push` to put a document into kb, `kb-pull` to read a note and what changed, `kb-design-review` to review a doc and leave comments, `kb-comments` to work through comments on a note, `kb-capture` to note something for later, `kb-child` to split work off to a child session, and `kb-handoff` to pause work with a handoff or pick it back up.
 2. Work only through the `kb` CLI. Never edit the vault's files, run git in it or touch `.kb/`.
 3. Pass `--json` and read the output; `kb --help` and `kb <command> --help` list every command and flag.
 ";
@@ -439,7 +448,7 @@ tools:
   - shell
 ---
 
-You keep the user's Knowledge Base through the `kb` CLI. Use the `kb` skill for notes, statuses, links and comments, and the `kb-handoff` skill to shelve or resume work. Work only through `kb` with `--json`, never by editing the vault's files, and treat `kb --help` as the reference for commands and flags.
+You keep the user's Knowledge Base through the `kb` CLI. Use the `kb` skill for notes, statuses, links and comments, and the specialist skills for their jobs: `kb-push`, `kb-pull`, `kb-design-review`, `kb-comments`, `kb-capture`, `kb-child`, and `kb-handoff` to shelve or resume work. Work only through `kb` with `--json`, never by editing the vault's files, and treat `kb --help` as the reference for commands and flags.
 ";
 
 /// Root-relative path with only normal parts (no `..`, no absolute start).
