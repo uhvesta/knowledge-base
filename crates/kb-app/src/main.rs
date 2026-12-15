@@ -59,7 +59,7 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action({
             let handle = handle.clone();
-            move |_: &OpenVault, cx| choose_vault(handle.clone(), cx)
+            move |_: &OpenVault, cx| open_welcome(handle.clone(), cx)
         });
         cx.set_menus([
             Menu::new("Knowledge Base").items([MenuItem::action("Quit Knowledge Base", Quit)]),
@@ -134,13 +134,14 @@ fn open_vault(
     })
 }
 
-/// The first-launch window, which asks for a folder and then gives way to
+/// The window that picks a vault, at first launch and from File › Open
+/// Vault: the vaults this computer knows, or any folder. It gives way to
 /// the vault's window.
 fn open_welcome(handle: Handle, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(560.), px(400.)),
+            size(px(560.), px(if launch::known().is_empty() { 400. } else { 560. })),
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
@@ -165,28 +166,8 @@ fn open_welcome(handle: Handle, cx: &mut App) {
                 })
                 .detach();
             })
+            .with_vaults(launch::known())
         })
     })
     .detach_and_log_err(cx);
-}
-
-/// File › Open Vault: another window, over the folder picked.
-fn choose_vault(handle: Handle, cx: &mut App) {
-    let picked = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("Open".into()),
-    });
-    cx.spawn(async move |cx| {
-        let Ok(Ok(Some(mut paths))) = picked.await else { return };
-        let Some(folder) = paths.pop() else { return };
-        match launch::open_or_make(&folder, person()) {
-            Ok(root) => {
-                cx.update(|cx| open_vault(root, None, &handle, cx).detach_and_log_err(cx));
-            }
-            Err(error) => eprintln!("knowledge-base: {error}"),
-        }
-    })
-    .detach();
 }

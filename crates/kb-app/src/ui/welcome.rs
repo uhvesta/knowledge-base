@@ -1,6 +1,6 @@
-//! The window the desktop app shows when it doesn't know which vault to
-//! open: one button that picks a folder, which becomes a vault if it
-//! isn't one.
+//! The window that picks a vault: at first launch, and from File › Open
+//! Vault. It lists the vaults this computer knows, the CLI's too, and has
+//! a button that picks any folder, which becomes a vault if it isn't one.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -18,6 +18,8 @@ type OnOpen = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 pub struct Welcome {
     actor: Actor,
     on_open: OnOpen,
+    /// The vaults to offer, by name, the one used last first.
+    vaults: Vec<(String, PathBuf)>,
     choosing: bool,
     error: Option<String>,
 }
@@ -28,9 +30,20 @@ impl Welcome {
         Welcome {
             actor,
             on_open: Rc::new(on_open),
+            vaults: Vec::new(),
             choosing: false,
             error: None,
         }
+    }
+
+    /// Offers these vaults, by name, before the folder picker.
+    pub fn with_vaults(self, vaults: Vec<(String, PathBuf)>) -> Welcome {
+        Welcome { vaults, ..self }
+    }
+
+    fn open_known(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let on_open = self.on_open.clone();
+        on_open(root, window, cx);
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -120,11 +133,52 @@ impl Render for Welcome {
                     .text_center()
                     .line_height(px(19.))
                     .text_color(color(MUTED))
-                    .child(
+                    .child(if self.vaults.is_empty() {
                         "Choose the folder that holds your notes. If it isn't a vault yet, \
-                         Knowledge Base makes it one, with its history kept in git.",
-                    ),
+                         Knowledge Base makes it one, with its history kept in git."
+                    } else {
+                        "Open one of your vaults, or choose another folder. A folder that \
+                         isn't a vault yet becomes one, with its history kept in git."
+                    }),
             )
+            .when(!self.vaults.is_empty(), |d| {
+                let rows = self.vaults.iter().enumerate().map(|(i, (name, root))| {
+                    let root = root.clone();
+                    div()
+                        .id(SharedString::from(format!("vault-{i}")))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(format!("Open {name}"))
+                        .px(px(12.))
+                        .py(px(7.))
+                        .flex()
+                        .flex_col()
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color(HOVER)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_known(root.clone(), window, cx)))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(color(MUTED))
+                                .truncate()
+                                .child(root_label(&self.vaults[i].1)),
+                        )
+                });
+                d.child(
+                    div()
+                        .id("known-vaults")
+                        .w(px(400.))
+                        .max_h(px(176.))
+                        .overflow_y_scroll()
+                        .p(px(4.))
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(color(HAIRLINE))
+                        .children(rows),
+                )
+            })
             .child(
                 div()
                     .id("choose-vault")
@@ -159,5 +213,14 @@ impl Render for Welcome {
                         .child(error),
                 )
             })
+    }
+}
+
+/// A folder as people write it: `~/notes` for one in the home folder.
+fn root_label(root: &std::path::Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.as_deref().and_then(|h| root.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => root.display().to_string(),
     }
 }

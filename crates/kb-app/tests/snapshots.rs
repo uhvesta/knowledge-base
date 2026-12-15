@@ -976,10 +976,35 @@ fn screens_match_their_snapshots() {
         let mut screen = Screen {
             cx: &mut cx,
             window: welcome,
-            workspace,
+            workspace: workspace.clone(),
             prefix: "desktop",
         };
         screen.shoot(&mut snapshots, "welcome");
+
+        // The same window once this computer knows some vaults, as from
+        // File › Open Vault. The folders are under the home folder, so
+        // they read the same on any machine.
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/home/jeff".into()));
+        let known = vec![
+            ("notes".to_string(), home.join("Notes")),
+            ("work".to_string(), home.join("Documents").join("work")),
+            ("homelab".to_string(), home.join("src").join("homelab").join("docs")),
+        ];
+        let welcome: AnyWindowHandle = cx
+            .open_window(size(px(560.), px(560.)), |window, cx| {
+                let welcome =
+                    cx.new(|_| ui::welcome::Welcome::new(Actor::Human("jeff".into()), |_, _, _| {}).with_vaults(known));
+                cx.new(|cx| gpui_kit::base::Root::new(welcome, window, cx))
+            })
+            .unwrap()
+            .into();
+        let mut screen = Screen {
+            cx: &mut cx,
+            window: welcome,
+            workspace,
+            prefix: "desktop",
+        };
+        screen.shoot(&mut snapshots, "welcome-vaults");
     }
 
     // The web app, through kb serve's API.

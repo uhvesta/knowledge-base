@@ -1,45 +1,41 @@
 //! Which vault the desktop app opens: the one named on the command line,
 //! else `KB_VAULT`, else the vault the app was started inside, else the
-//! one it had open last. With none of those, it asks.
+//! default vault, else the one used last, from the store of vaults the CLI
+//! shares. With none of those, it asks.
 
 use std::path::{Path, PathBuf};
 
 use kb_core::{Actor, Error, Vault};
 
-/// Where the app keeps what it remembers between launches. `KB_APP_CONFIG`
-/// moves it, for tests.
-pub fn config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("KB_APP_CONFIG") {
-        return Some(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        home.map(|h| h.join("Library/Application Support/Knowledge Base"))
-    } else if cfg!(target_os = "windows") {
-        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Knowledge Base"))
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.map(|h| h.join(".config")))
-            .map(|d| d.join("knowledge-base"))
-    }
+/// The vaults this computer knows, in the store the CLI shares: the one
+/// used last first, with its name. Folders that are gone are left out.
+pub fn known() -> Vec<(String, PathBuf)> {
+    let Ok(global) = kb_core::global::Global::open() else {
+        return Vec::new();
+    };
+    global
+        .vaults()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v| !v.missing)
+        .filter_map(|v| Some((v.name.clone(), v.location.root()?.to_path_buf())))
+        .collect()
 }
 
-const LAST: &str = "last-vault";
-
-/// The vault the app had open last, if it's still there.
+/// The vault the app opens when none is named: the default the CLI set,
+/// else the one used last, if it's still there.
 pub fn remembered() -> Option<PathBuf> {
-    let text = std::fs::read_to_string(config_dir()?.join(LAST)).ok()?;
-    let root = PathBuf::from(text.trim());
+    let global = kb_core::global::Global::open().ok()?;
+    let vault = global.default_vault().ok()??;
+    let root = vault.location.root()?.to_path_buf();
     root.join(".kb").is_dir().then_some(root)
 }
 
-/// Remembers `root` for the next launch. Best effort: a failure only means
-/// the app asks next time.
+/// Adds `root` to the store, as the vault used last. Best effort: a
+/// failure only means the app asks next time.
 pub fn remember(root: &Path) {
-    let Some(dir) = config_dir() else { return };
-    if std::fs::create_dir_all(&dir).is_ok() {
-        let _ = std::fs::write(dir.join(LAST), root.to_string_lossy().as_bytes());
+    if let Ok(global) = kb_core::global::Global::open() {
+        let _ = global.add(root, None);
     }
 }
 

@@ -961,6 +961,8 @@ pub enum Command {
     /// Compacts the text selected in the open note into a pill where it
     /// is. The window runs it, since it knows the selection.
     CompactSelection,
+    /// Turns to-do lists on or off for every vault on this computer.
+    SetTodos(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1197,6 +1199,23 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
         },
         "hide show details",
     ));
+    if let Some(library) = &state.library {
+        let on = library.settings.todos;
+        all.push((
+            Item {
+                kind: ItemKind::Command(Command::SetTodos(!on)),
+                label: if on {
+                    "Turn off to-do lists"
+                } else {
+                    "Turn on to-do lists"
+                }
+                .into(),
+                detail: "every vault on this computer".into(),
+                shortcut: "",
+            },
+            "todo to-do checklist checkbox tasks disable enable hide show switch setting",
+        ));
+    }
     if state.can_install_skills {
         all.push((
             Item {
@@ -1592,6 +1611,13 @@ impl App {
                 None => Effect::none(),
             },
             ItemKind::Command(Command::CompactSelection) => Effect::none(),
+            ItemKind::Command(Command::SetTodos(on)) => self.reduce(
+                state,
+                Action::Apply(Op::Setting {
+                    key: "todos".into(),
+                    value: if on { "on" } else { "off" }.into(),
+                }),
+            ),
             ItemKind::Command(Command::InstallSkills) => {
                 let backend = self.backend.clone();
                 Effect::future(async move { Action::SkillsInstalled(backend.install_skills().await) })

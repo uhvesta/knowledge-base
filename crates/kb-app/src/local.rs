@@ -1,6 +1,6 @@
 //! The desktop backend: the vault's files, read and written in place.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kb_core::ops::{Op, apply};
@@ -18,6 +18,9 @@ pub struct LocalBackend {
     skills_home: Option<kb_core::skills::Home>,
     /// What fetches a pull request's diff: the web, unless set.
     fetch: Arc<dyn kb_core::attachments::code::Fetch>,
+    /// The folder of the store of vaults and settings this computer
+    /// shares with the CLI: its usual place unless set.
+    store: Option<Arc<PathBuf>>,
 }
 
 impl LocalBackend {
@@ -27,6 +30,23 @@ impl LocalBackend {
             actor,
             skills_home: None,
             fetch: Arc::new(kb_core::attachments::code::Web),
+            store: None,
+        }
+    }
+
+    /// Keeps the store of vaults and settings in `dir` rather than its
+    /// usual place.
+    pub fn with_store(self, dir: PathBuf) -> LocalBackend {
+        LocalBackend {
+            store: Some(Arc::new(dir)),
+            ..self
+        }
+    }
+
+    fn global(store: Option<&Path>) -> Result<kb_core::global::Global, kb_core::Error> {
+        match store {
+            Some(dir) => kb_core::global::Global::in_dir(dir),
+            None => kb_core::global::Global::open(),
         }
     }
 
@@ -52,9 +72,16 @@ impl LocalBackend {
     ) -> Reply<T> {
         let root = self.root.clone();
         let actor = self.actor.clone();
+        let store = self.store.clone();
         Box::pin(async move {
             let result = tokio::task::spawn_blocking(move || {
-                let vault = Vault::open(&root, actor)?;
+                let mut vault = Vault::open(&root, actor)?;
+                // Settings such as to-do lists hold for every vault here. A
+                // store that can't be read leaves the defaults.
+                let settings = LocalBackend::global(store.as_deref().map(|p| p.as_path()))
+                    .and_then(|g| g.settings())
+                    .unwrap_or_default();
+                vault.set_settings(settings);
                 work(&vault)
             })
             .await;
@@ -80,7 +107,14 @@ impl Backend for LocalBackend {
     }
 
     fn apply(&self, op: Op) -> Reply<()> {
-        self.run(move |vault| apply(vault, op).map(|_| ()))
+        let store = self.store.clone();
+        self.run(move |vault| match op {
+            // In this computer's store, the CLI's too.
+            Op::Setting { key, value } => LocalBackend::global(store.as_deref().map(|p| p.as_path()))?
+                .set(&key, &value)
+                .map(|_| ()),
+            op => apply(vault, op).map(|_| ()),
+        })
     }
 
     fn undo(&self, redo: Option<String>) -> Reply<kb_core::Commit> {

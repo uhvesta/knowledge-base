@@ -21,7 +21,11 @@ fn store_with(more: impl FnOnce(&std::path::Path)) -> (tempfile::TempDir, TestSt
     let dir = tempfile::tempdir().unwrap();
     kb_app::fixture::fill(dir.path());
     more(dir.path());
-    let backend = Arc::new(LocalBackend::new(dir.path().to_path_buf(), Actor::Human("jeff".into())));
+    // This computer's settings, kept beside the vault for the test.
+    let backend = Arc::new(
+        LocalBackend::new(dir.path().to_path_buf(), Actor::Human("jeff".into()))
+            .with_store(dir.path().join(".kb").join("test-store")),
+    );
     let mut store = TestStore::new(State::default(), App::new(backend)).non_exhaustive();
     store.send(Action::Load, |_| {});
     store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
@@ -815,4 +819,39 @@ fn moving_a_note_under_another_saves_it_and_shows_where_it_went() {
     );
     store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
     assert_eq!(vault(&dir).resolve(&note).unwrap().note.parent(), None);
+}
+
+#[test]
+fn to_do_lists_switch_off_and_on_from_the_palette() {
+    let (dir, mut store) = store_with(|root| {
+        let me = Vault::open(root, Actor::Human("jeff".into())).unwrap();
+        me.add_todo("Sync engine design", "Write the commit loop").unwrap();
+        me.add_todo("Sync engine design", "Test it on iOS").unwrap();
+    });
+    let note = id(&store, "Sync engine design");
+    assert!(store.state().library.as_ref().unwrap().settings.todos);
+    let todos = |store: &TestStore<App>| store.state().open_detail().map(|d| d.todos.len()).unwrap_or(0);
+    let before = todos(&store);
+    assert_eq!(before, 2);
+
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">to-do".into()), |_| {});
+    let first = palette_items(store.state()).into_iter().next().unwrap();
+    assert_eq!(first.label, "Turn off to-do lists");
+    store.send(Action::PaletteRun, |state| state.palette = None);
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    let library = store.state().library.as_ref().unwrap();
+    assert!(!library.settings.todos);
+    assert!(library.note(&note).unwrap().todo.is_none());
+    assert_eq!(todos(&store), 0);
+    // The lists are still in the notes.
+    let stored = vault(&dir).resolve(&note).unwrap();
+    assert_eq!(stored.note.todos().len(), before);
+
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">to-do".into()), |_| {});
+    let first = palette_items(store.state()).into_iter().next().unwrap();
+    assert_eq!(first.label, "Turn on to-do lists");
 }

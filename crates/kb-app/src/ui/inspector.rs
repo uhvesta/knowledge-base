@@ -646,6 +646,11 @@ fn todos(
     input: Option<&Entity<InputState>>,
     cx: &mut Context<Workspace>,
 ) -> Option<Div> {
+    // To-do lists switched off for every vault: the panel goes, and the
+    // lists stay in the notes, out of sight.
+    if state.library.as_ref().is_some_and(|l| !l.settings.todos) {
+        return None;
+    }
     let items = &detail.todos;
     if read_only && items.is_empty() {
         return None;
