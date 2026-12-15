@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::compact::Selection;
 use crate::{Change, Error, Handoff, NewNote, Status, Vault};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -51,13 +52,32 @@ pub enum Op {
         index: usize,
     },
     /// Compacts the section under a heading, or with none everything so
-    /// far, into a pill that says the summary (or the heading).
+    /// far, into a pill that says the summary (or the heading). Given
+    /// `text`, `lines` or `span` instead, it compacts that run of the body
+    /// where it is, and the pill takes its place.
     Compact {
         note: String,
         #[serde(default)]
         heading: Option<String>,
         #[serde(default)]
         summary: Option<String>,
+        /// Exact text of the body to compact.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Which time `text` is in the body, from 1, when it's there more
+        /// than once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurrence: Option<usize>,
+        /// Whole lines of the body, from 1, both included.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<(usize, usize)>,
+        /// Bytes of the body, start and end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        span: Option<(usize, usize)>,
+        /// The body as it reads now, with edits not yet saved, which are
+        /// saved with the pill. `span` counts in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
     },
     /// Puts a pill's text back where the pill is, by its id or its label.
     Uncompact {
@@ -182,6 +202,38 @@ pub enum Op {
     },
 }
 
+impl Op {
+    /// Compacts the section under `heading`, or with none everything so
+    /// far.
+    pub fn compact_section(note: String, heading: Option<String>, summary: Option<String>) -> Op {
+        Op::Compact {
+            note,
+            heading,
+            summary,
+            text: None,
+            occurrence: None,
+            lines: None,
+            span: None,
+            body: None,
+        }
+    }
+
+    /// Compacts bytes `span` of a note's body where they are; of `body`
+    /// when given, the body with edits not yet saved.
+    pub fn compact_span(note: String, span: std::ops::Range<usize>, body: Option<String>) -> Op {
+        Op::Compact {
+            note,
+            heading: None,
+            summary: None,
+            text: None,
+            occurrence: None,
+            lines: None,
+            span: Some((span.start, span.end)),
+            body,
+        }
+    }
+}
+
 fn no_place() -> crate::Place {
     crate::Place::None
 }
@@ -218,8 +270,39 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
         Op::SetTodo { note, index, done } => change(vault.set_todo(&note, index, done)?),
         Op::RemoveTodo { note, index } => change(vault.remove_todo(&note, index)?),
         Op::Unarchive { note } => change(vault.unarchive(&note)?),
-        Op::Compact { note, heading, summary } => {
-            change(vault.compact(&note, heading.as_deref(), summary.as_deref())?)
+        Op::Compact {
+            note,
+            heading,
+            summary,
+            text,
+            occurrence,
+            lines,
+            span,
+            body,
+        } => {
+            let selection = match (text, lines, span) {
+                (None, None, None) => None,
+                (Some(text), None, None) => Some(Selection::Text { text, occurrence }),
+                (None, Some((first, last)), None) => Some(Selection::Lines { first, last }),
+                (None, None, Some((start, end))) => Some(Selection::Span(start..end)),
+                _ => return Err(Error::Invalid("Compact one of text, lines or span, not more.".into())),
+            };
+            match selection {
+                Some(_) if heading.is_some() => {
+                    return Err(Error::Invalid(
+                        "Compact a heading's section or a run of text, not both.".into(),
+                    ));
+                }
+                None if body.is_some() => {
+                    return Err(Error::Invalid(
+                        "A body to compact in goes with text, lines or span.".into(),
+                    ));
+                }
+                Some(selection) => {
+                    change(vault.compact_selection(&note, &selection, summary.as_deref(), body.as_deref())?)
+                }
+                None => change(vault.compact(&note, heading.as_deref(), summary.as_deref())?),
+            }
         }
         Op::Uncompact { note, which } => change(vault.uncompact(&note, &which)?),
         Op::AddTags { note, tags } => change(vault.add_tags(&note, &tags)?),

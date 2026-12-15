@@ -291,6 +291,93 @@ fn a_section_compacts_into_a_pill_and_comes_back() {
 }
 
 #[test]
+fn highlighted_text_compacts_where_it_is_and_comes_back_exactly() {
+    use kb_core::compact::{Selection, pills};
+    use kb_core::ops::{Op, apply};
+    let (dir, vault) = vault();
+    vault
+        .create(NewNote {
+            title: "Cache".into(),
+            body: Some("We tried three ways to cache it, and one stuck.\n\n- a\n- b\n- c\n".into()),
+            ..NewNote::default()
+        })
+        .unwrap();
+    let before = vault.read("cache.md").unwrap().note.body().to_string();
+    let words = Selection::Text {
+        text: "three ways to cache it".into(),
+        occurrence: None,
+    };
+    vault.compact_selection("Cache", &words, None, None).unwrap();
+    let stored = vault.read("cache.md").unwrap();
+    let body = stored.note.body().to_string();
+    let found = pills(&body);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].label, "three ways to cache it");
+    assert!(body.contains("We tried {{compacted:"), "{body}");
+    assert!(body.contains("}}, and one stuck."), "{body}");
+    let file = dir
+        .path()
+        .join(kb_core::compact::path(&stored.summary.id, &found[0].id));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "three ways to cache it\n");
+    // Lines, through the op the app and the web send, with the pill inside
+    // going along.
+    let lines = before.lines().position(|l| l == "- a").unwrap() + 1;
+    apply(
+        &vault,
+        serde_json::from_value(serde_json::json!({
+            "op": "compact", "note": "Cache", "lines": [1, lines + 1], "summary": "Caching"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let body = vault.read("cache.md").unwrap().note.body().to_string();
+    let outer = pills(&body);
+    assert_eq!(outer.len(), 1);
+    assert_eq!(body, format!("{{{{compacted:{}|Caching}}}}\n- c\n", outer[0].id));
+    vault.uncompact("Cache", "caching").unwrap();
+    vault.uncompact("Cache", &found[0].id).unwrap();
+    assert_eq!(vault.read("cache.md").unwrap().note.body(), before);
+    // Refusals say why.
+    let Err(Error::Invalid(message)) = vault.compact_selection(
+        "Cache",
+        &Selection::Text {
+            text: "- ".into(),
+            occurrence: None,
+        },
+        None,
+        None,
+    ) else {
+        panic!("text that's there three times needs an occurrence");
+    };
+    assert!(message.contains("3 times"), "{message}");
+    // Unsaved edits go in with the pill.
+    let edited = format!("{before}New line here.\n");
+    let start = edited.find("New").unwrap();
+    let op = Op::Compact {
+        note: "Cache".into(),
+        heading: None,
+        summary: None,
+        text: None,
+        occurrence: None,
+        lines: None,
+        span: Some((start, start + 8)),
+        body: Some(edited.clone()),
+    };
+    apply(&vault, op).unwrap();
+    let body = vault.read("cache.md").unwrap().note.body().to_string();
+    assert!(body.ends_with("|New line}} here.\n"), "{body}");
+    let old: Op = serde_json::from_str(r#"{"op":"compact","note":"Cache","heading":"x"}"#).unwrap();
+    assert!(matches!(
+        old,
+        Op::Compact {
+            text: None,
+            span: None,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn a_link_written_in_the_body_is_an_edge_too() {
     let (_dir, vault) = vault();
     let target = new(&vault, "Git primer");

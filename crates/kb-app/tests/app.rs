@@ -2232,3 +2232,133 @@ fn a_bar_over_the_note_pins_the_heading_youre_scrolled_into(cx: &mut TestAppCont
         window.try_find("pinned-heading").is_none() && window.try_find(format!("pill-{id}")).is_some()
     });
 }
+
+fn body(app: &Harness, title: &str) -> String {
+    app.vault().resolve(title).unwrap().note.body().to_string()
+}
+
+#[gpui_kit::test]
+fn selected_text_in_the_rendered_note_compacts_into_a_pill_where_it_was(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let before = body(&app, "Sync engine design");
+    let text = app.act(cx, |window, _| window.find("text-1").bounds());
+    let line = text.origin.y + px(12.);
+    app.act(cx, |window, cx| {
+        window.drag(
+            gpui_kit::point(text.origin.x + px(2.), line),
+            gpui_kit::point(text.origin.x + px(160.), line),
+            cx,
+        )
+    });
+    app.until(cx, "the selection's toolbar", |window, _| {
+        window.try_find("selection-compact").is_some()
+    });
+    app.act(cx, |window, cx| window.click("selection-compact", cx));
+    app.until_file(cx, "Sync engine design", "{{compacted:");
+    app.until(cx, "the toolbar to go", |window, _| {
+        window.try_find("selection-toolbar").is_none()
+    });
+    // The pill sits inside the paragraph, where the words were, and the
+    // rest of the sentence goes on after it.
+    let after = body(&app, "Sync engine design");
+    let pill = kb_core::compact::pills(&after).remove(0);
+    let line = after[..pill.span.end].rsplit('\n').next().unwrap().to_string()
+        + after[pill.span.end..].split('\n').next().unwrap();
+    assert!(line.starts_with("{{compacted:") && !line.ends_with("}}"), "{line}");
+    assert!(pill.label.starts_with("Each vault"), "{}", pill.label);
+    let (_, kept) = app.vault().expand("Sync engine design", &pill.id).unwrap();
+    assert!(kept.starts_with("Each vault"), "{kept}");
+    app.until(cx, "the commit", |_, _| {
+        app.vault().log(None, 1).unwrap()[0]
+            .summary
+            .starts_with("compact: Sync engine design")
+    });
+    // Uncompacting puts the very same text back.
+    app.vault().uncompact("Sync engine design", &pill.id).unwrap();
+    assert_eq!(body(&app, "Sync engine design"), before);
+}
+
+#[gpui_kit::test]
+fn a_block_being_edited_compacts_what_is_selected_with_what_was_typed(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("view-preview", cx));
+    app.until(cx, "source preview", |window, _| window.try_find("note-end").is_some());
+    let blocks = kb_app::markdown::parse(&body(&app, "Sync engine design"));
+    let index = blocks
+        .iter()
+        .position(|b| matches!(b, kb_app::markdown::Block::Paragraph(spans) if kb_app::markdown::plain(spans).starts_with("Each vault")))
+        .unwrap();
+    app.act(cx, |window, cx| {
+        window.click(SharedString::from(format!("block-{index}")), cx)
+    });
+    app.until(cx, "the block's field", |window, _| {
+        window.try_find("block-editor").is_some()
+    });
+    // Typed and not saved yet: compacting keeps it.
+    app.act(cx, |window, cx| {
+        window.press(select_all_key(), cx);
+        window.input("Freshly typed words, never saved.", cx);
+        window.press(select_all_key(), cx);
+        window.press(&primary("shift-k"), cx);
+    });
+    app.until_file(cx, "Sync engine design", "|Freshly typed words, never saved.}}");
+    app.until(cx, "the field to close", |window, _| {
+        window.try_find("block-editor").is_none()
+    });
+    let after = body(&app, "Sync engine design");
+    assert!(!after.contains("Each vault"), "{after}");
+    let pill = kb_core::compact::pills(&after).remove(0);
+    // The whole block went, so the pill has its line to itself.
+    assert!(after.contains(&format!("\n\n{{{{compacted:{}|", pill.id)), "{after}");
+    assert!(after[pill.span.end..].starts_with("\n"), "{after}");
+    let (_, kept) = app.vault().expand("Sync engine design", &pill.id).unwrap();
+    assert_eq!(kept, "Freshly typed words, never saved.\n");
+    app.until(cx, "the pill drawn", |window, _| {
+        window.try_find(format!("pill-{}", pill.id)).is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn the_palette_compacts_lines_selected_in_the_source(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_source(&app, cx);
+    // Nothing selected says so, and compacts nothing.
+    app.act(cx, |window, cx| window.press(&primary("shift-k"), cx));
+    app.until(cx, "the hint", |window, _| {
+        window
+            .try_find("error")
+            .is_some_and(|e| e.label() == Some("Select the text to compact first."))
+    });
+    // The last line, the way a person selects it: to the end, then up.
+    let end = if cfg!(target_os = "macos") {
+        "cmd-down"
+    } else {
+        "ctrl-end"
+    };
+    app.act(cx, |window, cx| {
+        window.press(end, cx);
+        window.press("shift-up", cx);
+    });
+    app.act(cx, |window, cx| window.press(palette_key(), cx));
+    app.act(cx, |window, cx| window.input(">compact selection", cx));
+    app.until(cx, "the command", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l.starts_with("Compact selection")))
+            .unwrap_or(false)
+    });
+    app.act(cx, |window, cx| window.press("enter", cx));
+    app.until_file(cx, "Sync engine design", "|blocked by:: Conflict resolution spike}}");
+    let after = body(&app, "Sync engine design");
+    let pill = kb_core::compact::pills(&after).remove(0);
+    assert!(after[..pill.span.start].ends_with('\n'), "{after}");
+    assert_eq!(&after[pill.span.end..], "\n");
+    assert!(!after.contains("- blocked by:: [[Conflict"), "{after}");
+    // The source shows the pill too.
+    app.until(cx, "the pill in the source", |_, cx| {
+        app.workspace
+            .read(cx)
+            .source_text(cx)
+            .is_some_and(|t| t.contains("|blocked by:: Conflict resolution spike}}"))
+    });
+}

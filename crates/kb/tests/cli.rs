@@ -719,3 +719,97 @@ fn a_section_compacts_into_a_pill_that_an_agent_opens_on_purpose() {
     let bad = kb_in(dir.path(), &["expand", "Run", "nope"], None);
     assert_ne!(bad.code, 0);
 }
+
+#[test]
+fn highlighted_text_or_lines_compact_where_they_are() {
+    let dir = vault();
+    ok(dir.path(), &["new", "Cache", "--json"]);
+    ok(
+        dir.path(),
+        &[
+            "note",
+            "append",
+            "Cache",
+            "--section",
+            "Notes",
+            "--body",
+            "We tried three ways to cache it, and one stuck.\n\nStep one.\nStep two.\nStep one.",
+            "--json",
+        ],
+    );
+    let before = ok(dir.path(), &["show", "Cache", "--json"])["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(
+        dir.path(),
+        &["compact", "Cache", "--text", "three ways to cache it", "--json"],
+    );
+    let shown = ok(dir.path(), &["show", "Cache", "--json"]);
+    let words = shown["pills"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(shown["pills"][0]["label"], "three ways to cache it");
+    let body = shown["body"].as_str().unwrap();
+    assert!(
+        body.contains(&format!(
+            "We tried {{{{compacted:{words}|three ways to cache it}}}}, and one stuck."
+        )),
+        "{body}"
+    );
+    // Text that's there twice needs to say which.
+    let twice = kb_in(dir.path(), &["compact", "Cache", "--text", "Step one.", "--json"], None);
+    assert_ne!(twice.code, 0);
+    assert!(twice.stderr.contains("2 times"), "{}", twice.stderr);
+    let missing = kb_in(dir.path(), &["compact", "Cache", "--text", "nope", "--json"], None);
+    assert_ne!(missing.code, 0);
+    ok(
+        dir.path(),
+        &[
+            "compact",
+            "Cache",
+            "--text",
+            "Step one.",
+            "--occurrence",
+            "2",
+            "-s",
+            "Last step",
+            "--json",
+        ],
+    );
+    let body = ok(dir.path(), &["show", "Cache", "--json"])["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(body.contains("Step two.\n{{compacted:"), "{body}");
+    // Whole lines, counted in the body as `kb show` prints it, with the
+    // pill among them going along.
+    let first = body.lines().position(|l| l == "Step one.").unwrap() + 1;
+    ok(
+        dir.path(),
+        &[
+            "compact",
+            "Cache",
+            "--lines",
+            &format!("{}-{}", first, first + 2),
+            "--json",
+        ],
+    );
+    let shown = ok(dir.path(), &["show", "Cache", "--json"]);
+    assert_eq!(shown["pills"].as_array().unwrap().len(), 2);
+    let bad = kb_in(dir.path(), &["compact", "Cache", "--lines", "90-99", "--json"], None);
+    assert_ne!(bad.code, 0);
+    let bad = kb_in(dir.path(), &["compact", "Cache", "--lines", "3-1", "--json"], None);
+    assert_ne!(bad.code, 0);
+    // Uncompacting each puts the text back exactly as it was.
+    for pill in shown["pills"].as_array().unwrap().iter().rev() {
+        ok(
+            dir.path(),
+            &["uncompact", "Cache", pill["id"].as_str().unwrap(), "--json"],
+        );
+    }
+    let shown = ok(dir.path(), &["show", "Cache", "--json"]);
+    let pill = shown["pills"][0]["id"].as_str().unwrap().to_string();
+    ok(dir.path(), &["uncompact", "Cache", &pill, "--json"]);
+    let shown = ok(dir.path(), &["show", "Cache", "--json"]);
+    assert_eq!(shown["body"].as_str().unwrap(), before);
+    assert!(shown["pills"].as_array().unwrap().is_empty());
+}

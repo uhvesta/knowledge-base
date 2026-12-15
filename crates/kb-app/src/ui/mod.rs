@@ -55,7 +55,8 @@ actions!(
         Dismiss,
         CopyMarkdown,
         CopyLink,
-        CopyForAgent
+        CopyForAgent,
+        CompactSelection
     ]
 );
 actions!(
@@ -162,6 +163,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new(primary!("shift-c"), CopyMarkdown, Some(WORKSPACE)),
         KeyBinding::new(primary!("alt-l"), CopyLink, Some(WORKSPACE)),
         KeyBinding::new(primary!("alt-c"), CopyForAgent, Some(WORKSPACE)),
+        KeyBinding::new(primary!("shift-k"), CompactSelection, Some(WORKSPACE)),
         // Up and down move through the notes from the filter field as well
         // as the tree, so a filtered note is a few keys away; the rest are
         // the tree's alone, and leave the field's caret its own keys.
@@ -699,13 +701,35 @@ impl Workspace {
     }
 
     fn run_selected(&mut self, _: &RunSelected, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.read(|s| s.palette.as_ref().map_or(0, |p| p.selected));
+        let compact = self.compacts(selected);
         self.send(Action::PaletteRun, cx);
         self.after_palette(window, cx);
+        if compact {
+            self.compact_selection(window, cx);
+        }
     }
 
     pub fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let compact = self.compacts(index);
         self.send(Action::PalettePick(index), cx);
         self.after_palette(window, cx);
+        if compact {
+            self.compact_selection(window, cx);
+        }
+    }
+
+    /// Whether the palette's row `index` compacts the selection, which the
+    /// window does rather than the store, since it knows what's selected.
+    fn compacts(&self, index: usize) -> bool {
+        self.read(|s| {
+            crate::model::palette_items(s)
+                .into_iter()
+                .nth(index)
+                .is_some_and(|item| {
+                    item.kind == crate::model::ItemKind::Command(crate::model::Command::CompactSelection)
+                })
+        })
     }
 
     /// Gives the keyboard back to the window once the palette closed.
@@ -800,6 +824,110 @@ impl Workspace {
             }
         });
         self.comment_input = Some((input, subscription));
+    }
+
+    /// Compacts the text selected in the open note into a pill right where
+    /// it was: in the source, in the block being edited, or in the rendered
+    /// note. What's typed and not yet saved is saved with it.
+    pub fn compact_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.read(|s| {
+            s.open_detail()
+                .filter(|_| s.route == Route::Note && !s.read_only())
+                .map(|d| (d.view.note.id.clone(), d.view.body.clone()))
+        });
+        let Some((note, saved_body)) = open else {
+            return;
+        };
+        let compact = |span, body| kb_core::ops::Op::compact_span(note.clone(), span, body);
+        const NOTHING: &str = "Select the text to compact first.";
+        if let Some(editor) = self.source.as_mut().filter(|e| e.note == note) {
+            let (text, range) = {
+                let input = editor.input.read(cx);
+                (input.value().to_string(), input.selected_range())
+            };
+            if range.is_empty() {
+                return self.send(Action::Applied(Err(NOTHING.into())), cx);
+            }
+            let Ok(parsed) = kb_core::Note::parse(&text) else {
+                return self.send(
+                    Action::Applied(Err("The frontmatter doesn't read, so nothing was compacted.".into())),
+                    cx,
+                );
+            };
+            let start = text.len() - parsed.body().len();
+            if range.start < start {
+                return self.send(
+                    Action::Applied(Err("Select text in the note's body, under its frontmatter.".into())),
+                    cx,
+                );
+            }
+            let span = range.start - start..range.end - start;
+            if let Err(error) = kb_core::compact::cut_span(parsed.body(), span.clone(), "check", None) {
+                return self.send(Action::Applied(Err(error.why())), cx);
+            }
+            // What's typed goes in first, then the pill.
+            let mut ops = Vec::new();
+            if text != editor.saved {
+                ops.push(kb_core::ops::Op::Write {
+                    note: note.clone(),
+                    text: text.clone(),
+                });
+            }
+            editor.saved = text;
+            editor.pending = None;
+            ops.push(compact(span, None));
+            return self.send(Action::ApplyAll(ops), cx);
+        }
+        if let Some(editor) = self.editing.as_ref().filter(|e| e.note == note) {
+            let (text, range) = {
+                let input = editor.input.read(cx);
+                (input.value().to_string(), input.selected_range())
+            };
+            if range.is_empty() {
+                return self.send(Action::Applied(Err(NOTHING.into())), cx);
+            }
+            let Some((body, at)) = crate::model::splice_block_at(&saved_body, editor.range(), editor.original(), &text)
+            else {
+                return self.send(
+                    Action::Applied(Err(
+                        "The note changed while you were editing it, so nothing was compacted.".into(),
+                    )),
+                    cx,
+                );
+            };
+            // The block goes in without blank lines at its ends.
+            let lead = text.len() - text.trim_start_matches(['\n', '\r']).len();
+            let kept = text.trim_start_matches(['\n', '\r']).trim_end().len();
+            let place = |i: usize| at + i.saturating_sub(lead).min(kept);
+            let span = place(range.start)..place(range.end);
+            // Checked first, so a part that can't go leaves the field open
+            // with what's typed in it.
+            if let Err(error) = kb_core::compact::cut_span(&body, span.clone(), "check", None) {
+                return self.send(Action::Applied(Err(error.why())), cx);
+            }
+            // Its text goes with the pill, so the field closes unsaved.
+            self.editing = None;
+            self.focus.focus(window, cx);
+            let body = (body != saved_body).then_some(body);
+            return self.send(Action::Apply(compact(span, body)), cx);
+        }
+        let Some(selection) = self.selection.take() else {
+            return self.send(Action::Applied(Err(NOTHING.into())), cx);
+        };
+        let span = self.parsed.as_ref().filter(|p| p.id == note).and_then(|parsed| {
+            let lines = parsed.ranges.get(selection.block)?.clone();
+            let plain = parsed
+                .blocks
+                .get(selection.block)
+                .and_then(note::block_spans)
+                .map(crate::markdown::plain)?;
+            let span = crate::markdown::source_span(parsed.body.get(lines.clone())?, &plain, selection.range());
+            Some(lines.start + span.start..lines.start + span.end)
+        });
+        match span {
+            Some(span) => self.send(Action::Apply(compact(span, None)), cx),
+            None => self.send(Action::Applied(Err(NOTHING.into())), cx),
+        }
     }
 
     fn post_comment(&mut self, body: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1116,6 +1244,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &CopyMarkdown, _, cx| this.copy(copy::Copy::Markdown, cx)))
             .on_action(cx.listener(|this, _: &CopyLink, _, cx| this.copy(copy::Copy::Link, cx)))
             .on_action(cx.listener(|this, _: &CopyForAgent, _, cx| this.copy(copy::Copy::Agent, cx)))
+            .on_action(cx.listener(|this, _: &CompactSelection, window, cx| this.compact_selection(window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 // Escape closes whichever small menu is open, or the block
                 // being edited, and otherwise lets the key go on to
@@ -1725,6 +1854,27 @@ fn selection_toolbar(at: Point<Pixels>, cx: &mut Context<Workspace>) -> impl Int
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.comment_on_selection(window, cx)))
                 .child(svg().path(icon("comment")).size(px(13.)).text_color(color(WHITE)))
                 .child("Comment"),
+        )
+        .child(
+            div()
+                .id("selection-compact")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Compact")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .text_color(color(TEXT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(HOVER)))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.compact_selection(window, cx)))
+                .child(svg().path(icon("chevron-down")).size(px(11.)).text_color(color(MUTED)))
+                .child("Compact"),
         )
 }
 

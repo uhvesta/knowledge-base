@@ -256,13 +256,31 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
         }
         Command::Archive { note } => change(vault.archive(note)?, json, "Archived"),
         Command::Unarchive { note } => change(vault.unarchive(note)?, json, "Unarchived"),
-        Command::Compact { note, heading, summary } => {
+        Command::Compact {
+            note,
+            heading,
+            summary,
+            text: words,
+            occurrence,
+            lines,
+        } => {
             let summary = summary.as_deref().map(text).transpose()?;
-            change(
-                vault.compact(note, heading.as_deref(), summary.as_deref())?,
-                json,
-                "Compacted",
-            )
+            let selection = match (words, lines) {
+                (Some(words), _) => Some(compact::Selection::Text {
+                    text: words.clone(),
+                    occurrence: *occurrence,
+                }),
+                (None, Some((first, last))) => Some(compact::Selection::Lines {
+                    first: *first,
+                    last: *last,
+                }),
+                (None, None) => None,
+            };
+            let done = match selection {
+                Some(selection) => vault.compact_selection(note, &selection, summary.as_deref(), None)?,
+                None => vault.compact(note, heading.as_deref(), summary.as_deref())?,
+            };
+            change(done, json, "Compacted")
         }
         Command::Expand { note, pill } => {
             let (pill, text) = vault.expand(note, pill)?;
