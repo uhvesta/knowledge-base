@@ -147,6 +147,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/screens/search", get(screen_search))
         .route("/screens/revisions", get(screen_revisions))
         .route("/screens/version", get(screen_version))
+        .route("/screens/attachment-diff", get(screen_attachment_diff))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .nest("/api", api)
@@ -590,6 +591,31 @@ async fn screen_version(State(state): State<Arc<AppState>>, Query(q): Query<Note
         let at =
             q.at.ok_or_else(|| ApiError(ApiErrorKind::BadRequest("pass ?at=<commit>".into())))?;
         Ok(Json(to_json(screens::version(&s.vault()?, &q.note, &at)?)))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct AttachmentDiffQuery {
+    note: String,
+    name: String,
+    at: Option<String>,
+    #[serde(default)]
+    refresh: bool,
+}
+
+/// An attachment as a diff: a patch as it is, a code file's change, or a
+/// pull request's diff, fetched once and read from the vault's cache after.
+async fn screen_attachment_diff(State(state): State<Arc<AppState>>, Query(q): Query<AttachmentDiffQuery>) -> ApiResult {
+    blocking(&state, move |s| {
+        let fetch = kb_core::attachments::code::Web;
+        Ok(Json(to_json(s.vault()?.attachment_diff(
+            &q.note,
+            &q.name,
+            q.at.as_deref(),
+            Some(&fetch),
+            q.refresh,
+        )?)))
     })
     .await
 }

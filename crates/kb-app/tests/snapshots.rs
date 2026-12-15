@@ -207,6 +207,15 @@ impl Screen<'_> {
             .unwrap();
     }
 
+    fn act_with<T>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> T) -> T {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                act(window, cx)
+            })
+            .unwrap()
+    }
+
     /// Sends an action to the app, as a button would.
     fn send(&mut self, action: kb_app::model::Action) {
         let workspace = self.workspace.clone();
@@ -710,6 +719,170 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
         });
         screen.shoot(snapshots, "graph-labelled-links");
     }
+
+    // The pull request the fix went up in, as a diff to review, from the
+    // vault's cache: highlighted by each file's language.
+    screen.click("search");
+    screen.act(|window, cx| window.input("Conflict resolution", cx));
+    screen.until("the spike", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l.contains("Conflict resolution spike")))
+            .unwrap_or(false)
+    });
+    screen.act(|window, cx| window.press("enter", cx));
+    screen.until("the pull request", |window, _| {
+        window.try_find("attachment-3").is_some()
+    });
+    screen.click("attachment-3");
+    screen.until("its review button", |window, _| {
+        window.try_find("review-attachment-3").is_some()
+    });
+    screen.click("review-attachment-3");
+    screen.until("the pull request's diff", |window, _| {
+        gutter(window, "Modified", 21).is_some() && gutter(window, "Modified", 45).is_some()
+    });
+    screen.shoot(snapshots, "review");
+    if full {
+        // Lines picked on the new side start a comment, shown under them.
+        let (from, to) = gutter_points(screen, 22, 23);
+        screen.act(|window, cx| window.drag(from, to, cx));
+        let add = screen.act_with(|window, _| {
+            (0..200usize)
+                .flat_map(|ix| window.find_all(("add-annotation", ix)))
+                .filter(|e| e.label() == Some("Add annotation to line 23"))
+                .min_by_key(|e| f32::from((e.bounds().center().y - to.y).abs()) as i64)
+                .map(|e| e.bounds().center())
+                .expect("the add button")
+        });
+        screen.act(|window, cx| window.drag(add, add, cx));
+        screen.until("the new comment", |window, _| {
+            window.try_find("comment-input").is_some()
+        });
+        screen.act(|window, cx| {
+            window.input("Whose order wins when both sides add items?", cx);
+            window.press("enter", cx);
+        });
+        let workspace = screen.workspace.clone();
+        screen.until("the inline thread", |window, cx| {
+            let id = workspace.read(cx).read(|state| {
+                state
+                    .open_detail()
+                    .and_then(|d| d.threads.iter().find(|t| t.code.is_some()))
+                    .map(|t| t.id.clone())
+            });
+            window.try_find("comment-input").is_none()
+                && id.is_some_and(|id| {
+                    window
+                        .try_find(gpui_kit::SharedString::from(format!("inline-thread-{id}")))
+                        .is_some()
+                })
+        });
+        screen.shoot(snapshots, "review-comment");
+        screen.click("review-split");
+        screen.until("the split diff", |window, _| {
+            window
+                .try_find("review-split")
+                .is_some_and(|b| b.selected() == Some(true))
+                && gutter(window, "Original", 41).is_some()
+        });
+        screen.shoot(snapshots, "review-split");
+
+        // Edits made in the app, one of them undone and edited over: the
+        // history shows them as a tree, beside the versions.
+        open_note(screen, "Sync engine design");
+        screen.click("view-preview");
+        screen.until("source preview", |window, _| window.try_find("note-end").is_some());
+        let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+        tick(screen, "push interval");
+        let first = tick(screen, "Merge frontmatter") - 1;
+        screen.act(|window, cx| window.press(undo, cx));
+        let workspace = screen.workspace.clone();
+        screen.until("the undo", |_, cx| {
+            workspace.read(cx).read(|s| {
+                tree(s).is_some_and(|t| {
+                    t.current == first && s.open_detail().is_some_and(|d| d.source == t.nodes[first].text)
+                })
+            })
+        });
+        let last = tick(screen, "gitoxide");
+        screen.click("show-history");
+        screen.until("the edits", |window, _| {
+            window.try_find(("edit", last)).is_some() && window.try_find(("diff-line", 1usize)).is_some()
+        });
+        screen.shoot(snapshots, "history-edits");
+    }
+}
+
+/// Opens a note by its title from the palette.
+fn open_note(screen: &mut Screen, title: &'static str) {
+    screen.click("search");
+    screen.act(|window, cx| window.input(title, cx));
+    screen.until("the note in the palette", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l.contains(title)))
+            .unwrap_or(false)
+    });
+    screen.act(|window, cx| window.press("enter", cx));
+    screen.until("the note", |window, _| {
+        window.try_find("note-title").is_some_and(|t| t.label() == Some(title))
+    });
+}
+
+/// The open note's edit tree.
+fn tree(state: &kb_app::model::State) -> Option<&kb_app::edits::EditTree> {
+    state.edits.get(&state.open_detail()?.view.note.id)
+}
+
+/// Ticks the task with these words in source preview, and waits for the
+/// edit tree to take the edit: its node's index.
+fn tick(screen: &mut Screen, words: &str) -> usize {
+    let workspace = screen.workspace.clone();
+    let node = screen
+        .cx
+        .update(|cx| workspace.read(cx).read(|s| tree(s).map_or(0, |t| t.nodes.len())));
+    screen.act(|window, cx| {
+        let task = (0..200usize)
+            .map(|line| gpui_kit::SharedString::from(format!("task-{line}")))
+            .find(|id| {
+                window
+                    .try_find(id.clone())
+                    .and_then(|t| t.label().map(|l| l.contains(words)))
+                    .unwrap_or(false)
+            })
+            .expect("the task");
+        window.click(task, cx)
+    });
+    screen.until("the edit", |_, cx| {
+        workspace.read(cx).read(|s| {
+            tree(s)
+                .is_some_and(|t| t.current == node && s.open_detail().is_some_and(|d| d.source == t.nodes[node].text))
+        })
+    });
+    node
+}
+
+/// The line-number cell of `line` on one side of the review's diff.
+fn gutter(window: &Window, side: &str, line: usize) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    let wanted = format!("Select {side} line {line}");
+    (0..300usize)
+        .flat_map(|ix| window.find_all(("line", ix)))
+        .find(|e| e.label() == Some(wanted.as_str()))
+        .map(|e| e.bounds())
+}
+
+fn gutter_points(
+    screen: &mut Screen,
+    from: usize,
+    to: usize,
+) -> (gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Point<gpui_kit::Pixels>) {
+    screen.act_with(|window, _| {
+        (
+            gutter(window, "Modified", from).unwrap().center(),
+            gutter(window, "Modified", to).unwrap().center(),
+        )
+    })
 }
 
 /// Gives the notes fixed file times a second apart, in the order they were

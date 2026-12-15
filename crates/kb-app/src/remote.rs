@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 
 use kb_core::Place;
 
-use crate::backend::{Backend, Detail, Library, Reply, Revision, Version};
+use crate::backend::{AttachmentDiff, Backend, Detail, Library, Reply, Revision, Version};
 
 const JSON: &str = "application/json";
 
@@ -147,6 +147,14 @@ impl Backend for RemoteBackend {
                 read::<()>(response).map(|_| Vec::new())
             }
         })
+    }
+
+    fn attachment_diff(&self, note: String, name: String, refresh: bool) -> Reply<AttachmentDiff> {
+        self.get(format!(
+            "/api/screens/attachment-diff?note={}&name={}&refresh={refresh}",
+            encode(&note),
+            encode(&name)
+        ))
     }
 
     fn layout(&self) -> Option<crate::model::Layout> {

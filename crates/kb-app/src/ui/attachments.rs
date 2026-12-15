@@ -149,8 +149,39 @@ pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> i
                                 .text_ellipsis()
                                 .child(file.label()),
                         )
-                        .child(div().text_size(px(11.)).text_color(color(MUTED)).child(meta(file))),
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(color(MUTED))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(meta(file)),
+                        ),
                 )
+                .when(picked && kb_core::attachments::code::has_diff(file), |d| {
+                    let name = file.name.clone();
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("review-attachment-{n}")))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(format!("Review {} as a diff", file.label()))
+                            .flex_none()
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color(PRESSED)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.send(Action::ShowDiff(name.clone()), cx)
+                            }))
+                            .child(svg().path(icon("comment")).size(px(11.)).text_color(color(MUTED))),
+                    )
+                })
                 .when_some(open.filter(|_| picked), |d, open| {
                     d.child(
                         div()
@@ -328,9 +359,11 @@ pub fn figure(
     match file.kind {
         Kind::Diff if file.text.is_some() => {
             let split = state.split.contains(name);
+            let text = file.text.as_deref().unwrap_or_default();
+            let language = diff_path(text).map_or("text", |p| crate::syntax::language(&p));
             frame
                 .child(diff_header(file, split, cx))
-                .child(diff_body(file.text.as_deref().unwrap_or_default(), split))
+                .child(diff_body(text, split, language))
                 .into_any_element()
         }
         Kind::Image => {
@@ -417,17 +450,49 @@ pub fn figure(
                         None => human_size(file.size),
                     }),
             )
+            .when(kb_core::attachments::code::has_diff(file), |d| {
+                let label = if file.kind == Kind::Link { "View diff" } else { "Review" };
+                d.child(review_button(&file.name, label, cx))
+            })
             .into_any_element(),
     }
 }
 
-fn diff_header(file: &Attachment, split: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let path = file
-        .text
-        .as_deref()
-        .and_then(|text| text.lines().find_map(|l| l.strip_prefix("+++ ")))
+/// The first file a patch changes, by its path.
+fn diff_path(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|l| l.strip_prefix("+++ "))
         .map(|p| p.trim().trim_start_matches("b/").to_string())
-        .filter(|p| p != "/dev/null");
+        .filter(|p| p != "/dev/null")
+}
+
+/// Opens an attachment as a diff on its own screen, to comment on.
+fn review_button(name: &str, label: &'static str, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let open = name.to_string();
+    div()
+        .id(SharedString::from(format!("review-{name}")))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(format!("{label}: {name}"))
+        .flex_none()
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(color(CONTROL))
+        .bg(color(WHITE))
+        .text_size(px(11.5))
+        .cursor_pointer()
+        .hover(|s| s.bg(color(CHROME)))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.send(Action::ShowDiff(open.clone()), cx)
+        }))
+        .child(label)
+}
+
+fn diff_header(file: &Attachment, split: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let path = file.text.as_deref().and_then(diff_path);
     let mode = |label: &'static str, on: bool, cx: &mut Context<Workspace>| {
         let name = file.name.clone();
         div()
@@ -509,6 +574,7 @@ fn diff_header(file: &Attachment, split: bool, cx: &mut Context<Workspace>) -> i
                 ),
         )
         .child(div().flex_1())
+        .child(review_button(&file.name, "Review", cx))
         .child(
             div()
                 .flex()
@@ -576,7 +642,7 @@ pub fn diff_lines(text: &str) -> Vec<Line> {
 /// The most lines a figure shows before it says how many more there are.
 const SHOWN: usize = 60;
 
-fn diff_body(text: &str, split: bool) -> AnyElement {
+fn diff_body(text: &str, split: bool, language: &str) -> AnyElement {
     let lines = diff_lines(text);
     let more = lines.len().saturating_sub(SHOWN);
     let shown = &lines[..lines.len().min(SHOWN)];
@@ -590,17 +656,17 @@ fn diff_body(text: &str, split: bool) -> AnyElement {
     let body = if split {
         body.children(pairs(shown).into_iter().map(|(left, right)| {
             match (left, right) {
-                (Some(Line::Hunk(h)), _) => row(None, ' ', h.clone(), 0xF2F2F6, MUTED).into_any_element(),
+                (Some(Line::Hunk(h)), _) => row(None, ' ', h.clone(), 0xF2F2F6, MUTED, "text").into_any_element(),
                 (left, right) => div()
                     .flex()
-                    .child(half(left))
+                    .child(half(left, language))
                     .child(div().w(px(1.)).flex_none().bg(color(HAIRLINE)))
-                    .child(half(right))
+                    .child(half(right, language))
                     .into_any_element(),
             }
         }))
     } else {
-        body.children(shown.iter().map(|line| unified(line).into_any_element()))
+        body.children(shown.iter().map(|line| unified(line, language).into_any_element()))
     };
     body.when(more > 0, |d| {
         d.child(
@@ -616,7 +682,8 @@ fn diff_body(text: &str, split: bool) -> AnyElement {
     .into_any_element()
 }
 
-fn row(number: Option<usize>, sign: char, text: String, fill: u32, ink: u32) -> Div {
+fn row(number: Option<usize>, sign: char, text: String, fill: u32, ink: u32, language: &str) -> Div {
+    let runs = crate::syntax::highlight(language, &text);
     div()
         .flex()
         .min_w_0()
@@ -633,21 +700,29 @@ fn row(number: Option<usize>, sign: char, text: String, fill: u32, ink: u32) -> 
                 .children(number.map(|n| n.to_string())),
         )
         .child(div().w(px(12.)).flex_none().child(sign.to_string()))
-        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(text))
+        .child(
+            div()
+                // Changed lines read by their fill; the code keeps its colours.
+                .when(sign != ' ', |d| d.text_color(color(SOFT)))
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(super::review::styled(&text, &runs)),
+        )
 }
 
-fn unified(line: &Line) -> Div {
+fn unified(line: &Line, language: &str) -> Div {
     match line {
-        Line::Hunk(text) => row(None, ' ', text.clone(), 0xF2F2F6, MUTED),
-        Line::Same(n, text) => row(Some(*n), ' ', text.clone(), WHITE, SOFT),
-        Line::Removed(n, text) => row(Some(*n), '-', text.clone(), 0xFCE9E8, 0xB3261E),
-        Line::Added(n, text) => row(Some(*n), '+', text.clone(), 0xE6F4EA, 0x1F6B33),
+        Line::Hunk(text) => row(None, ' ', text.clone(), 0xF2F2F6, MUTED, "text"),
+        Line::Same(n, text) => row(Some(*n), ' ', text.clone(), WHITE, SOFT, language),
+        Line::Removed(n, text) => row(Some(*n), '-', text.clone(), 0xFCE9E8, 0xB3261E, language),
+        Line::Added(n, text) => row(Some(*n), '+', text.clone(), 0xE6F4EA, 0x1F6B33, language),
     }
 }
 
-fn half(line: Option<&Line>) -> Div {
+fn half(line: Option<&Line>, language: &str) -> Div {
     div().flex_1().min_w_0().overflow_hidden().child(match line {
-        Some(line) => unified(line),
+        Some(line) => unified(line, language),
         None => div().h_full().bg(color(FIGURE)),
     })
 }

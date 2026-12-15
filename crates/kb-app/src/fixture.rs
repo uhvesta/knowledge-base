@@ -58,6 +58,86 @@ pub const MERGE_DIFF: &str = "diff --git a/src/merge.rs b/src/merge.rs
 +        };
 ";
 
+/// The diff of the pull request the fix went up in, as GitHub serves it:
+/// kept in the vault's cache, so nothing is fetched.
+pub const PULL_142_DIFF: &str = r#"diff --git a/docs/sync.md b/docs/sync.md
+index 3f2a1c4..8be90d1 100644
+--- a/docs/sync.md
++++ b/docs/sync.md
+@@ -18,7 +18,10 @@ Both sides of a conflict are kept until one wins.
+ ## Frontmatter
+ 
+-When both sides change a note's frontmatter, the newer copy wins.
++When both sides change a note's frontmatter, fields merge one by one:
++
++- a list keeps every item either side added, in the order they were added
++- any other field takes the newer value, as before
+ 
+ See [[Conflict resolution spike]] for the cases this fixes.
+diff --git a/src/merge.rs b/src/merge.rs
+index 91c0e7b..d41f2aa 100644
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -1,6 +1,7 @@
+ //! Three-way merges of a note's frontmatter and body.
+ 
+ use crate::frontmatter::{Map, Value};
++use crate::frontmatter::Value::List;
+ 
+ /// The keys of all three sides, in the order they first appear.
+ fn keys<'a>(base: &'a Map, ours: &'a Map, theirs: &'a Map) -> Vec<&'a str> {
+@@ -38,12 +39,30 @@ fn keys<'a>(base: &'a Map, ours: &'a Map, theirs: &'a Map) -> Vec<&'a str> {
+ /// Merges frontmatter field by field.
+ pub fn merge_frontmatter(base: &Map, ours: &Map, theirs: &Map) -> Map {
+     let mut out = Map::new();
+     for key in keys(base, ours, theirs) {
+-        let v = pick(ours.get(key), theirs.get(key));
++        let v = match (base.get(key), ours.get(key), theirs.get(key)) {
++            (Some(List(b)), Some(List(o)), Some(List(t))) => Some(List(merge(b, o, t))),
++            (_, o, t) => pick(o, t),
++        };
+         if let Some(v) = v {
+             out.insert(key.to_string(), v.clone());
+         }
+     }
+     out
+ }
++
++/// Merges three versions of a list: what either side added is kept, and
++/// what either side removed is gone.
++fn merge(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value> {
++    let removed = |v: &Value| {
++        base.contains(v) && (!ours.contains(v) || !theirs.contains(v))
++    };
++    let mut out: Vec<Value> = Vec::with_capacity(ours.len() + theirs.len());
++    for v in ours.iter().chain(theirs) {
++        if !removed(v) && !out.contains(v) {
++            out.push(v.clone()); // 42 items at most in practice
++        }
++    }
++    out
++}
+diff --git a/tests/merge.rs b/tests/merge.rs
+index 0d1b2e3..5c7f9a0 100644
+--- a/tests/merge.rs
++++ b/tests/merge.rs
+@@ -12,3 +12,14 @@ fn newer_title_wins() {
+     let merged = merge_frontmatter(&base, &ours, &theirs);
+     assert_eq!(merged["title"], "Sync engine");
+ }
++
++#[test]
++fn tags_added_on_both_sides_are_kept() {
++    let base = map(&[("tags", list(&["sync"]))]);
++    let ours = map(&[("tags", list(&["sync", "design"]))]);
++    let theirs = map(&[("tags", list(&["sync", "merge"]))]);
++    assert_eq!(
++        merge_frontmatter(&base, &ours, &theirs)["tags"],
++        list(&["sync", "design", "merge"])
++    );
++}
+"#;
+
 /// A screenshot of the banner the merge failure showed.
 pub const CONFLICT_BANNER: &[u8] = include_bytes!("../fixtures/conflict-banner.png");
 
@@ -314,4 +394,7 @@ pub fn fill(root: &Path) {
             Place::None,
         )
         .expect("attach link");
+    let pulls = root.join(kb_core::attachments::code::PULLS_DIR);
+    std::fs::create_dir_all(&pulls).expect("cache");
+    std::fs::write(pulls.join("uhvesta-knowledge-base-142.diff"), PULL_142_DIFF).expect("cache");
 }

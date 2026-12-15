@@ -516,7 +516,21 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
             let stored = note.as_deref().map(|q| vault.resolve(q)).transpose()?;
             commits(&vault.log(stored.as_ref(), *limit)?, json);
         }
-        Command::Diff { note, at } => {
+        Command::Diff {
+            note,
+            at,
+            attachment: Some(name),
+            refresh,
+        } => {
+            let fetch = kb_core::attachments::code::Web;
+            let diff = vault.attachment_diff(note, name, at.as_deref(), Some(&fetch), *refresh)?;
+            if json {
+                output::json(&diff);
+            } else {
+                print!("{}", diff.text);
+            }
+        }
+        Command::Diff { note, at, .. } => {
             let stored = vault.resolve(note)?;
             let diff = vault.diff(&stored, at.as_deref())?;
             if json {
@@ -776,13 +790,23 @@ fn comments(vault: &Vault, command: &CommentsCommand, json: bool) -> Result<(), 
             } else {
                 for t in &threads {
                     let first = t.comments.first().map(|c| c.body.as_str()).unwrap_or_default();
-                    output::line(format_args!(
-                        "{}  {:?}  \"{}\"  {}",
-                        &t.id[..t.id.len().min(10)],
-                        t.state,
-                        t.quote,
-                        first
-                    ));
+                    match &t.code {
+                        Some(code) => output::line(format_args!(
+                            "{}  {:?}  {}  \"{}\"  {}",
+                            &t.id[..t.id.len().min(10)],
+                            t.state,
+                            code.label(),
+                            t.quote.lines().next().unwrap_or_default().trim(),
+                            first
+                        )),
+                        None => output::line(format_args!(
+                            "{}  {:?}  \"{}\"  {}",
+                            &t.id[..t.id.len().min(10)],
+                            t.state,
+                            t.quote,
+                            first
+                        )),
+                    }
                 }
             }
         }
@@ -790,9 +814,36 @@ fn comments(vault: &Vault, command: &CommentsCommand, json: bool) -> Result<(), 
             let (thread, _) = vault.thread(thread)?;
             print_thread(&thread, json);
         }
-        CommentsCommand::Add { note, quote, body } => {
-            print_thread(&vault.add_comment(note, quote, &text(body)?)?, json)
-        }
+        CommentsCommand::Add {
+            note,
+            quote,
+            file,
+            line,
+            side,
+            attachment,
+            body,
+        } => match (file, line) {
+            (Some(file), Some(line)) => {
+                let side: kb_core::Side = side.parse().map_err(kb_core::Error::Invalid)?;
+                let (start, end) = lines(line)?;
+                if let Some(name) = attachment {
+                    // A pull request not fetched yet is fetched first.
+                    vault.attachment_diff(note, name, None, Some(&kb_core::attachments::code::Web), false)?;
+                }
+                let anchor = kb_core::CodeAnchor {
+                    attachment: attachment.clone(),
+                    path: file.clone(),
+                    side,
+                    start,
+                    end,
+                };
+                print_thread(&vault.add_code_comment(note, anchor, &text(body)?)?, json)
+            }
+            _ => print_thread(
+                &vault.add_comment(note, quote.as_deref().unwrap_or_default(), &text(body)?)?,
+                json,
+            ),
+        },
         CommentsCommand::Reply { thread, body, resolve } => {
             print_thread(&vault.reply(thread, &text(body)?, *resolve)?, json)
         }
@@ -814,15 +865,43 @@ fn comments(vault: &Vault, command: &CommentsCommand, json: bool) -> Result<(), 
     Ok(())
 }
 
+/// A line or lines, as `12` or `12-14`.
+fn lines(text: &str) -> Result<(usize, usize), CliError> {
+    let bad = || kb_core::Error::Invalid(format!("`{text}` isn't a line or lines: give 12, or 12-14."));
+    let (start, end) = match text.split_once(['-', ':', ',']) {
+        Some((start, end)) => (start, end),
+        None => (text, text),
+    };
+    let start: usize = start.trim().parse().map_err(|_| bad())?;
+    let end: usize = end.trim().parse().map_err(|_| bad())?;
+    if start == 0 || end == 0 {
+        return Err(bad().into());
+    }
+    Ok((start.min(end), start.max(end)))
+}
+
 fn print_thread(thread: &Thread, json: bool) {
     if json {
         output::json(thread);
         return;
     }
-    output::line(format_args!(
-        "Thread {} ({:?}) on \"{}\"",
-        thread.id, thread.state, thread.quote
-    ));
+    match &thread.code {
+        Some(code) => output::line(format_args!(
+            "Thread {} ({:?}) on {}{}\n    {}",
+            thread.id,
+            thread.state,
+            code.label(),
+            code.attachment
+                .as_deref()
+                .map(|a| format!(" in {a}"))
+                .unwrap_or_default(),
+            thread.quote.replace('\n', "\n    ")
+        )),
+        None => output::line(format_args!(
+            "Thread {} ({:?}) on \"{}\"",
+            thread.id, thread.state, thread.quote
+        )),
+    }
     for c in &thread.comments {
         output::line(format_args!(
             "  {} · {}\n    {}",

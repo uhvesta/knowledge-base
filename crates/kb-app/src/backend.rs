@@ -11,6 +11,7 @@ use kb_core::{Commit, SearchHit};
 /// to say what failed and what to do.
 pub type Reply<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
 
+pub use kb_core::attachments::code::AttachmentDiff;
 pub use kb_core::screens::{Detail, Handoff, Library, NoteRow, Revision, Version, actor_name, snippet};
 
 pub trait Backend: Send + Sync + 'static {
@@ -30,6 +31,10 @@ pub trait Backend: Send + Sync + 'static {
     fn attach(&self, note: String, name: String, bytes: Vec<u8>, place: kb_core::Place) -> Reply<()>;
     /// The bytes of a file attached to a note.
     fn attachment(&self, note: String, name: String) -> Reply<Vec<u8>>;
+    /// An attachment as a diff: a patch as it is, a code file's last change,
+    /// or a pull request's diff, fetched once and read from the vault's
+    /// cache after, unless `refresh`.
+    fn attachment_diff(&self, note: String, name: String, refresh: bool) -> Reply<AttachmentDiff>;
     /// The window's layout as it was last left, if it was kept. Read once,
     /// as the window opens, so it opens as it was.
     fn layout(&self) -> Option<crate::model::Layout> {

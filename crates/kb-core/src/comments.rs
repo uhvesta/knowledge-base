@@ -34,6 +34,11 @@ pub enum CommentEventKind {
         suffix: String,
         comment: String,
         body: String,
+        /// Where in a diff the quote is, for a comment on code rather than
+        /// on the note's text. Threads written before this field read as
+        /// comments on the note.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<CodeAnchor>,
     },
     Replied {
         comment: String,
@@ -69,12 +74,77 @@ pub struct Comment {
     pub earlier: Vec<String>,
 }
 
+/// Which side of a diff a line is on: the old file or the new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Old,
+    #[default]
+    New,
+}
+
+impl Side {
+    pub fn word(self) -> &'static str {
+        match self {
+            Side::Old => "old",
+            Side::New => "new",
+        }
+    }
+}
+
+impl std::str::FromStr for Side {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Side, String> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "old" | "left" | "original" | "-" => Ok(Side::Old),
+            "new" | "right" | "modified" | "+" => Ok(Side::New),
+            other => Err(format!("`{other}` isn't a side of a diff: use old or new.")),
+        }
+    }
+}
+
+/// Where a comment on code sits: lines of one file in a diff attached to the
+/// note (a `.diff` or `.patch` file, a code file's change, or a pull
+/// request), numbered as they read on one side.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CodeAnchor {
+    /// The attachment whose diff the lines are in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<String>,
+    /// The file's path as the diff names it.
+    pub path: String,
+    #[serde(default)]
+    pub side: Side,
+    /// The first and last line, from 1, both included.
+    pub start: usize,
+    pub end: usize,
+}
+
+impl CodeAnchor {
+    /// `src/sync.rs:12-14`, with `(old)` for lines on the old side.
+    pub fn label(&self) -> String {
+        let lines = if self.start == self.end {
+            self.start.to_string()
+        } else {
+            format!("{}-{}", self.start, self.end)
+        };
+        match self.side {
+            Side::New => format!("{}:{lines}", self.path),
+            Side::Old => format!("{}:{lines} (old)", self.path),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Thread {
     pub id: String,
     /// The id of the note it's on.
     pub note: String,
     pub quote: String,
+    /// For a comment on code, where in which diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeAnchor>,
     /// Where the quote starts in the note's body now, in bytes, if it's
     /// still there.
     pub position: Option<usize>,
@@ -218,12 +288,14 @@ pub(crate) fn fold(note: &str, id: &str, events: &[CommentEvent], body: &str) ->
                 suffix,
                 comment,
                 body: text,
+                code,
             } => {
                 anchor = (prefix.clone(), suffix.clone());
                 thread = Some(Thread {
                     id: id.to_string(),
                     note: note.to_string(),
                     quote: quote.clone(),
+                    code: code.clone(),
                     position: None,
                     state: ThreadState::Open,
                     comments: vec![Comment {
@@ -260,9 +332,13 @@ pub(crate) fn fold(note: &str, id: &str, events: &[CommentEvent], body: &str) ->
         }
     }
     let mut thread = thread?;
-    thread.position = locate(body, &thread.quote, &anchor.0, &anchor.1);
+    // A comment on code is on lines of a diff, not on the note's text.
+    if thread.code.is_none() {
+        thread.position = locate(body, &thread.quote, &anchor.0, &anchor.1);
+    }
     thread.state = match (resolved, thread.position) {
         (true, _) => ThreadState::Resolved,
+        (false, None) if thread.code.is_some() => ThreadState::Open,
         (false, Some(_)) => ThreadState::Open,
         (false, None) => ThreadState::Outdated,
     };
@@ -284,6 +360,51 @@ mod tests {
     #[test]
     fn a_quote_that_is_gone_is_not_found() {
         assert_eq!(locate("new text", "old text", "", ""), None);
+    }
+
+    #[test]
+    fn threads_written_before_code_comments_still_read() {
+        let old = r#"{"at":"2026-12-14T09:53:00Z","actor":"human:jeff","event":"created","quote":"alpha","prefix":"","suffix":" beta","comment":"c1","body":"hi"}"#;
+        let event: CommentEvent = serde_json::from_str(old).unwrap();
+        let thread = fold("n", "t", &[event], "alpha beta").unwrap();
+        assert_eq!(thread.code, None);
+        assert_eq!(thread.state, ThreadState::Open);
+        assert_eq!(thread.position, Some(0));
+        // And a code anchor isn't written for a comment on the note.
+        let text = serde_json::to_string(&thread).unwrap();
+        assert!(!text.contains("\"code\""), "{text}");
+    }
+
+    #[test]
+    fn a_code_comment_stays_open_whatever_the_note_says() {
+        let event = CommentEvent {
+            at: "2026-12-14T09:53:00Z".parse().unwrap(),
+            actor: crate::Actor::Human("jeff".into()),
+            kind: CommentEventKind::Created {
+                quote: "fn main() {}".into(),
+                prefix: String::new(),
+                suffix: String::new(),
+                comment: "c1".into(),
+                body: "why?".into(),
+                code: Some(CodeAnchor {
+                    attachment: Some("fix.diff".into()),
+                    path: "src/main.rs".into(),
+                    side: Side::New,
+                    start: 3,
+                    end: 4,
+                }),
+            },
+        };
+        let line = serde_json::to_string(&event).unwrap();
+        assert!(
+            line.contains(r#""code":{"attachment":"fix.diff","path":"src/main.rs","side":"new","start":3,"end":4}"#),
+            "{line}"
+        );
+        let back: CommentEvent = serde_json::from_str(&line).unwrap();
+        let thread = fold("n", "t", &[back], "the note's text").unwrap();
+        assert_eq!(thread.state, ThreadState::Open);
+        assert_eq!(thread.position, None);
+        assert_eq!(thread.code.as_ref().unwrap().label(), "src/main.rs:3-4");
     }
 
     #[test]

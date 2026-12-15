@@ -58,6 +58,7 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | List or fetch attachments | `kb attachments <note> --json` (a link has `url`), `kb attachments <note> <name> -o <path>` |
 | Remove attachments | `kb detach <note> <name-or-url> [...] --agent <name>`, or `--links` for every link, `--all` for everything |
 | History of a note | `kb log <note> --json`, `kb diff <note>` |
+| An attachment as a diff (a .diff or .patch, a code file's last change, a GitHub pull request) | `kb diff <note> --attachment <name>` (`--json` for `text`; a pull request is fetched once, with `GH_TOKEN` or `GITHUB_TOKEN` if it's private, then read from the vault's cache; `--refresh` fetches it again) |
 
 `<note>` can be a title, a path such as `work/sync-engine.md`, or a note id. If a title matches more than one note, the CLI refuses and lists the matches; pick by id.
 
@@ -98,8 +99,9 @@ The user comments on rendered notes in the desktop or web app. You read and answ
 | Reply | `kb --agent <name> comments reply <thread> --body -` |
 | Reply and resolve | `kb --agent <name> comments reply <thread> --resolve --body -` |
 | Start a thread on a passage | `kb --agent <name> comments add <note> --quote "<exact text>" --body -` |
+| Start a thread on lines of code in an attached diff | `kb --agent <name> comments add <note> --file <path> --line N[-M] [--side old\|new] [--attachment <name>] --body -` (lines are numbered as in that side of the diff; new is the default) |
 
-To work through the open comments on a note, use the kb-comments skill. To review a doc and leave comments, use kb-design-review. Never resolve a thread just to clear the list.
+A thread on code has a `code` anchor (`attachment`, `path`, `side`, `start`, `end`); `kb comments list` shows it as `path:line`. To work through the open comments on a note, use the kb-comments skill. To review a doc and leave comments, use kb-design-review. Never resolve a thread just to clear the list.
 
 ## When something goes wrong
 

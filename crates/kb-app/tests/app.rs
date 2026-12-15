@@ -2667,3 +2667,308 @@ fn the_palette_compacts_lines_selected_in_the_source(cx: &mut TestAppContext) {
             .is_some_and(|t| t.contains("|blocked by:: Conflict resolution spike}}"))
     });
 }
+
+/// The line-number cell of `line` on one side of the review's diff.
+fn gutter(window: &Window, side: &str, line: usize) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    let wanted = format!("Select {side} line {line}");
+    (0..200usize)
+        .flat_map(|ix| window.find_all(("line", ix)))
+        .find(|e| e.label() == Some(wanted.as_str()))
+        .map(|e| e.bounds())
+}
+
+/// Opens the spike's attached patch on the review screen.
+fn review_patch(cx: &mut TestAppContext) -> Harness {
+    let app = open(cx);
+    open_spike(&app, cx);
+    app.act(cx, |window, cx| window.click("review-frontmatter-merge.diff", cx));
+    app.until(cx, "the review", |window, _| {
+        window.try_find("review-code").is_some() && gutter(window, "Modified", 43).is_some()
+    });
+    app
+}
+
+#[gpui_kit::test]
+fn a_comment_starts_on_lines_selected_in_a_diff(cx: &mut TestAppContext) {
+    let app = review_patch(cx);
+    app.act(cx, |window, _| {
+        assert_eq!(label(window, "review-title").as_deref(), Some("frontmatter-merge.diff"));
+        // The comments panel opens with the review, empty for this file.
+        assert!(window.try_find("comments-open").is_some());
+    });
+    // Drag down the new side's line numbers, from 42 to 44.
+    let (from, to) = app.act(cx, |window, _| {
+        let from = gutter(window, "Modified", 42).unwrap();
+        let to = gutter(window, "Modified", 44).unwrap();
+        (from.center(), to.center())
+    });
+    app.act(cx, |window, cx| window.drag(from, to, cx));
+    // The button at the selection's end starts the comment.
+    let add = app.act(cx, |window, _| {
+        (0..200usize)
+            .flat_map(|ix| window.find_all(("add-annotation", ix)))
+            .filter(|e| e.label() == Some("Add annotation to line 44"))
+            .min_by_key(|e| f32::from((e.bounds().center().y - to.y).abs()) as i64)
+            .map(|e| e.bounds().center())
+            .expect("the add button")
+    });
+    app.act(cx, |window, cx| window.drag(add, add, cx));
+    app.until(cx, "the new comment", |window, _| {
+        window.try_find("comment-input").is_some()
+    });
+    let quote = app.act(cx, |window, _| label(window, "new-comment").unwrap());
+    assert!(quote.starts_with("        let v = match"), "{quote}");
+    assert_eq!(quote.lines().count(), 3, "{quote}");
+    app.act(cx, |window, cx| {
+        window.input("Does this keep the order of the list?", cx);
+        window.press("enter", cx);
+    });
+    let title = "Conflict resolution spike";
+    app.until(cx, "the thread to be saved", |_, _| {
+        threads(&app, title).iter().any(|t| t.code.is_some())
+    });
+    let thread = threads(&app, title).into_iter().find(|t| t.code.is_some()).unwrap();
+    let code = thread.code.clone().unwrap();
+    assert_eq!(code.path, "src/merge.rs");
+    assert_eq!(code.side, kb_core::Side::New);
+    assert_eq!((code.start, code.end), (42, 44));
+    assert_eq!(code.attachment.as_deref(), Some("frontmatter-merge.diff"));
+    assert!(thread.quote.contains("let v = match"), "{}", thread.quote);
+    assert_eq!(thread.comments[0].body, "Does this keep the order of the list?");
+    // It shows in the panel, and under the line it's on.
+    app.until(cx, "its card and the inline thread", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", thread.id)))
+            .is_some()
+            && window
+                .try_find(SharedString::from(format!("inline-thread-{}", thread.id)))
+                .is_some()
+            && window.try_find("comment-input").is_none()
+    });
+    // Resolving it inline takes it off the diff.
+    app.act(cx, |window, cx| {
+        window.click(format!("inline-resolve-{}", thread.id), cx)
+    });
+    app.until(cx, "the thread to be resolved", |window, _| {
+        window
+            .try_find(SharedString::from(format!("inline-thread-{}", thread.id)))
+            .is_none()
+    });
+    assert_eq!(
+        threads(&app, title)
+            .into_iter()
+            .find(|t| t.id == thread.id)
+            .unwrap()
+            .state,
+        kb_core::ThreadState::Resolved
+    );
+    // Back to the note: the code thread isn't marked in its text.
+    app.act(cx, |window, cx| window.click("review-back", cx));
+    app.until_open(cx, title);
+}
+
+#[gpui_kit::test]
+fn a_pull_request_reads_as_a_diff_from_the_cache(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_spike(&app, cx);
+    app.act(cx, |window, cx| window.click("attachment-3", cx));
+    app.until(cx, "the review button", |window, _| {
+        window.try_find("review-attachment-3").is_some()
+    });
+    app.act(cx, |window, cx| window.click("review-attachment-3", cx));
+    app.until(cx, "the pull request's diff", |window, _| {
+        gutter(window, "Modified", 21).is_some()
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(
+            label(window, "review-title").as_deref(),
+            Some("uhvesta/knowledge-base #142")
+        );
+        assert!(window.try_find("review-open").is_some());
+        assert!(window.try_find("review-refresh").is_some());
+    });
+    // Side by side, the old side's lines can be picked too.
+    app.act(cx, |window, cx| window.click("review-split", cx));
+    app.until(cx, "the split view", |window, _| {
+        window
+            .try_find("review-split")
+            .is_some_and(|b| b.selected() == Some(true))
+    });
+}
+
+/// The task in source preview whose line has these words.
+fn task_with(window: &Window, words: &str) -> SharedString {
+    (0..200)
+        .map(|line| SharedString::from(format!("task-{line}")))
+        .find(|id| {
+            window
+                .try_find(id.clone())
+                .and_then(|t| t.label().map(|l| l.contains(words)))
+                .unwrap_or(false)
+        })
+        .unwrap_or_else(|| panic!("a task with {words:?}"))
+}
+
+/// How many states the open note's edit tree holds, and which it's at.
+fn edit_tree(app: &Harness, cx: &mut TestAppContext) -> Option<(usize, usize)> {
+    app.workspace.read_with(cx, |w, _| {
+        w.read(|s| {
+            let id = s.open_detail()?.view.note.id.clone();
+            s.edits.get(&id).map(|t| (t.nodes.len(), t.current))
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn undoing_an_edit_then_editing_again_starts_a_branch(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let title = "Sync engine design";
+    app.act(cx, |window, cx| window.click("view-preview", cx));
+    app.until(cx, "source preview", |window, _| window.try_find("note-end").is_some());
+    let tick = |app: &Harness, cx: &mut TestAppContext, words: &str, has: &str, states: usize| {
+        app.act(cx, |window, cx| {
+            let task = task_with(window, words);
+            window.click(task, cx)
+        });
+        app.until_file(cx, title, has);
+        app.until(cx, "the edit in the tree", |_, _| true);
+        let what = format!("{states} states in the tree");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while edit_tree(app, cx).map(|t| t.0) != Some(states) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    tick(&app, cx, "push interval", "- [x] Decide the push interval", 2);
+    tick(&app, cx, "Merge frontmatter", "- [x] Merge frontmatter", 3);
+    // Undo steps back to the first edit, as a new version of the note.
+    app.act(cx, |window, cx| window.press(&primary("z"), cx));
+    app.until_file(cx, title, "- [ ] Merge frontmatter");
+    assert!(app.file(title).contains("- [x] Decide the push interval"));
+    assert_eq!(edit_tree(&app, cx), Some((3, 1)));
+    let log = app.vault().log(None, 1).unwrap();
+    assert!(!log[0].summary.starts_with("undo:"), "{}", log[0].summary);
+    // A new edit from there is a branch; the undone edit stays in the tree.
+    tick(&app, cx, "gitoxide", "- [ ] Pick gitoxide", 4);
+    assert!(app.file(title).contains("- [ ] Merge frontmatter"));
+
+    // The history shows the tree, newest first, at the newest edit.
+    app.act(cx, |window, cx| window.click("open-history", cx));
+    app.until(cx, "the edits", |window, _| window.try_find(("edit", 3usize)).is_some());
+    app.act(cx, |window, _| {
+        let rows: Vec<_> = (0..4usize).map(|n| window.find(("edit", n))).collect();
+        assert_eq!(rows[3].selected(), Some(true));
+        assert_eq!(rows[0].label(), Some("Opened"));
+        assert_eq!(rows[2].label(), Some("Ticked a task"));
+        assert!(rows[3].bounds().top() < rows[2].bounds().top(), "newest first");
+        assert!(
+            rows[2].bounds().left() == rows[3].bounds().left(),
+            "rows line up whatever their lane"
+        );
+    });
+    // Clicking the undone edit goes back to it: both first ticks, and the
+    // gitoxide task as it was.
+    app.act(cx, |window, cx| window.click(("edit", 2usize), cx));
+    app.until_file(cx, title, "- [x] Merge frontmatter");
+    let file = app.file(title);
+    assert!(file.contains("- [x] Pick gitoxide"), "{file}");
+    assert!(file.contains("- [x] Decide the push interval"), "{file}");
+    app.until(cx, "the clicked edit to be current", |window, _| {
+        window.find(("edit", 2usize)).selected() == Some(true)
+    });
+    assert_eq!(edit_tree(&app, cx), Some((4, 2)));
+    // Undo goes to its parent, and redo follows the branch last visited.
+    app.act(cx, |window, cx| window.press(&primary("z"), cx));
+    app.until_file(cx, title, "- [ ] Merge frontmatter");
+    assert!(app.file(title).contains("- [x] Pick gitoxide"));
+    app.act(cx, |window, cx| window.press(&primary("shift-z"), cx));
+    app.until_file(cx, title, "- [x] Merge frontmatter");
+    assert!(app.file(title).contains("- [x] Pick gitoxide"));
+    assert_eq!(edit_tree(&app, cx), Some((4, 2)));
+    // Every step was saved as a version, so the git history has them all.
+    let vault = app.vault();
+    let note = vault.resolve(title).unwrap();
+    let versions = vault.log(Some(&note), 50).unwrap().len();
+    assert!(versions >= 8, "{versions}");
+}
+
+#[gpui_kit::test]
+fn a_change_from_outside_stops_the_keys_walking_the_edits(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let title = "Sync engine design";
+    app.act(cx, |window, cx| window.click("view-preview", cx));
+    app.until(cx, "source preview", |window, _| window.try_find("note-end").is_some());
+    app.act(cx, |window, cx| {
+        let task = task_with(window, "push interval");
+        window.click(task, cx)
+    });
+    app.until_file(cx, title, "- [x] Decide the push interval");
+    app.until(cx, "the edit", |_, _| true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while edit_tree(&app, cx).map(|t| t.0) != Some(2) {
+        assert!(Instant::now() < deadline, "timed out waiting for the edit");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The status menu changes the note outside the editor: the keys undo
+    // the vault's changes again, the status first.
+    app.act(cx, |window, cx| window.click("status-button", cx));
+    app.act(cx, |window, cx| window.click("set-blocked", cx));
+    app.until_file(cx, title, "status: blocked");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while edit_tree(&app, cx).map(|t| t.0) != Some(3) {
+        assert!(Instant::now() < deadline, "timed out waiting for the outside change");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    app.act(cx, |window, cx| window.press(&primary("z"), cx));
+    app.until_file(cx, title, "status: active");
+    assert!(app.file(title).contains("- [x] Decide the push interval"));
+    let log = app.vault().log(None, 1).unwrap();
+    assert!(log[0].summary.starts_with("undo:"), "{}", log[0].summary);
+}
+
+#[gpui_kit::test]
+fn going_back_to_an_edit_shows_in_the_source(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let title = "Sync engine design";
+    let before = app.file(title);
+    open_source(&app, cx);
+    let after = before.replace("## Commit flow", "## How commits happen");
+    app.act(cx, |window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(after.clone()));
+        window.press(select_all_key(), cx);
+        window.press(paste_key(), cx);
+        window.press(save_key(), cx);
+    });
+    app.until_file(cx, title, "## How commits happen");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while edit_tree(&app, cx).map(|t| t.0) != Some(2) {
+        assert!(Instant::now() < deadline, "timed out waiting for the edit");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    app.act(cx, |window, cx| window.click("open-history", cx));
+    app.until(cx, "the edits", |window, _| window.try_find(("edit", 1usize)).is_some());
+    assert_eq!(
+        app.act(cx, |window, _| window
+            .find(("edit", 1usize))
+            .label()
+            .map(str::to_string))
+            .as_deref(),
+        Some("Edited the source")
+    );
+    app.act(cx, |window, cx| window.click(("edit", 0usize), cx));
+    app.until_file(cx, title, "## Commit flow");
+    // The source shows the note as it was, and the edit is still there to
+    // go forward to.
+    open_source(&app, cx);
+    app.until(cx, "the source as it was", |_, cx| {
+        app.workspace
+            .read(cx)
+            .source_text(cx)
+            .is_some_and(|t| t.contains("## Commit flow"))
+    });
+    assert_eq!(edit_tree(&app, cx), Some((2, 0)));
+}

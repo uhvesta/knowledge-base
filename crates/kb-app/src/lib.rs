@@ -4,6 +4,7 @@
 pub mod assets;
 pub mod backend;
 pub mod diff;
+pub mod edits;
 #[doc(hidden)]
 pub mod fixture;
 pub mod fonts;
@@ -16,6 +17,7 @@ pub mod local;
 pub mod markdown;
 pub mod model;
 pub mod remote;
+pub mod syntax;
 pub mod theme;
 pub mod ui;
 #[cfg(not(target_family = "wasm"))]

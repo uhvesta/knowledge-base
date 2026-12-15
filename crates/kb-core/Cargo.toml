@@ -12,9 +12,11 @@ name = "kb_core"
 
 [features]
 default = ["git"]
-# History through git. Without it, as in the browser, the types build but
-# no vault opens.
-git = ["dep:git2"]
+# History through git, and pull requests fetched over the network.
+# Without it, as in the browser, the types build but no vault opens.
+git = ["dep:git2", "net"]
+# Fetching pull requests' diffs from GitHub.
+net = ["dep:ureq"]
 
 [dependencies]
 git2 = { workspace = true, optional = true }
@@ -26,6 +28,7 @@ serde_yaml_ng.workspace = true
 similar.workspace = true
 thiserror.workspace = true
 ulid.workspace = true
+ureq = { version = "3.1", default-features = false, features = ["rustls"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

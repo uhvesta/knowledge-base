@@ -14,7 +14,23 @@ use crate::diff::{self, Kind, Line, Pair, Row};
 use crate::format::{self, plural};
 use crate::markdown::Block;
 use crate::model::{Action, DiffMode, History, HistoryFilter, State, event_word};
+use crate::syntax::Token;
 use crate::theme::*;
+
+impl Shown {
+    /// The highlighted runs of a line of the change.
+    fn runs(&self, line: &Line) -> &[(std::ops::Range<usize>, Token)] {
+        let lines = if line.kind == Kind::Removed {
+            &self.before
+        } else {
+            &self.after
+        };
+        line.number
+            .checked_sub(1)
+            .and_then(|n| lines.get(n))
+            .map_or(&[], Vec::as_slice)
+    }
+}
 
 const LIST_WIDTH: f32 = 300.;
 const LINE_HEIGHT: f32 = 21.;
@@ -31,6 +47,9 @@ const AUTO_AVATAR: u32 = 0xE3E3E8;
 pub struct Shown {
     pub commit: String,
     pub rows: Rc<Vec<Row>>,
+    /// The highlighted runs of each line before the version, and after it.
+    pub before: Rc<crate::syntax::Lines>,
+    pub after: Rc<crate::syntax::Lines>,
     /// The version's body, for the rendered view.
     pub blocks: Rc<Vec<Block>>,
 }
@@ -47,11 +66,23 @@ pub fn view(state: &State, history: &History, shown: Option<&Shown>, cx: &mut Co
         .flex()
         .flex_1()
         .min_w_0()
-        .child(list(history, me, &title, cx))
+        .child(list(
+            history,
+            super::edits::section(&history.note, state.edits.get(&history.note), cx),
+            me,
+            &title,
+            cx,
+        ))
         .child(change(history, shown, &title, cx))
 }
 
-fn list(history: &History, me: &str, title: &str, cx: &mut Context<Workspace>) -> impl IntoElement {
+fn list(
+    history: &History,
+    edits: Option<AnyElement>,
+    me: &str,
+    title: &str,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     let now = format::now();
     let total = history.revisions.as_ref().map_or(0, Vec::len);
     let rows: Vec<AnyElement> = history
@@ -69,6 +100,7 @@ fn list(history: &History, me: &str, title: &str, cx: &mut Context<Workspace>) -
         .flex_col()
         .border_r_1()
         .border_color(color(HAIRLINE))
+        .children(edits)
         .child(
             div()
                 .flex()
@@ -81,7 +113,7 @@ fn list(history: &History, me: &str, title: &str, cx: &mut Context<Workspace>) -
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(14.))
-                        .child("History"),
+                        .child("Versions"),
                 )
                 .child(
                     div()
@@ -299,8 +331,8 @@ fn change(history: &History, shown: Option<&Shown>, title: &str, cx: &mut Contex
     let newest = history.is_newest();
     let body: AnyElement = match (shown, revision) {
         (Some(shown), Some(revision)) if shown.commit == revision.commit.id => match history.mode {
-            DiffMode::Unified => unified(&shown.rows).into_any_element(),
-            DiffMode::SideBySide => side_by_side(&diff::side_by_side(&shown.rows)).into_any_element(),
+            DiffMode::Unified => unified(shown).into_any_element(),
+            DiffMode::SideBySide => side_by_side(shown, &diff::side_by_side(&shown.rows)).into_any_element(),
             DiffMode::Rendered => rendered(&shown.blocks, cx).into_any_element(),
         },
         (_, None) if history.revisions.is_some() => message("Pick a version to see what it changed."),
@@ -510,7 +542,8 @@ fn code() -> Stateful<Div> {
         .line_height(px(LINE_HEIGHT))
 }
 
-fn unified(rows: &[Row]) -> impl IntoElement {
+fn unified(shown: &Shown) -> impl IntoElement {
+    let rows = &shown.rows;
     if rows.is_empty() {
         return message("This version didn't change the note's text.");
     }
@@ -538,7 +571,12 @@ fn unified(rows: &[Row]) -> impl IntoElement {
                             .when_some(fill(line.kind), |d, fill| d.bg(color(fill)))
                             .child(number(Some(line.number)))
                             .child(div().w(px(18.)).flex_none().text_color(color(ink)).child(marker))
-                            .child(div().whitespace_nowrap().pr(px(20.)).child(line.text.clone()))
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .pr(px(20.))
+                                    .child(super::review::styled(&line.text, shown.runs(line))),
+                            )
                             .into_any_element()
                     }
                 })),
@@ -546,7 +584,7 @@ fn unified(rows: &[Row]) -> impl IntoElement {
         .into_any_element()
 }
 
-fn half(line: &Option<Line>) -> impl IntoElement {
+fn half(shown: &Shown, line: &Option<Line>) -> impl IntoElement {
     div()
         .flex_1()
         .min_w_0()
@@ -561,11 +599,11 @@ fn half(line: &Option<Line>) -> impl IntoElement {
                 .overflow_hidden()
                 .text_ellipsis()
                 .pr(px(12.))
-                .child(line.as_ref().map(|l| l.text.clone()).unwrap_or_default()),
+                .children(line.as_ref().map(|l| super::review::styled(&l.text, shown.runs(l)))),
         )
 }
 
-fn side_by_side(pairs: &[Pair]) -> impl IntoElement {
+fn side_by_side(shown: &Shown, pairs: &[Pair]) -> impl IntoElement {
     if pairs.is_empty() {
         return message("This version didn't change the note's text.");
     }
@@ -587,9 +625,9 @@ fn side_by_side(pairs: &[Pair]) -> impl IntoElement {
                                 right.as_ref().map_or("", |l| l.text.as_str())
                             ))
                             .flex()
-                            .child(half(left))
+                            .child(half(shown, left))
                             .child(div().w(px(1.)).flex_none().bg(color(HAIRLINE)))
-                            .child(half(right))
+                            .child(half(shown, right))
                             .into_any_element(),
                     }
                 })),

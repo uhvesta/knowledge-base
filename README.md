@@ -40,8 +40,8 @@ A vault is a folder of markdown files in a git repository, with a `.kb/` folder 
 - **To-dos:** any note can carry an optional checklist, kept as `- [ ]` lines under its `## Todo` heading. `kb todo add`, `done`, `undo` and `rm` change it, and the app ticks it from the inspector.
 - **The tree** comes from each note's one `parent:` field, and is separate from folders on disk. A parent that would make a loop is refused.
 - **History:** every change is a git commit with an `Actor:` trailer (`cli:<machine>`, or `agent:<name> via cli:<machine>`) and a line in `.kb/events/`.
-- **Comments** are threads on a quoted passage, kept in `.kb/comments/`.
-- **Attachments** are files kept with a note in `.kb/attachments/<note id>/`: a diff, a screenshot, a log, or a web link such as a pull request, which is a small `.url` file. A GitHub pull request reads as `owner/repo #142`. Removing one is a commit like any other, so undoing it, or restoring an earlier version, brings the file back.
+- **Comments** are threads on a quoted passage, kept in `.kb/comments/`. A thread can also sit on lines of code in an attached diff, with the file, the side (old or new) and the lines (`kb comments add <note> --file src/sync.rs --line 10-12 --body …`).
+- **Attachments** are files kept with a note in `.kb/attachments/<note id>/`: a diff, a screenshot, a log, or a web link such as a pull request, which is a small `.url` file. A GitHub pull request reads as `owner/repo #142`. `kb diff <note> --attachment <name>` shows a patch, a code file's last change or a pull request's diff; a pull request's diff is fetched once (with `GH_TOKEN` or `GITHUB_TOKEN` for a private repository) and kept in `.kb/cache/pulls/`. Removing one is a commit like any other, so undoing it, or restoring an earlier version, brings the file back.
 - **Agent limits** live in `.kb/agents.yaml`. Agents can't delete notes, and can be kept out of folders with `deny_paths`.
 
 ## Using `kb`
@@ -153,7 +153,7 @@ The API, for scripts that prefer HTTP to the CLI:
 
 Errors use the same JSON shape and codes as `kb --json`, with HTTP statuses 404, 409, 422, 403 and 400.
 
-The app's own screens come from `GET /api/screens/library`, `/detail?note=`, `/search?q=`, `/revisions?note=` and `/version?note=&at=`, which return what the desktop app reads from the vault.
+The app's own screens come from `GET /api/screens/library`, `/detail?note=`, `/search?q=`, `/revisions?note=`, `/version?note=&at=` and `/attachment-diff?note=&name=&refresh=`, which return what the desktop app reads from the vault.
 
 Release builds of `kb` carry the web app. From a checkout, build it into `target/web` and serve it from there:
 
@@ -180,9 +180,10 @@ The window has the library and the note tree on the left, the note in the middle
 - **⌘K** or **⌘⇧O** (Ctrl K or Ctrl Shift O elsewhere): the palette. Type to jump to a note, `#` for tags, `>` for commands, or a new title to make a note.
 - **⌘⇧P** (Ctrl Shift P elsewhere): the palette, opened straight to its commands, such as **Install agent skills**.
 - **⌘⇧B**: the board, a column per status. Drag a card to change its status, or press **+** on a column to make a note in it. The same notes show as a table.
-- **⌘Y**: the note's history. Each version shows who made it and what it changed, unified, side by side or as the note read then. Filter to your changes, agents' or events such as status changes, then undo one change (keeping the ones after it) or restore a whole version. Both are new commits, so nothing is lost.
+- **⌘Y**: the note's history. Each version shows who made it and what it changed, unified, side by side or as the note read then. Filter to your changes, agents' or events such as status changes, then undo one change (keeping the ones after it) or restore a whole version. Both are new commits, so nothing is lost. Above the versions, **Edits** is a small tree of the note's edits in the app this session (in Source, Source preview and task ticks): undo then edit again and the undone edits stay on their own branch. Click any edit to go back to it; that saves its text as a new version, so again nothing is lost. **⌘Z** and **⌘⇧Z** walk the same tree after an edit in the app (undo to the edit before, redo down the branch last visited), and undo the vault's changes otherwise; inside a text field they undo its typing.
 - **⌘G**: the graph, every note as a dot sized by its links. Pick one to see its card and light up its links, double click to open it, or show only the notes a few links from it. Filter by status, type or tag, show each note's line to its parent, and drag or scroll to move and zoom.
 - **⌘⇧M**: the note's comments. Select text in the note and press **Comment** to start a thread on it; each open thread's passage is highlighted in its own colour, and clicking a highlight picks its thread. Reply, resolve or reopen a thread. Comments are kept with the note in git, so agents read and answer them with `kb comments`.
+- **Reviewing code:** an attached `.diff` or `.patch`, a code file, or a GitHub pull request link opens as a diff of its own: **Review** on an attached diff, or the comment button on a picked attachment in the inspector. Code is highlighted by each file's language, unified or side by side. Drag down the line numbers to pick lines, then press **+** to comment on them; the thread shows under those lines and in the comments panel as `file:line`, and agents read it with `kb comments list`. A pull request's diff is fetched once (with `GH_TOKEN` or `GITHUB_TOKEN` for a private repository) and kept in `.kb/cache/pulls/`; **Fetch again** reads it anew.
 - **The board and table** show every note but archived ones, a column per status. **Last updated** and **Created** switch the order, newest first; the app remembers your pick. A card with a to-do list shows how much of it is done.
 - **The Archive**, at the end of the sidebar's Status list, holds archived notes. Opening one shows it read only, with **Unarchive** to bring it back; nothing else shows them.
 - **Drag** a note in the sidebar onto another note to put it under that note, or onto the **Notes** heading (or the space under the tree) to move it to the top level. A note can't go under one of its own children. This works in the web app too.

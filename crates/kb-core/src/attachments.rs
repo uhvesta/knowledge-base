@@ -10,6 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod code;
+
 /// Where attachments live, relative to the vault root.
 pub const ATTACHMENTS_DIR: &str = ".kb/attachments";
 

@@ -11,11 +11,13 @@ mod board;
 mod comments;
 mod copy;
 mod edit;
+mod edits;
 mod graph;
 mod history;
 mod inspector;
 mod note;
 mod palette;
+mod review;
 mod sidebar;
 #[cfg(not(target_family = "wasm"))]
 pub mod welcome;
@@ -270,6 +272,8 @@ pub struct Workspace {
     shown: Option<history::Shown>,
     /// The graph's notes and their places.
     laid: Option<graph::Laid>,
+    /// The attached diff open on its own screen.
+    review: Option<review::Shown>,
     /// The graph's open filter menu.
     graph_menu: Option<graph::Menu>,
     /// Where a drag on the graph last was, and whether it has moved.
@@ -385,6 +389,7 @@ impl Workspace {
             parsed: None,
             shown: None,
             laid: None,
+            review: None,
             graph_menu: None,
             graph_drag: None,
             selection: None,
@@ -670,9 +675,12 @@ impl Workspace {
             let body = kb_core::Note::parse(&version.after)
                 .map(|n| n.body().to_string())
                 .unwrap_or_else(|_| version.after.clone());
+            let lines = |text: &str| crate::syntax::by_line(text, &crate::syntax::highlight("markdown", text));
             self.shown = Some(history::Shown {
                 commit: version.commit.clone(),
                 rows: Rc::new(crate::diff::unified(&version.before, &version.after)),
+                before: Rc::new(lines(&version.before)),
+                after: Rc::new(lines(&version.after)),
                 blocks: Rc::new(markdown::parse(&body)),
             });
         }
@@ -806,7 +814,7 @@ impl Workspace {
 impl Workspace {
     /// Shows or hides the open note's comments.
     pub fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read(|s| s.route) != Route::Note {
+        if !matches!(self.read(|s| s.route), Route::Note | Route::Diff) {
             self.send(Action::ShowNote, cx);
             if self.read(|s| s.comments.open) {
                 return;
@@ -850,6 +858,11 @@ impl Workspace {
             return;
         };
         self.send(Action::StartComment(quote), cx);
+        self.open_composer(window, cx);
+    }
+
+    /// Opens the field for the comment just started, focused.
+    fn open_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a comment"));
         input.update(cx, |input, cx| input.focus(window, cx));
         let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
@@ -1047,6 +1060,8 @@ struct SourceEditor {
     /// is read back: a read that comes back with one of these started
     /// before that save.
     earlier: Vec<String>,
+    /// The edit tree's count of steps back, as last taken into the field.
+    jumps: u64,
     input: Entity<TextareaState>,
     /// The save that waits for typing to pause.
     pending: Option<Task<()>>,
@@ -1078,6 +1093,27 @@ impl Workspace {
             }
             return;
         };
+        // A step through the edit tree puts its text in the field at once.
+        let jumped = self
+            .store
+            .with_state(|s| s.edits.get(&note).map(|t| (t.jumps, t.nodes[t.current].text.clone())));
+        if let Some(editor) = self.source.as_mut()
+            && editor.note == note
+            && let Some((jumps, text)) = jumped
+            && jumps != editor.jumps
+        {
+            editor.jumps = jumps;
+            editor.pending = None;
+            if text != editor.saved {
+                let before = std::mem::replace(&mut editor.saved, text.clone());
+                editor.earlier.push(before);
+                if editor.earlier.len() > EARLIER {
+                    editor.earlier.remove(0);
+                }
+                editor.input.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+            return;
+        }
         if let Some(editor) = self.source.as_mut()
             && editor.note == note
         {
@@ -1121,8 +1157,10 @@ impl Workspace {
             _ => {}
         });
         input.update(cx, |input, cx| input.focus(window, cx));
+        let jumps = self.store.with_state(|s| s.edits.get(&note).map_or(0, |t| t.jumps));
         self.source = Some(SourceEditor {
             note,
+            jumps,
             earlier: Vec::new(),
             saved: text,
             input,
@@ -1214,6 +1252,7 @@ impl Render for Workspace {
         let blocks = self.blocks();
         self.shown();
         self.laid();
+        self.sync_review(cx);
         // Drawn from the state where it is: a copy of it, every note in the
         // library included, on every frame, is a frame's worth of time on
         // its own with thousands of notes.
@@ -1239,6 +1278,10 @@ impl Workspace {
                 history::view(state, history, self.shown.as_ref(), cx).into_any_element()
             }
             (Route::Board, _) => board::view(state, cx).into_any_element(),
+            (Route::Diff, _) if state.review.is_some() => match &state.review {
+                Some(open) => review::view(state, open, self.review.as_ref(), cx).into_any_element(),
+                None => div().into_any_element(),
+            },
             _ => {
                 let picked = state.comments.picked.as_deref();
                 let marks = match (&blocks, state.open_detail()) {
@@ -1352,19 +1395,22 @@ impl Workspace {
                     .min_h_0()
                     .children(self.sidebar_slot(state, cx))
                     .child(main)
-                    .when(state.comments.open && state.route == Route::Note, |d| {
-                        d.when_some(state.open_detail(), |d, detail| {
-                            d.child(comments::view(
-                                state,
-                                detail,
-                                self.comment_input.as_ref().map(|(input, _)| input),
-                                self.reply_input
-                                    .as_ref()
-                                    .map(|(thread, input, _)| (thread.as_str(), input)),
-                                cx,
-                            ))
-                        })
-                    })
+                    .when(
+                        state.comments.open && matches!(state.route, Route::Note | Route::Diff),
+                        |d| {
+                            d.when_some(state.open_detail(), |d, detail| {
+                                d.child(comments::view(
+                                    state,
+                                    detail,
+                                    self.comment_input.as_ref().map(|(input, _)| input),
+                                    self.reply_input
+                                        .as_ref()
+                                        .map(|(thread, input, _)| (thread.as_str(), input)),
+                                    cx,
+                                ))
+                            })
+                        },
+                    )
                     .when(
                         state.inspector && !state.comments.open && state.route == Route::Note,
                         |d| {
@@ -1660,6 +1706,16 @@ fn titlebar(
             ),
             _ => ("History".into(), String::new()),
         },
+        Route::Diff => match (state.selected_row(), &state.review) {
+            (Some(row), Some(review)) => {
+                let label = state
+                    .open_detail()
+                    .and_then(|d| d.attachments.iter().find(|a| a.name == review.name))
+                    .map_or_else(|| review.name.clone(), |a| a.label());
+                (row.summary.title.clone(), format!("Review · {label}"))
+            }
+            _ => ("Review".into(), String::new()),
+        },
         Route::Note => match (state.selected_row(), &state.library) {
             (Some(row), Some(library)) => {
                 let trail = ancestors(&library.tree, &row.summary.id);
@@ -1827,7 +1883,7 @@ fn titlebar(
                 "show-comments",
                 "comment",
                 "Comments",
-                state.comments.open && state.route == Route::Note,
+                state.comments.open && matches!(state.route, Route::Note | Route::Diff),
                 cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)),
             ))
         })

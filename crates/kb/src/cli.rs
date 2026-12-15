@@ -222,10 +222,20 @@ pub(crate) enum Command {
         limit: usize,
     },
     /// Show what changed in a note since a commit, or in its last commit.
+    /// With --attachment, an attached file as a diff: a .diff or .patch as
+    /// it is, a code file's change, or a GitHub pull request's diff
+    /// (fetched once, with GH_TOKEN or GITHUB_TOKEN for a private one, and
+    /// read from the vault's cache after).
     Diff {
         note: String,
         #[arg(long, value_name = "COMMIT")]
         at: Option<String>,
+        /// An attachment's name, or a pull request as `owner/repo #12`.
+        #[arg(long, value_name = "NAME")]
+        attachment: Option<String>,
+        /// Fetch a pull request's diff again rather than read the cache.
+        #[arg(long, requires = "attachment")]
+        refresh: bool,
     },
     /// Bring back a note as it was at a commit, as a new commit.
     Restore {
@@ -464,12 +474,25 @@ pub(crate) enum CommentsCommand {
     },
     /// One thread with its quote and replies.
     Show { thread: String },
-    /// Start a thread on a passage of a note.
+    /// Start a thread on a passage of a note, or with --file and --line on
+    /// lines of code in one of its attached diffs (see `kb diff --attachment`).
     Add {
         note: String,
         /// The exact text the comment is about.
-        #[arg(long, required = true)]
-        quote: String,
+        #[arg(long, required_unless_present = "file", conflicts_with = "file")]
+        quote: Option<String>,
+        /// A file in an attached diff, by its path or the end of it.
+        #[arg(long, requires = "line")]
+        file: Option<String>,
+        /// The line, or lines as N-M, numbered as on --side.
+        #[arg(long, value_name = "N[-M]", requires = "file")]
+        line: Option<String>,
+        /// Which side of the diff the lines are numbered on.
+        #[arg(long, value_name = "old|new", default_value = "new", requires = "file")]
+        side: String,
+        /// The attachment the diff is in, when more than one shows the file.
+        #[arg(long, value_name = "NAME", requires = "file")]
+        attachment: Option<String>,
         /// The comment, or `-` to read it from stdin.
         #[arg(long, required = true)]
         body: String,
