@@ -66,11 +66,23 @@ pub fn view(state: &State, history: &History, shown: Option<&Shown>, cx: &mut Co
         .flex()
         .flex_1()
         .min_w_0()
-        .child(list(history, me, &title, cx))
+        .child(list(
+            history,
+            super::edits::section(&history.note, state.edits.get(&history.note), cx),
+            me,
+            &title,
+            cx,
+        ))
         .child(change(history, shown, &title, cx))
 }
 
-fn list(history: &History, me: &str, title: &str, cx: &mut Context<Workspace>) -> impl IntoElement {
+fn list(
+    history: &History,
+    edits: Option<AnyElement>,
+    me: &str,
+    title: &str,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     let now = format::now();
     let total = history.revisions.as_ref().map_or(0, Vec::len);
     let rows: Vec<AnyElement> = history
@@ -88,6 +100,7 @@ fn list(history: &History, me: &str, title: &str, cx: &mut Context<Workspace>) -
         .flex_col()
         .border_r_1()
         .border_color(color(HAIRLINE))
+        .children(edits)
         .child(
             div()
                 .flex()
@@ -100,7 +113,7 @@ fn list(history: &History, me: &str, title: &str, cx: &mut Context<Workspace>) -
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(14.))
-                        .child("History"),
+                        .child("Versions"),
                 )
                 .child(
                     div()

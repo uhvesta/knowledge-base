@@ -11,6 +11,7 @@ mod board;
 mod comments;
 mod copy;
 mod edit;
+mod edits;
 mod graph;
 mod history;
 mod inspector;
@@ -1059,6 +1060,8 @@ struct SourceEditor {
     /// is read back: a read that comes back with one of these started
     /// before that save.
     earlier: Vec<String>,
+    /// The edit tree's count of steps back, as last taken into the field.
+    jumps: u64,
     input: Entity<TextareaState>,
     /// The save that waits for typing to pause.
     pending: Option<Task<()>>,
@@ -1090,6 +1093,27 @@ impl Workspace {
             }
             return;
         };
+        // A step through the edit tree puts its text in the field at once.
+        let jumped = self
+            .store
+            .with_state(|s| s.edits.get(&note).map(|t| (t.jumps, t.nodes[t.current].text.clone())));
+        if let Some(editor) = self.source.as_mut()
+            && editor.note == note
+            && let Some((jumps, text)) = jumped
+            && jumps != editor.jumps
+        {
+            editor.jumps = jumps;
+            editor.pending = None;
+            if text != editor.saved {
+                let before = std::mem::replace(&mut editor.saved, text.clone());
+                editor.earlier.push(before);
+                if editor.earlier.len() > EARLIER {
+                    editor.earlier.remove(0);
+                }
+                editor.input.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+            return;
+        }
         if let Some(editor) = self.source.as_mut()
             && editor.note == note
         {
@@ -1133,8 +1157,10 @@ impl Workspace {
             _ => {}
         });
         input.update(cx, |input, cx| input.focus(window, cx));
+        let jumps = self.store.with_state(|s| s.edits.get(&note).map_or(0, |t| t.jumps));
         self.source = Some(SourceEditor {
             note,
+            jumps,
             earlier: Vec::new(),
             saved: text,
             input,

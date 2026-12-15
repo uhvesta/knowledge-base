@@ -712,7 +712,80 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
                 && gutter(window, "Original", 41).is_some()
         });
         screen.shoot(snapshots, "review-split");
+
+        // Edits made in the app, one of them undone and edited over: the
+        // history shows them as a tree, beside the versions.
+        open_note(screen, "Sync engine design");
+        screen.click("view-preview");
+        screen.until("source preview", |window, _| window.try_find("note-end").is_some());
+        let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+        tick(screen, "push interval");
+        let first = tick(screen, "Merge frontmatter") - 1;
+        screen.act(|window, cx| window.press(undo, cx));
+        let workspace = screen.workspace.clone();
+        screen.until("the undo", |_, cx| {
+            workspace.read(cx).read(|s| {
+                tree(s).is_some_and(|t| {
+                    t.current == first && s.open_detail().is_some_and(|d| d.source == t.nodes[first].text)
+                })
+            })
+        });
+        let last = tick(screen, "gitoxide");
+        screen.click("show-history");
+        screen.until("the edits", |window, _| {
+            window.try_find(("edit", last)).is_some() && window.try_find(("diff-line", 1usize)).is_some()
+        });
+        screen.shoot(snapshots, "history-edits");
     }
+}
+
+/// Opens a note by its title from the palette.
+fn open_note(screen: &mut Screen, title: &'static str) {
+    screen.click("search");
+    screen.act(|window, cx| window.input(title, cx));
+    screen.until("the note in the palette", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l.contains(title)))
+            .unwrap_or(false)
+    });
+    screen.act(|window, cx| window.press("enter", cx));
+    screen.until("the note", |window, _| {
+        window.try_find("note-title").is_some_and(|t| t.label() == Some(title))
+    });
+}
+
+/// The open note's edit tree.
+fn tree(state: &kb_app::model::State) -> Option<&kb_app::edits::EditTree> {
+    state.edits.get(&state.open_detail()?.view.note.id)
+}
+
+/// Ticks the task with these words in source preview, and waits for the
+/// edit tree to take the edit: its node's index.
+fn tick(screen: &mut Screen, words: &str) -> usize {
+    let workspace = screen.workspace.clone();
+    let node = screen
+        .cx
+        .update(|cx| workspace.read(cx).read(|s| tree(s).map_or(0, |t| t.nodes.len())));
+    screen.act(|window, cx| {
+        let task = (0..200usize)
+            .map(|line| gpui_kit::SharedString::from(format!("task-{line}")))
+            .find(|id| {
+                window
+                    .try_find(id.clone())
+                    .and_then(|t| t.label().map(|l| l.contains(words)))
+                    .unwrap_or(false)
+            })
+            .expect("the task");
+        window.click(task, cx)
+    });
+    screen.until("the edit", |_, cx| {
+        workspace.read(cx).read(|s| {
+            tree(s)
+                .is_some_and(|t| t.current == node && s.open_detail().is_some_and(|d| d.source == t.nodes[node].text))
+        })
+    });
+    node
 }
 
 /// The line-number cell of `line` on one side of the review's diff.

@@ -334,6 +334,8 @@ pub struct State {
     pub history: Option<History>,
     /// The attached diff open on its own screen.
     pub review: Option<Review>,
+    /// Each note's edits in the app this session, by note id.
+    pub edits: BTreeMap<String, crate::edits::EditTree>,
     pub graph: GraphView,
     pub comments: CommentsView,
     /// How the open note shows: rendered to read and comment on, as source
@@ -646,6 +648,7 @@ impl Default for State {
             opening: None,
             history: None,
             review: None,
+            edits: BTreeMap::new(),
             graph: GraphView::default(),
             comments: CommentsView::default(),
             mode: NoteMode::Rendered,
@@ -660,6 +663,14 @@ impl Default for State {
 }
 
 impl State {
+    /// The open note and its edit tree, when the undo keys walk the tree:
+    /// after an edit in the app, or a step through the tree.
+    pub fn walking(&self) -> Option<(String, &crate::edits::EditTree)> {
+        let id = self.open_detail()?.view.note.id.clone();
+        let tree = self.edits.get(&id).filter(|t| t.active)?;
+        Some((id, tree))
+    }
+
     /// The parts of the layout kept between runs.
     pub fn layout(&self) -> Layout {
         Layout {
@@ -800,6 +811,12 @@ pub enum Action {
     UndoChange,
     /// Puts back the change the last undo took out.
     RedoChange,
+    /// Goes back to one of a note's edits this session: its text becomes
+    /// the note's newest version.
+    JumpToEdit {
+        note: String,
+        node: usize,
+    },
     /// An undo made this commit, which a redo can revert.
     ChangeUndone(Result<String, String>),
     /// A redo went through, or didn't.
@@ -1816,6 +1833,14 @@ impl Reducer for App {
                         })
                     })
                     .collect();
+                match state.edits.get_mut(&id) {
+                    Some(tree) => tree.observe(&detail.source),
+                    None => {
+                        state
+                            .edits
+                            .insert(id.clone(), crate::edits::EditTree::new(&detail.source));
+                    }
+                }
                 state.detail = Some(detail);
                 Effect::merge(images)
             }
@@ -2078,7 +2103,12 @@ impl Reducer for App {
                 }
                 self.keep(state)
             }
-            Action::SaveSource { note, text } => self.reduce(state, Action::Apply(Op::Write { note, text })),
+            Action::SaveSource { note, text } => {
+                if let Some(tree) = state.edits.get_mut(&note) {
+                    tree.edited(crate::edits::EditKind::Source);
+                }
+                self.reduce(state, Action::Apply(Op::Write { note, text }))
+            }
             Action::PostComment(body) => {
                 let body = body.trim().to_string();
                 let Some(note) = state.open_detail().map(|d| d.view.note.id.clone()) else {
@@ -2183,6 +2213,9 @@ impl Reducer for App {
                     return Effect::none();
                 };
                 detail.view.body = body.clone();
+                if let Some(tree) = state.edits.get_mut(&id) {
+                    tree.edited(crate::edits::EditKind::Task);
+                }
                 self.reduce(state, Action::Apply(Op::WriteBody { note: id, body }))
             }
             Action::EditBlock {
@@ -2205,6 +2238,9 @@ impl Reducer for App {
                     return Effect::none();
                 }
                 detail.view.body = body.clone();
+                if let Some(tree) = state.edits.get_mut(&note) {
+                    tree.edited(crate::edits::EditKind::Block);
+                }
                 self.reduce(state, Action::Apply(Op::WriteBody { note, body }))
             }
             Action::Apply(op) => {
@@ -2225,6 +2261,23 @@ impl Reducer for App {
                     }
                     Action::Applied(Ok(()))
                 })
+            }
+            Action::UndoChange if let Some((note, tree)) = state.walking() => match tree.undo_target() {
+                Some(node) => self.reduce(state, Action::JumpToEdit { note, node }),
+                None => Effect::none(),
+            },
+            Action::RedoChange if let Some((note, tree)) = state.walking() => match tree.redo_target() {
+                Some(node) => self.reduce(state, Action::JumpToEdit { note, node }),
+                None => Effect::none(),
+            },
+            Action::JumpToEdit { note, node } => {
+                if state.read_only() {
+                    return Effect::none();
+                }
+                let Some(text) = state.edits.get_mut(&note).and_then(|tree| tree.jump(node)) else {
+                    return Effect::none();
+                };
+                self.reduce(state, Action::Apply(Op::Write { note, text }))
             }
             Action::UndoChange => {
                 let backend = self.backend.clone();
@@ -2299,6 +2352,9 @@ impl Reducer for App {
             }
             Action::Applied(Err(error)) => {
                 state.attaching.clear();
+                for tree in state.edits.values_mut() {
+                    tree.failed();
+                }
                 state.error = Some(error);
                 state.opening = None;
                 // Put back what was shown ahead of the write.
