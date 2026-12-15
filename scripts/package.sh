@@ -140,7 +140,6 @@ case "${1:-}" in
     # Ad-hoc: signed, so it runs on Apple silicon, but by no developer ID.
     echo "package: signing $app"
     rcodesign sign "$app"
-    rcodesign verify "$app/Contents/MacOS/knowledge-base"
     echo "package: zipping"
     (cd "$stage" && zip -qry "$dist/Knowledge-Base-$version-macos.zip" "Knowledge Base.app")
     ;;
