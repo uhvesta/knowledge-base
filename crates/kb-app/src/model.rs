@@ -53,6 +53,8 @@ pub enum Route {
     Board,
     History,
     Graph,
+    /// An attached diff on a screen of its own, to read and comment on.
+    Diff,
 }
 
 /// Whether the graph shows the whole vault or the notes around one.
@@ -250,6 +252,32 @@ pub enum Pick {
     Url,
 }
 
+/// The open note's attached diff on its own screen: a patch, a code file's
+/// last change, or a pull request.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Review {
+    pub note: String,
+    /// The attachment, by name.
+    pub name: String,
+    /// The diff, once it's read.
+    pub diff: Option<kb_core::attachments::code::AttachmentDiff>,
+    /// It's being read, or fetched again.
+    pub loading: bool,
+    /// Shown side by side rather than unified.
+    pub split: bool,
+    /// The lines to bring into view: a thread's, once it's picked.
+    pub focus: Option<kb_core::CodeAnchor>,
+}
+
+impl Review {
+    /// The lines of the diff at `anchor`, as one quote.
+    pub fn quote(&self, anchor: &kb_core::CodeAnchor) -> Option<String> {
+        let files = kb_core::attachments::code::parse_diff(&self.diff.as_ref()?.text);
+        let file = kb_core::attachments::code::find_file(&files, &anchor.path).ok()?;
+        file.lines(anchor.side, anchor.start, anchor.end)
+    }
+}
+
 /// The comments panel beside a note.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommentsView {
@@ -261,6 +289,9 @@ pub struct CommentsView {
     pub picked: Option<String>,
     /// A passage chosen for a new comment, until it's posted or dropped.
     pub quote: Option<String>,
+    /// The lines of an attached diff the new comment is on, when it's on
+    /// code rather than the note's text.
+    pub code: Option<kb_core::CodeAnchor>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -301,6 +332,8 @@ pub struct State {
     /// A note being made, by title, to open once it's read.
     pub opening: Option<String>,
     pub history: Option<History>,
+    /// The attached diff open on its own screen.
+    pub review: Option<Review>,
     pub graph: GraphView,
     pub comments: CommentsView,
     /// How the open note shows: rendered to read and comment on, as source
@@ -612,6 +645,7 @@ impl Default for State {
             sort: Sort::Updated,
             opening: None,
             history: None,
+            review: None,
             graph: GraphView::default(),
             comments: CommentsView::default(),
             mode: NoteMode::Rendered,
@@ -864,6 +898,19 @@ pub enum Action {
         name: String,
     },
     ImageLoaded(String, Result<Vec<u8>, String>),
+    /// Opens an attachment of the open note as a diff on its own screen.
+    ShowDiff(String),
+    /// Fetches the open pull request's diff again.
+    RefreshDiff,
+    DiffLoaded {
+        note: String,
+        name: String,
+        diff: Result<kb_core::attachments::code::AttachmentDiff, String>,
+    },
+    /// Shows the open diff side by side (true) or unified.
+    SplitReview(bool),
+    /// Starts a comment on lines of the open diff.
+    StartCodeComment(kb_core::CodeAnchor),
 }
 
 /// What the palette can do besides opening a note.
@@ -1410,6 +1457,15 @@ impl App {
         .cancellable("version", true)
     }
 
+    fn attachment_diff(&self, note: String, name: String, refresh: bool) -> Effect<Action> {
+        let backend = self.backend.clone();
+        Effect::future(async move {
+            let diff = backend.attachment_diff(note.clone(), name.clone(), refresh).await;
+            Action::DiffLoaded { note, name, diff }
+        })
+        .cancellable("attachment-diff", true)
+    }
+
     /// Selects the newest listed version if the selected one isn't listed.
     fn keep_listed(&self, state: &mut State) -> Effect<Action> {
         let me = state.library.as_ref().map(|l| l.actor.clone()).unwrap_or_default();
@@ -1445,6 +1501,7 @@ impl App {
         if changed {
             state.comments.picked = None;
             state.comments.quote = None;
+            state.comments.code = None;
         }
         state.selected = Some(id.clone());
         if changed || state.open_detail().is_none() {
@@ -1869,6 +1926,7 @@ impl Reducer for App {
                 state.comments.open = !state.comments.open;
                 if !state.comments.open {
                     state.comments.quote = None;
+                    state.comments.code = None;
                 }
                 Effect::none()
             }
@@ -1877,14 +1935,31 @@ impl Reducer for App {
                 Effect::none()
             }
             Action::PickThread(thread) => {
+                let mut code = None;
                 if let Some(id) = &thread {
                     state.comments.open = true;
-                    if let Some(found) = state.open_detail().and_then(|d| d.threads.iter().find(|t| &t.id == id)) {
-                        state.comments.resolved = found.state == ThreadState::Resolved;
+                    let found = state
+                        .open_detail()
+                        .and_then(|d| d.threads.iter().find(|t| &t.id == id))
+                        .map(|t| (t.state == ThreadState::Resolved, t.code.clone()));
+                    if let Some((resolved, anchor)) = found {
+                        state.comments.resolved = resolved;
+                        code = anchor;
                     }
                 }
                 state.comments.picked = thread;
-                Effect::none()
+                // A thread on code opens its diff at its lines.
+                let Some(anchor) = code else {
+                    return Effect::none();
+                };
+                let Some(name) = anchor.attachment.clone() else {
+                    return Effect::none();
+                };
+                let effect = self.reduce(state, Action::ShowDiff(name));
+                if let Some(review) = &mut state.review {
+                    review.focus = Some(anchor);
+                }
+                effect
             }
             Action::StartComment(quote) => {
                 let quote = quote.trim().to_string();
@@ -1895,10 +1970,97 @@ impl Reducer for App {
                 state.comments.resolved = false;
                 state.comments.picked = None;
                 state.comments.quote = Some(quote);
+                state.comments.code = None;
+                Effect::none()
+            }
+            Action::StartCodeComment(mut anchor) => {
+                if state.open_detail().is_none() || state.read_only() || state.route != Route::Diff {
+                    return Effect::none();
+                }
+                let Some(review) = state
+                    .review
+                    .as_ref()
+                    .filter(|r| Some(&r.note) == state.selected.as_ref())
+                else {
+                    return Effect::none();
+                };
+                if anchor.start > anchor.end {
+                    std::mem::swap(&mut anchor.start, &mut anchor.end);
+                }
+                anchor.attachment = Some(review.name.clone());
+                let Some(quote) = review.quote(&anchor) else {
+                    return Effect::none();
+                };
+                state.comments.open = true;
+                state.comments.resolved = false;
+                state.comments.picked = None;
+                state.comments.quote = Some(quote);
+                state.comments.code = Some(anchor);
+                Effect::none()
+            }
+            Action::ShowDiff(name) => {
+                let Some(note) = state.selected.clone() else {
+                    return Effect::none();
+                };
+                state.route = Route::Diff;
+                // A review is for commenting, so its comments show beside it.
+                state.comments.open = true;
+                if state.comments.code.is_none() {
+                    state.comments.quote = None;
+                }
+                match &mut state.review {
+                    Some(review) if review.note == note && review.name == name => {
+                        review.focus = None;
+                        if review.diff.is_some() || review.loading {
+                            return Effect::none();
+                        }
+                        review.loading = true;
+                    }
+                    _ => {
+                        state.comments.quote = None;
+                        state.comments.code = None;
+                        state.review = Some(Review {
+                            note: note.clone(),
+                            name: name.clone(),
+                            loading: true,
+                            ..Review::default()
+                        });
+                    }
+                }
+                self.attachment_diff(note, name, false)
+            }
+            Action::RefreshDiff => {
+                let Some(review) = &mut state.review else {
+                    return Effect::none();
+                };
+                review.loading = true;
+                self.attachment_diff(review.note.clone(), review.name.clone(), true)
+            }
+            Action::DiffLoaded { note, name, diff } => {
+                let Some(review) = state.review.as_mut().filter(|r| r.note == note && r.name == name) else {
+                    return Effect::none();
+                };
+                review.loading = false;
+                match diff {
+                    Ok(diff) => {
+                        review.diff = Some(diff);
+                        if !state.load_failed {
+                            state.error = None;
+                        }
+                    }
+                    Err(error) => state.error = Some(error),
+                }
+                Effect::none()
+            }
+            Action::SplitReview(split) => {
+                if let Some(review) = &mut state.review {
+                    review.split = split;
+                }
                 Effect::none()
             }
             Action::CancelComment => {
                 state.comments.quote = None;
+                state.comments.code = None;
                 Effect::none()
             }
             Action::SetMode(mode) => {
@@ -1906,6 +2068,7 @@ impl Reducer for App {
                 if mode != NoteMode::Rendered {
                     state.route = Route::Note;
                     state.comments.quote = None;
+                    state.comments.code = None;
                 }
                 Effect::none()
             }
@@ -1927,6 +2090,9 @@ impl Reducer for App {
                 let Some(quote) = state.comments.quote.take() else {
                     return Effect::none();
                 };
+                if let Some(at) = state.comments.code.take() {
+                    return self.reduce(state, Action::Apply(Op::CodeComment { note, at, body }));
+                }
                 self.reduce(state, Action::Apply(Op::Comment { note, quote, body }))
             }
             Action::ReplyTo { thread, body } => {

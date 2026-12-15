@@ -15,6 +15,7 @@ pub mod local;
 pub mod markdown;
 pub mod model;
 pub mod remote;
+pub mod syntax;
 pub mod theme;
 pub mod ui;
 #[cfg(not(target_family = "wasm"))]

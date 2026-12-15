@@ -854,7 +854,10 @@ pub(super) fn marks(
     let texts: Vec<Option<String>> = blocks.iter().map(|b| block_spans(b).map(plain)).collect();
     let hues = thread_hues(threads);
     let mut marks: HashMap<usize, Vec<Mark>> = HashMap::new();
-    for thread in threads.iter().filter(|t| t.state == ThreadState::Open) {
+    for thread in threads
+        .iter()
+        .filter(|t| t.state == ThreadState::Open && t.code.is_none())
+    {
         let Some(hue) = hues.get(&thread.id).copied() else {
             continue;
         };

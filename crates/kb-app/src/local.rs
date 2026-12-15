@@ -6,7 +6,7 @@ use std::sync::Arc;
 use kb_core::ops::{Op, apply};
 use kb_core::{Actor, SearchHit, Vault, screens};
 
-use crate::backend::{Backend, Detail, Library, Reply, Revision, Version};
+use crate::backend::{AttachmentDiff, Backend, Detail, Library, Reply, Revision, Version};
 use crate::model::Layout;
 
 #[derive(Clone)]
@@ -16,6 +16,8 @@ pub struct LocalBackend {
     /// Where "Install agent skills" installs; this user's home folder
     /// unless set.
     skills_home: Option<kb_core::skills::Home>,
+    /// What fetches a pull request's diff: the web, unless set.
+    fetch: Arc<dyn kb_core::attachments::code::Fetch>,
 }
 
 impl LocalBackend {
@@ -24,6 +26,15 @@ impl LocalBackend {
             root: Arc::new(root),
             actor,
             skills_home: None,
+            fetch: Arc::new(kb_core::attachments::code::Web),
+        }
+    }
+
+    /// Fetches pull requests' diffs with `fetch` rather than from the web.
+    pub fn with_fetch(self, fetch: impl kb_core::attachments::code::Fetch + 'static) -> LocalBackend {
+        LocalBackend {
+            fetch: Arc::new(fetch),
+            ..self
         }
     }
 
@@ -93,6 +104,11 @@ impl Backend for LocalBackend {
 
     fn attachment(&self, note: String, name: String) -> Reply<Vec<u8>> {
         self.run(move |vault| vault.read_attachment(&note, &name))
+    }
+
+    fn attachment_diff(&self, note: String, name: String, refresh: bool) -> Reply<AttachmentDiff> {
+        let fetch = self.fetch.clone();
+        self.run(move |vault| vault.attachment_diff(&note, &name, None, Some(fetch.as_ref()), refresh))
     }
 
     fn layout(&self) -> Option<Layout> {

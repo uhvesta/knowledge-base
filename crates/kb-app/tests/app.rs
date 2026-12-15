@@ -2578,3 +2578,131 @@ fn the_palette_compacts_lines_selected_in_the_source(cx: &mut TestAppContext) {
             .is_some_and(|t| t.contains("|blocked by:: Conflict resolution spike}}"))
     });
 }
+
+/// The line-number cell of `line` on one side of the review's diff.
+fn gutter(window: &Window, side: &str, line: usize) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    let wanted = format!("Select {side} line {line}");
+    (0..200usize)
+        .flat_map(|ix| window.find_all(("line", ix)))
+        .find(|e| e.label() == Some(wanted.as_str()))
+        .map(|e| e.bounds())
+}
+
+/// Opens the spike's attached patch on the review screen.
+fn review_patch(cx: &mut TestAppContext) -> Harness {
+    let app = open(cx);
+    open_spike(&app, cx);
+    app.act(cx, |window, cx| window.click("review-frontmatter-merge.diff", cx));
+    app.until(cx, "the review", |window, _| {
+        window.try_find("review-code").is_some() && gutter(window, "Modified", 43).is_some()
+    });
+    app
+}
+
+#[gpui_kit::test]
+fn a_comment_starts_on_lines_selected_in_a_diff(cx: &mut TestAppContext) {
+    let app = review_patch(cx);
+    app.act(cx, |window, _| {
+        assert_eq!(label(window, "review-title").as_deref(), Some("frontmatter-merge.diff"));
+        // The comments panel opens with the review, empty for this file.
+        assert!(window.try_find("comments-open").is_some());
+    });
+    // Drag down the new side's line numbers, from 42 to 44.
+    let (from, to) = app.act(cx, |window, _| {
+        let from = gutter(window, "Modified", 42).unwrap();
+        let to = gutter(window, "Modified", 44).unwrap();
+        (from.center(), to.center())
+    });
+    app.act(cx, |window, cx| window.drag(from, to, cx));
+    // The button at the selection's end starts the comment.
+    let add = app.act(cx, |window, _| {
+        (0..200usize)
+            .flat_map(|ix| window.find_all(("add-annotation", ix)))
+            .filter(|e| e.label() == Some("Add annotation to line 44"))
+            .min_by_key(|e| f32::from((e.bounds().center().y - to.y).abs()) as i64)
+            .map(|e| e.bounds().center())
+            .expect("the add button")
+    });
+    app.act(cx, |window, cx| window.drag(add, add, cx));
+    app.until(cx, "the new comment", |window, _| {
+        window.try_find("comment-input").is_some()
+    });
+    let quote = app.act(cx, |window, _| label(window, "new-comment").unwrap());
+    assert!(quote.starts_with("        let v = match"), "{quote}");
+    assert_eq!(quote.lines().count(), 3, "{quote}");
+    app.act(cx, |window, cx| {
+        window.input("Does this keep the order of the list?", cx);
+        window.press("enter", cx);
+    });
+    let title = "Conflict resolution spike";
+    app.until(cx, "the thread to be saved", |_, _| {
+        threads(&app, title).iter().any(|t| t.code.is_some())
+    });
+    let thread = threads(&app, title).into_iter().find(|t| t.code.is_some()).unwrap();
+    let code = thread.code.clone().unwrap();
+    assert_eq!(code.path, "src/merge.rs");
+    assert_eq!(code.side, kb_core::Side::New);
+    assert_eq!((code.start, code.end), (42, 44));
+    assert_eq!(code.attachment.as_deref(), Some("frontmatter-merge.diff"));
+    assert!(thread.quote.contains("let v = match"), "{}", thread.quote);
+    assert_eq!(thread.comments[0].body, "Does this keep the order of the list?");
+    // It shows in the panel, and under the line it's on.
+    app.until(cx, "its card and the inline thread", |window, _| {
+        window
+            .try_find(SharedString::from(format!("thread-{}", thread.id)))
+            .is_some()
+            && window
+                .try_find(SharedString::from(format!("inline-thread-{}", thread.id)))
+                .is_some()
+            && window.try_find("comment-input").is_none()
+    });
+    // Resolving it inline takes it off the diff.
+    app.act(cx, |window, cx| {
+        window.click(format!("inline-resolve-{}", thread.id), cx)
+    });
+    app.until(cx, "the thread to be resolved", |window, _| {
+        window
+            .try_find(SharedString::from(format!("inline-thread-{}", thread.id)))
+            .is_none()
+    });
+    assert_eq!(
+        threads(&app, title)
+            .into_iter()
+            .find(|t| t.id == thread.id)
+            .unwrap()
+            .state,
+        kb_core::ThreadState::Resolved
+    );
+    // Back to the note: the code thread isn't marked in its text.
+    app.act(cx, |window, cx| window.click("review-back", cx));
+    app.until_open(cx, title);
+}
+
+#[gpui_kit::test]
+fn a_pull_request_reads_as_a_diff_from_the_cache(cx: &mut TestAppContext) {
+    let app = open(cx);
+    open_spike(&app, cx);
+    app.act(cx, |window, cx| window.click("attachment-3", cx));
+    app.until(cx, "the review button", |window, _| {
+        window.try_find("review-attachment-3").is_some()
+    });
+    app.act(cx, |window, cx| window.click("review-attachment-3", cx));
+    app.until(cx, "the pull request's diff", |window, _| {
+        gutter(window, "Modified", 21).is_some()
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(
+            label(window, "review-title").as_deref(),
+            Some("uhvesta/knowledge-base #142")
+        );
+        assert!(window.try_find("review-open").is_some());
+        assert!(window.try_find("review-refresh").is_some());
+    });
+    // Side by side, the old side's lines can be picked too.
+    app.act(cx, |window, cx| window.click("review-split", cx));
+    app.until(cx, "the split view", |window, _| {
+        window
+            .try_find("review-split")
+            .is_some_and(|b| b.selected() == Some(true))
+    });
+}

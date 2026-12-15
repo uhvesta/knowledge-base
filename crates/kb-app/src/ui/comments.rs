@@ -34,12 +34,42 @@ pub fn view(
     reply: Option<(&str, &Entity<InputState>)>,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
-    let threads = &detail.threads;
+    // Beside a diff, the panel lists the threads on that diff.
+    let review = state
+        .review
+        .as_ref()
+        .filter(|r| state.route == crate::model::Route::Diff && r.note == detail.view.note.id);
+    let on_diff: Vec<Thread>;
+    let threads: &[Thread] = match review {
+        Some(review) => {
+            on_diff = super::review::threads(&detail.threads, review)
+                .into_iter()
+                .cloned()
+                .collect();
+            &on_diff
+        }
+        None => &detail.threads,
+    };
     let open = threads.iter().filter(|t| t.state != ThreadState::Resolved).count();
     let resolved = threads.len() - open;
     let view = &state.comments;
     let me = state.library.as_ref().map(|l| actor_name(&l.actor)).unwrap_or_default();
-    let hues = thread_hues(threads);
+    let hues = thread_hues(&detail.threads);
+    // Which file a code thread is in, by the name the inspector shows. On
+    // the diff's own screen it goes without saying.
+    let place = |code: Option<&kb_core::CodeAnchor>| -> Option<String> {
+        let name = code?.attachment.as_ref()?;
+        if review.is_some() {
+            return None;
+        }
+        Some(
+            detail
+                .attachments
+                .iter()
+                .find(|f| &f.name == name)
+                .map_or_else(|| name.clone(), |f| f.label()),
+        )
+    };
     let shown: Vec<&Thread> = threads
         .iter()
         .filter(|t| (t.state == ThreadState::Resolved) == view.resolved)
@@ -49,7 +79,8 @@ pub fn view(
     if let (Some(quote), Some(input)) = (view.quote.as_ref(), comment_input)
         && !view.resolved
     {
-        list.push(composer(quote, input, &me, cx).into_any_element());
+        let place = place(view.code.as_ref());
+        list.push(composer(quote, view.code.as_ref(), place, input, &me, cx).into_any_element());
     }
     for thread in &shown {
         let hue = hues.get(&thread.id).copied();
@@ -57,6 +88,7 @@ pub fn view(
         list.push(
             card(
                 thread,
+                place(thread.code.as_ref()),
                 hue,
                 view.picked.as_deref() == Some(&thread.id),
                 replying,
@@ -75,10 +107,13 @@ pub fn view(
                 .py(px(8.))
                 .text_size(px(12.))
                 .text_color(color(MUTED))
-                .child(if view.resolved {
-                    "No resolved comments on this note."
-                } else {
-                    "No open comments. Select text in the note to comment on it."
+                .child(match (view.resolved, review.is_some()) {
+                    (true, false) => "No resolved comments on this note.",
+                    (false, false) => "No open comments. Select text in the note to comment on it.",
+                    (true, true) => "No resolved comments on this diff.",
+                    (false, true) => {
+                        "No comments on this diff yet. Drag down line numbers to pick lines, then press + to comment."
+                    }
                 })
                 .into_any_element(),
         );
@@ -261,8 +296,16 @@ pub(super) fn segment(
         .child(label)
 }
 
-/// A new comment on the passage selected in the note.
-fn composer(quote: &str, input: &Entity<InputState>, me: &str, cx: &mut Context<Workspace>) -> impl IntoElement {
+/// A new comment on the passage selected in the note, or on lines of a
+/// diff.
+fn composer(
+    quote: &str,
+    code: Option<&kb_core::CodeAnchor>,
+    place: Option<String>,
+    input: &Entity<InputState>,
+    me: &str,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     let post = input.clone();
     div()
         .id("new-comment")
@@ -276,7 +319,10 @@ fn composer(quote: &str, input: &Entity<InputState>, me: &str, cx: &mut Context<
         .bg(color(WHITE))
         .border_1()
         .border_color(color(ACCENT))
-        .child(quote_line(quote))
+        .map(|d| match code {
+            Some(code) => d.child(code_quote(code, place, quote)),
+            None => d.child(quote_line(quote)),
+        })
         .child(
             div().flex().items_center().gap(px(8.)).child(avatar(me, true)).child(
                 div()
@@ -309,6 +355,7 @@ fn composer(quote: &str, input: &Entity<InputState>, me: &str, cx: &mut Context<
 
 fn card(
     thread: &Thread,
+    place: Option<String>,
     hue: Option<Hue>,
     picked: bool,
     replying: Option<&Entity<InputState>>,
@@ -357,7 +404,10 @@ fn card(
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::PickThread(Some(pick.clone())), cx)))
         // The thread's colour, as a strip down its left edge.
         .child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(color(line)))
-        .child(quote_line(&thread.quote))
+        .map(|d| match &thread.code {
+            Some(code) => d.child(code_quote(code, place, &thread.quote)),
+            None => d.child(quote_line(&thread.quote)),
+        })
         .when(thread.state == ThreadState::Outdated, |d| {
             d.child(
                 div()
@@ -532,6 +582,71 @@ fn entry(thread: &str, n: usize, comment: &Comment, cx: &mut Context<Workspace>)
                         ))
                         .into_any_element(),
                     block => super::note::block(None, false, n * 100 + i, block, &[], cx),
+                }),
+        )
+}
+
+/// The file and lines a thread on code is on, and the first of them.
+fn code_quote(code: &kb_core::CodeAnchor, place: Option<String>, quote: &str) -> impl IntoElement {
+    let first = quote.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
+    let more = quote.lines().count().saturating_sub(1);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(11.))
+                .child(
+                    div()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(color(SEGMENTED))
+                        .font_family(mono())
+                        .text_color(color(SOFT))
+                        .child(code.label()),
+                )
+                .when_some(place, |d, name| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(color(MUTED))
+                            .child(format!("in {name}")),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(mono())
+                        .text_size(px(11.5))
+                        .text_color(color(SOFT))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(clip(first, QUOTE)),
+                )
+                .when(more > 0, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(color(MUTED))
+                            .child(format!("+{more} more")),
+                    )
                 }),
         )
 }

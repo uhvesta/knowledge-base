@@ -207,6 +207,15 @@ impl Screen<'_> {
             .unwrap();
     }
 
+    fn act_with<T>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> T) -> T {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                act(window, cx)
+            })
+            .unwrap()
+    }
+
     /// Sends an action to the app, as a button would.
     fn send(&mut self, action: kb_app::model::Action) {
         let workspace = self.workspace.clone();
@@ -635,6 +644,97 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
         });
         screen.shoot(snapshots, "graph-labelled-links");
     }
+
+    // The pull request the fix went up in, as a diff to review, from the
+    // vault's cache: highlighted by each file's language.
+    screen.click("search");
+    screen.act(|window, cx| window.input("Conflict resolution", cx));
+    screen.until("the spike", |window, _| {
+        window
+            .try_find(("palette-row", 0usize))
+            .and_then(|r| r.label().map(|l| l.contains("Conflict resolution spike")))
+            .unwrap_or(false)
+    });
+    screen.act(|window, cx| window.press("enter", cx));
+    screen.until("the pull request", |window, _| {
+        window.try_find("attachment-3").is_some()
+    });
+    screen.click("attachment-3");
+    screen.until("its review button", |window, _| {
+        window.try_find("review-attachment-3").is_some()
+    });
+    screen.click("review-attachment-3");
+    screen.until("the pull request's diff", |window, _| {
+        gutter(window, "Modified", 21).is_some() && gutter(window, "Modified", 45).is_some()
+    });
+    screen.shoot(snapshots, "review");
+    if full {
+        // Lines picked on the new side start a comment, shown under them.
+        let (from, to) = gutter_points(screen, 22, 23);
+        screen.act(|window, cx| window.drag(from, to, cx));
+        let add = screen.act_with(|window, _| {
+            (0..200usize)
+                .flat_map(|ix| window.find_all(("add-annotation", ix)))
+                .filter(|e| e.label() == Some("Add annotation to line 23"))
+                .min_by_key(|e| f32::from((e.bounds().center().y - to.y).abs()) as i64)
+                .map(|e| e.bounds().center())
+                .expect("the add button")
+        });
+        screen.act(|window, cx| window.drag(add, add, cx));
+        screen.until("the new comment", |window, _| {
+            window.try_find("comment-input").is_some()
+        });
+        screen.act(|window, cx| {
+            window.input("Whose order wins when both sides add items?", cx);
+            window.press("enter", cx);
+        });
+        let workspace = screen.workspace.clone();
+        screen.until("the inline thread", |window, cx| {
+            let id = workspace.read(cx).read(|state| {
+                state
+                    .open_detail()
+                    .and_then(|d| d.threads.iter().find(|t| t.code.is_some()))
+                    .map(|t| t.id.clone())
+            });
+            window.try_find("comment-input").is_none()
+                && id.is_some_and(|id| {
+                    window
+                        .try_find(gpui_kit::SharedString::from(format!("inline-thread-{id}")))
+                        .is_some()
+                })
+        });
+        screen.shoot(snapshots, "review-comment");
+        screen.click("review-split");
+        screen.until("the split diff", |window, _| {
+            window
+                .try_find("review-split")
+                .is_some_and(|b| b.selected() == Some(true))
+                && gutter(window, "Original", 41).is_some()
+        });
+        screen.shoot(snapshots, "review-split");
+    }
+}
+
+/// The line-number cell of `line` on one side of the review's diff.
+fn gutter(window: &Window, side: &str, line: usize) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    let wanted = format!("Select {side} line {line}");
+    (0..300usize)
+        .flat_map(|ix| window.find_all(("line", ix)))
+        .find(|e| e.label() == Some(wanted.as_str()))
+        .map(|e| e.bounds())
+}
+
+fn gutter_points(
+    screen: &mut Screen,
+    from: usize,
+    to: usize,
+) -> (gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Point<gpui_kit::Pixels>) {
+    screen.act_with(|window, _| {
+        (
+            gutter(window, "Modified", from).unwrap().center(),
+            gutter(window, "Modified", to).unwrap().center(),
+        )
+    })
 }
 
 /// Gives the notes fixed file times a second apart, in the order they were
