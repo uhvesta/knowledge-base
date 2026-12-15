@@ -37,6 +37,9 @@ jobs:
           name: snapshots
           path: target/snapshots
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: kb ssh into a Linux computer running OpenSSH
+        if: runner.os == 'Linux'
+        run: scripts/ssh-e2e.sh target/debug/kb
 
   web:
     name: Web app (WebAssembly)

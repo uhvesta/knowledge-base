@@ -22,6 +22,8 @@ pub mod attachments;
 pub mod clock;
 #[cfg(feature = "global")]
 pub mod global;
+#[cfg(feature = "net")]
+pub mod net;
 pub mod ops;
 pub mod screens;
 pub mod settings;

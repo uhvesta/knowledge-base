@@ -35,6 +35,7 @@ pub(crate) struct Client {
 impl Client {
     pub(crate) fn new(url: &str, token: Option<String>, actor: Actor) -> Client {
         let agent = ureq::Agent::config_builder()
+            .tls_config(kb_core::net::tls())
             .timeout_connect(Some(Duration::from_secs(10)))
             // Errors come back as JSON with a message; read them as answers.
             .http_status_as_error(false)

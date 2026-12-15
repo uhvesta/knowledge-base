@@ -231,7 +231,18 @@ pub(crate) fn command(cli: &Cli, args: &SshArgs) -> Result<(), CliError> {
         command.arg("-t");
         "PATH=\"$HOME/.local/bin:$PATH\"; export PATH; exec \"${SHELL:-sh}\" -l".to_string()
     } else {
-        let words: Vec<String> = args.command.iter().map(|w| quote(w)).collect();
+        // kb's own options go along, so the command runs there as here.
+        let mut words: Vec<String> = Vec::new();
+        if let Some(agent) = &cli.agent {
+            words.extend(["--agent".to_string(), quote(agent)]);
+        }
+        if cli.json {
+            words.push("--json".into());
+        }
+        if cli.dry_run {
+            words.push("--dry-run".into());
+        }
+        words.extend(args.command.iter().map(|w| quote(w)));
         format!("\"$HOME/{REMOTE_KB}\" {}", words.join(" "))
     };
     if args.command.is_empty() {
@@ -357,20 +368,25 @@ fn share(cli: &Cli, ssh: &Ssh, args: &SshArgs, _kb: &str, root: &Path) -> Result
 /// it, after checking the archive against the release's SHA256SUMS. Kept in
 /// kb's folder, so the next host of the same kind needs no download.
 fn release(version: &str, target: &str) -> Result<Vec<u8>, SshError> {
+    let base = std::env::var("KB_RELEASES").unwrap_or_else(|_| format!("{RELEASES}/v{version}"));
+    let cache = kb_core::global::dir().map(|d| d.join("releases").join(version).join(target).join("kb"));
+    release_from(&base, version, target, cache)
+}
+
+fn release_from(base: &str, version: &str, target: &str, cache: Option<PathBuf>) -> Result<Vec<u8>, SshError> {
     let fail = |detail: String| SshError::Download {
         version: version.into(),
         target: target.into(),
         detail,
     };
-    let cache = kb_core::global::dir().map(|d| d.join("releases").join(version).join(target).join("kb"));
     if let Some(bytes) = cache.as_ref().and_then(|c| std::fs::read(c).ok()) {
         return Ok(bytes);
     }
     let archive = format!("kb-{version}-{target}.tar.gz");
-    let base = std::env::var("KB_RELEASES").unwrap_or_else(|_| format!("{RELEASES}/v{version}"));
+    let agent = kb_core::net::agent();
     let get = |name: &str| -> Result<Vec<u8>, SshError> {
         let url = format!("{}/{name}", base.trim_end_matches('/'));
-        let response = ureq::get(&url).call().map_err(|e| fail(format!("{url}: {e}")))?;
+        let response = agent.get(&url).call().map_err(|e| fail(format!("{url}: {e}")))?;
         let mut bytes = Vec::new();
         response
             .into_body()
@@ -436,6 +452,106 @@ mod tests {
         assert_eq!(target_for("Darwin x86_64"), Some("x86_64-apple-darwin"));
         assert_eq!(target_for("FreeBSD amd64"), None);
         assert!(own_target().is_some());
+    }
+
+    /// Serves `files` over HTTP on a port of its own, for a few requests.
+    fn serve(files: Vec<(String, Vec<u8>)>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(8) {
+                let mut stream = stream.unwrap();
+                let mut request = [0u8; 2048];
+                let n = stream.read(&mut request).unwrap_or(0);
+                let line = String::from_utf8_lossy(&request[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                let path = line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                let found = files.iter().find(|(name, _)| *name == path);
+                let (status, body) = match found {
+                    Some((_, body)) => ("200 OK", body.clone()),
+                    None => ("404 Not Found", Vec::new()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn tarball(kb: &[u8]) -> Vec<u8> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        {
+            let mut tar = tar::Builder::new(&mut gz);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(kb.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, "kb-9.9.9-aarch64-apple-darwin/kb", kb)
+                .unwrap();
+            tar.finish().unwrap();
+        }
+        gz.finish().unwrap()
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn gets_another_systems_kb_from_the_release_and_checks_it() {
+        let archive = tarball(b"#!kb for a mac");
+        let name = "kb-9.9.9-aarch64-apple-darwin.tar.gz".to_string();
+        let sums = format!(
+            "{}  {name}\n{}  kb-9.9.9-x86_64-pc-windows-msvc.zip\n",
+            sha256(&archive),
+            "0".repeat(64)
+        );
+        let base = serve(vec![
+            (name.clone(), archive.clone()),
+            ("SHA256SUMS".into(), sums.into_bytes()),
+        ]);
+        let cache = tempfile::tempdir().unwrap();
+        let kept = cache.path().join("kb");
+        let kb = release_from(&base, "9.9.9", "aarch64-apple-darwin", Some(kept.clone())).unwrap();
+        assert_eq!(kb, b"#!kb for a mac");
+        // Kept, so the next computer of that kind needs no download.
+        assert_eq!(std::fs::read(&kept).unwrap(), kb);
+
+        // An archive that doesn't match its checksum is refused.
+        let sums = format!("{}  {name}\n", "1".repeat(64));
+        let base = serve(vec![(name, archive), ("SHA256SUMS".into(), sums.into_bytes())]);
+        let err = release_from(&base, "9.9.9", "aarch64-apple-darwin", None).unwrap_err();
+        assert!(err.to_string().contains("checksum"), "{err}");
+
+        // A release without that system says so.
+        let err = release_from(&base, "9.9.9", "x86_64-apple-darwin", None).unwrap_err();
+        assert!(err.to_string().contains("doesn't list"), "{err}");
+    }
+
+    /// The real release, over the internet: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn gets_a_published_release() {
+        // KB_TEST_RELEASES can point at a copy, where GitHub is out of reach.
+        let base = std::env::var("KB_TEST_RELEASES").unwrap_or_else(|_| format!("{RELEASES}/v0.2.11"));
+        let kb = release_from(&base, "0.2.11", "aarch64-apple-darwin", None).unwrap();
+        // A Mach-O binary for arm64.
+        assert_eq!(&kb[..4], &[0xcf, 0xfa, 0xed, 0xfe]);
     }
 
     #[test]

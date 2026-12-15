@@ -346,7 +346,7 @@ pub struct Web;
 #[cfg(feature = "net")]
 impl Fetch for Web {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, String> {
-        let mut request = ureq::get(url);
+        let mut request = crate::net::agent().get(url);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }

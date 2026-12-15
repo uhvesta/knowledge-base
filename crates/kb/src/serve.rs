@@ -570,7 +570,7 @@ pub(crate) fn ensure_running(vault: &Path) -> Result<(SocketAddr, String), Serve
         let args = ServeArgs {
             background: true,
             detached: false,
-            port: 7420,
+            port: 0,
             host: None,
             token: None,
             user: None,
