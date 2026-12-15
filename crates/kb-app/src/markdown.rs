@@ -362,6 +362,17 @@ impl Builder {
                         }
                         _ => None,
                     };
+                    let mut spans = spans;
+                    // A labelled link line, `- blocked by:: [[Other]]`, reads
+                    // as "blocked by: Other".
+                    let linked = spans.len() > 1;
+                    if let Some(first) = spans.first_mut()
+                        && linked
+                        && first.link.is_none()
+                        && let Some(at) = first.text.find(":: ")
+                    {
+                        first.text.replace_range(at..at + 2, ":");
+                    }
                     Block::Item { number, depth, spans }
                 }
             }
@@ -588,6 +599,13 @@ mod tests {
     #[test]
     fn block_sources_cope_with_windows_line_ends_and_no_final_newline() {
         assert_eq!(sources("Para one\r\n\r\nPara two"), ["Para one", "Para two"]);
+    }
+
+    #[test]
+    fn a_labelled_link_line_reads_with_one_colon() {
+        let blocks = parse("## Links\n\n- blocked by:: [[Spike]]\n- a:: b\n");
+        assert!(matches!(&blocks[1], Block::Item { spans, .. } if plain(spans) == "blocked by: Spike"));
+        assert!(matches!(&blocks[2], Block::Item { spans, .. } if plain(spans) == "a:: b"));
     }
 
     #[test]

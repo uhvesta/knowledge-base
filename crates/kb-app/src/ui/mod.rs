@@ -50,6 +50,7 @@ actions!(
         ShowGraph,
         ShowComments,
         ToggleSource,
+        TogglePreview,
         Save,
         Dismiss,
         CopyMarkdown,
@@ -141,6 +142,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new(primary!("g"), ShowGraph, Some(WORKSPACE)),
         KeyBinding::new(primary!("shift-m"), ShowComments, Some(WORKSPACE)),
         KeyBinding::new(primary!("e"), ToggleSource, Some(WORKSPACE)),
+        KeyBinding::new(primary!("shift-e"), TogglePreview, Some(WORKSPACE)),
         KeyBinding::new(primary!("s"), Save, Some(WORKSPACE)),
         KeyBinding::new("up", SelectUp, Some(PALETTE)),
         KeyBinding::new("down", SelectDown, Some(PALETTE)),
@@ -271,6 +273,9 @@ pub struct Workspace {
     /// The inspector's field for a new tag, while it's open.
     tag_input: Option<Entity<InputState>>,
     tag_subscription: Option<Subscription>,
+    /// The inspector's field for a new to-do, while it's open.
+    todo_input: Option<Entity<InputState>>,
+    todo_subscription: Option<Subscription>,
     /// The title bar was pressed somewhere other than a control, so moving
     /// the pointer moves the window.
     titlebar_press: bool,
@@ -368,6 +373,8 @@ impl Workspace {
             copied: None,
             tag_input: None,
             tag_subscription: None,
+            todo_input: None,
+            todo_subscription: None,
             titlebar_press: false,
             watch: None,
             pictures: Default::default(),
@@ -415,6 +422,52 @@ impl Workspace {
         self.tag_subscription = Some(subscription);
         self.tag_input = Some(input);
         cx.notify();
+    }
+
+    /// Opens the inspector's field for a new to-do on the open note. Enter
+    /// adds it and leaves the field open for the next; Escape or a click
+    /// away closes it.
+    pub fn start_todo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.read(|s| s.selected.clone()) else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Something to do"));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        let text = input.read(cx).value().trim().to_string();
+                        if text.is_empty() {
+                            this.end_todo(window, cx);
+                            return;
+                        }
+                        this.send(
+                            Action::Apply(kb_core::ops::Op::AddTodo {
+                                note: note.clone(),
+                                text,
+                            }),
+                            cx,
+                        );
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    InputEvent::Blur => this.end_todo(window, cx),
+                    _ => {}
+                },
+            );
+        self.todo_subscription = Some(subscription);
+        self.todo_input = Some(input);
+        cx.notify();
+    }
+
+    fn end_todo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.todo_input.take().is_some() {
+            self.todo_subscription = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
     }
 
     fn end_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -836,7 +889,7 @@ impl Workspace {
         // was last saved: this runs on every frame, as the person types.
         let current = self.source.as_ref().map(|e| (&e.note, &e.saved));
         let want = self.store.with_state(|s| {
-            if !s.source || s.route != Route::Note {
+            if !s.source() || s.route != Route::Note {
                 return None;
             }
             s.open_detail().map(|d| match &current {
@@ -921,14 +974,27 @@ impl Workspace {
         self.source.as_ref().map(|e| e.input.read(cx).value().to_string())
     }
 
+    /// Moves the open note to its next way of showing.
     fn toggle_source(&mut self, cx: &mut Context<Self>) {
-        let source = self.read(|s| s.source && s.route == Route::Note);
-        if source {
+        let next = self.read(|s| {
+            if s.route == Route::Note {
+                s.note_mode().next()
+            } else {
+                crate::model::NoteMode::Source
+            }
+        });
+        self.set_mode(next, cx);
+    }
+
+    /// Shows the open note as `mode`, saving what's typed in the way it
+    /// showed before.
+    pub(super) fn set_mode(&mut self, mode: crate::model::NoteMode, cx: &mut Context<Self>) {
+        if self.read(|s| s.source() && s.route == Route::Note) {
             self.save_source(cx);
         }
         self.commit_block(cx);
         self.selection = None;
-        self.send(Action::ShowSource(!source), cx);
+        self.send(Action::SetMode(mode), cx);
     }
 }
 
@@ -1019,6 +1085,16 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.toggle_graph(cx)))
             .on_action(cx.listener(|this, _: &ShowComments, window, cx| this.toggle_comments(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSource, _, cx| this.toggle_source(cx)))
+            .on_action(cx.listener(|this, _: &TogglePreview, _, cx| {
+                let to = this.read(|s| {
+                    if s.route == Route::Note {
+                        s.note_mode().preview()
+                    } else {
+                        crate::model::NoteMode::Preview
+                    }
+                });
+                this.set_mode(to, cx)
+            }))
             .on_action(cx.listener(|this, _: &Save, _, cx| {
                 this.commit_block(cx);
                 this.save_source(cx);
@@ -1097,6 +1173,7 @@ impl Workspace {
                                     detail,
                                     self.status_menu,
                                     self.tag_input.as_ref(),
+                                    self.todo_input.as_ref(),
                                     cx,
                                 ))
                             })

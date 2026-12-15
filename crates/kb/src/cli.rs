@@ -50,8 +50,13 @@ pub(crate) enum Command {
         /// Show the note as it was at this commit.
         #[arg(long, value_name = "COMMIT")]
         at: Option<String>,
+        /// Include compacted sections in full. Without it each one shows
+        /// as a single line.
+        #[arg(long)]
+        full: bool,
     },
-    /// List notes, optionally filtered.
+    /// List notes, optionally filtered. Archived notes show only with
+    /// --status archived.
     Ls {
         #[arg(long)]
         status: Option<Status>,
@@ -71,10 +76,30 @@ pub(crate) enum Command {
     /// Set a note's status.
     #[command(subcommand)]
     Status(StatusCommand),
+    /// Archive a note: it leaves the tree, the board and the graph, and
+    /// can't be changed until it's unarchived.
+    Archive { note: String },
+    /// Take a note out of the archive, back to the status it had before.
+    Unarchive { note: String },
+    /// Compact the section under one of a note's headings: the app and the
+    /// web app draw it closed behind a chevron, and `kb show --compact`
+    /// leaves it out. The text stays in the note, so `kb uncompact` brings
+    /// it back. Use it to set aside finished work, like an old data run.
+    #[command(alias = "fold")]
+    Compact { note: String, heading: String },
+    /// Open a compacted section again.
+    #[command(alias = "unfold")]
+    Uncompact { note: String, heading: String },
     /// Add or remove tags.
     #[command(subcommand)]
     Tag(TagCommand),
-    /// Link one note to another: an edge in the graph.
+    /// A note's optional to-do list, kept as `- [ ]` lines under `## Todo`
+    /// in its text. Items are numbered from 1.
+    #[command(subcommand)]
+    Todo(TodoCommand),
+    /// Link one note to another: an edge in the graph, written in the
+    /// note's text as `- [[Other]]` (or `- label:: [[Other]]`) under
+    /// `## Links`. Any `[[wikilink]]` in a note's text is a link too.
     Link {
         from: String,
         to: String,
@@ -82,6 +107,9 @@ pub(crate) enum Command {
         #[arg(long)]
         label: Option<String>,
     },
+    /// Move the links older vaults keep in each note's frontmatter `links:`
+    /// list into the note's text, as `[[wikilinks]]` under `## Links`.
+    MoveLinks,
     /// Remove links from one note to another. With --label, only that one.
     Unlink {
         from: String,
@@ -211,6 +239,17 @@ pub(crate) enum Command {
     /// --background) keeps it running after you close the terminal; `kb
     /// serve status`, `logs` and `stop` look after it.
     Serve(ServeCmd),
+    /// Hooks for coding agents, which the kb plugin sets up.
+    #[command(subcommand)]
+    Hook(HookCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum HookCommand {
+    /// Claude Code's Stop hook. Reads the hook's JSON on stdin; if the agent
+    /// read a note this turn and wrote nothing back, prints a decision that
+    /// has it update the notes before it finishes. Asks once per turn.
+    Stop,
 }
 
 #[derive(Debug, Args)]
@@ -245,7 +284,7 @@ pub(crate) enum SkillCommand {
     /// Print a skill's SKILL.md.
     Show {
         /// kb, kb-push, kb-pull, kb-design-review, kb-comments, kb-capture,
-        /// kb-child or kb-handoff.
+        /// kb-child, kb-handoff or kb-compact.
         name: String,
     },
 }
@@ -293,13 +332,33 @@ pub(crate) enum NoteCommand {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum StatusCommand {
-    /// Set the status: inbox, active, shelved, blocked or done.
+    /// Set the status: todo, active, shelved, blocked, done or archived.
     Set {
         note: String,
         status: Status,
         #[arg(long)]
         reason: Option<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum TodoCommand {
+    /// List a note's to-dos.
+    #[command(alias = "list")]
+    Ls { note: String },
+    /// Add a to-do to the end of the list.
+    Add {
+        note: String,
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
+    /// Tick a to-do.
+    Done { note: String, number: usize },
+    /// Untick a to-do.
+    Undo { note: String, number: usize },
+    /// Take a to-do off the list.
+    #[command(alias = "remove")]
+    Rm { note: String, number: usize },
 }
 
 #[derive(Debug, Subcommand)]

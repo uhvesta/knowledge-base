@@ -23,7 +23,7 @@ Before writing anything, settle with the user, in one message with your proposal
 The child note goes under the parent's work note, so it shows as its child in the tree. Its body is the brief: everything the child needs, since it starts with nothing but this note.
 
 ```bash
-kb --agent <your-name> new "<child title>" --type work --status inbox \
+kb --agent <your-name> new "<child title>" --type work --status todo \
   --parent "<parent work note>" --tag <tag> --body - --json <<'BRIEF'
 <What to do, in one or two sentences, and why it matters to the parent work.>
 

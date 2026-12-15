@@ -585,7 +585,7 @@ fn legend() -> impl IntoElement {
         .text_size(px(12.))
         .text_color(color(SOFT))
         .occlude()
-        .children(Status::ALL.into_iter().map(|s| {
+        .children(crate::model::SHOWN.into_iter().map(|s| {
             div()
                 .flex()
                 .items_center()

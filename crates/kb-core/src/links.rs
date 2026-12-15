@@ -1,5 +1,7 @@
 //! Finding the links in a note's body: `[[wikilinks]]` and markdown links to
 //! other `.md` files. Links inside code blocks and inline code don't count.
+//! A line written `blocked by:: [[Other note]]` gives its links a label, as
+//! Obsidian's inline fields do.
 
 use serde::Serialize;
 
@@ -12,6 +14,8 @@ pub struct BodyLink {
     pub heading: Option<String>,
     /// 1-based line in the body.
     pub line: usize,
+    /// What the link means, from a `label:: [[Note]]` line.
+    pub label: Option<String>,
 }
 
 /// Every link in `body`, in order.
@@ -31,9 +35,50 @@ pub fn body_links(body: &str) -> Vec<BodyLink> {
             fence = Some(marker);
             continue;
         }
+        let first = links.len();
         scan_line(line, index + 1, &mut links);
+        if let Some(label) = line_label(line) {
+            for link in &mut links[first..] {
+                link.label = Some(label.clone());
+            }
+        }
     }
     links
+}
+
+/// The label a line gives its links: the words before `::` on a line such
+/// as `- blocked by:: [[Other note]]`.
+pub fn line_label(line: &str) -> Option<String> {
+    let text = list_item_text(line);
+    let (key, _) = text.split_once("::")?;
+    let key = key.trim();
+    (!key.is_empty() && !key.contains('[') && !key.contains('`')).then(|| key.to_string())
+}
+
+/// A line's text without the list marker or task box in front of it.
+pub fn list_item_text(line: &str) -> &str {
+    let mut text = line.trim_start();
+    for marker in ["- ", "* ", "+ "] {
+        if let Some(rest) = text.strip_prefix(marker) {
+            text = rest.trim_start();
+            break;
+        }
+    }
+    for task in ["[ ] ", "[x] ", "[X] "] {
+        if let Some(rest) = text.strip_prefix(task) {
+            text = rest.trim_start();
+            break;
+        }
+    }
+    text
+}
+
+/// The line that writes a link in a note's Links section.
+pub fn link_line(title: &str, label: Option<&str>) -> String {
+    match label {
+        Some(label) => format!("- {label}:: [[{title}]]"),
+        None => format!("- [[{title}]]"),
+    }
 }
 
 fn scan_line(line: &str, number: usize, links: &mut Vec<BodyLink>) {
@@ -88,6 +133,7 @@ fn wikilink(inner: &str, line: usize) -> Option<BodyLink> {
         target: target.to_string(),
         heading,
         line,
+        label: None,
     })
 }
 
@@ -115,6 +161,7 @@ fn markdown_link(text: &str, line: usize) -> Option<(Option<BodyLink>, usize)> {
             target: path,
             heading,
             line,
+            label: None,
         }),
         consumed,
     ))
@@ -179,6 +226,16 @@ mod tests {
     fn records_the_line_of_each_link() {
         let links = body_links("one\n\n[[three]]");
         assert_eq!(links[0].line, 3);
+    }
+
+    #[test]
+    fn labels_links_on_a_field_line() {
+        let links = body_links("- blocked by:: [[Spike]]\n- [[Plain]]\nA note:: with no link\nSee [[Prose]].");
+        let labels: Vec<_> = links.iter().map(|l| (l.target.as_str(), l.label.as_deref())).collect();
+        assert_eq!(
+            labels,
+            [("Spike", Some("blocked by")), ("Plain", None), ("Prose", None)]
+        );
     }
 
     #[test]

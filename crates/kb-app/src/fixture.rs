@@ -174,7 +174,7 @@ pub fn fill(root: &Path) {
         (
             "Graph view",
             "project",
-            Status::Inbox,
+            Status::Todo,
             &["ui", "architecture"][..],
             Some("Knowledge base app"),
             "Every link as a force layout, drawn with what's in [[GPUI notes]].",
@@ -198,7 +198,7 @@ pub fn fill(root: &Path) {
         (
             "Event log",
             "doc",
-            Status::Inbox,
+            Status::Todo,
             &["architecture"][..],
             None,
             "One line for every status, tag and link change, which the [[Sync engine design]] commits with the notes.",

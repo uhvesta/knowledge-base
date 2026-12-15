@@ -42,7 +42,7 @@ fn a_new_note_is_a_file_with_an_id_and_a_commit() {
         })
         .unwrap();
     assert_eq!(change.note.summary.path, "sync-engine-design.md");
-    assert_eq!(change.note.summary.status, Status::Inbox);
+    assert_eq!(change.note.summary.status, Status::Todo);
     assert!(change.commit.is_some());
     let text = std::fs::read_to_string(dir.path().join("sync-engine-design.md")).unwrap();
     assert!(text.contains("type: project") && text.contains("How sync works."));
@@ -116,7 +116,7 @@ fn status_changes_are_committed_and_logged_as_events() {
         events.last().unwrap().kind,
         EventKind::StatusChanged {
             to: Status::Active,
-            from: Some(Status::Inbox),
+            from: Some(Status::Todo),
             ..
         }
     ));
@@ -132,10 +132,112 @@ fn links_are_free_edges_with_labels_and_show_as_backlinks() {
     let graph = vault.graph().unwrap();
     let out: Vec<_> = graph.outgoing(&a).collect();
     assert_eq!(out.len(), 2);
-    assert!(out.iter().all(|e| e.to == b && e.source == EdgeSource::Frontmatter));
+    assert!(out.iter().all(|e| e.to == b && e.source == EdgeSource::Body));
     assert_eq!(graph.backlinks(&b).count(), 2);
+    // Both are in the note's own text, as Obsidian keeps links.
+    let body = vault.read("a.md").unwrap().note.body().to_string();
+    assert!(body.ends_with("## Links\n\n- blocked by:: [[B]]\n- [[B]]\n"), "{body}");
+    assert!(vault.read("a.md").unwrap().note.frontmatter().get("links").is_none());
     vault.unlink("A", "B", Some("blocked by")).unwrap();
     assert_eq!(vault.graph().unwrap().outgoing(&a).count(), 1);
+}
+
+#[test]
+fn old_frontmatter_links_still_count_and_move_into_the_text() {
+    let (_dir, vault) = vault();
+    let a = new(&vault, "A");
+    new(&vault, "B");
+    let text = std::fs::read_to_string(vault.root().join("a.md")).unwrap();
+    let text = text.replacen("status: todo\n", "status: todo\nlinks:\n- '[[B]]'\n", 1);
+    std::fs::write(vault.root().join("a.md"), text).unwrap();
+    let graph = vault.graph().unwrap();
+    assert_eq!(graph.outgoing(&a).next().unwrap().source, EdgeSource::Frontmatter);
+    let (moved, commit) = vault.move_links_to_body().unwrap();
+    assert_eq!(moved, 1);
+    assert!(commit.is_some());
+    let edge = vault.graph().unwrap().outgoing(&a).next().cloned().unwrap();
+    assert_eq!(edge.source, EdgeSource::Body);
+    assert_eq!(vault.move_links_to_body().unwrap().0, 0);
+}
+
+#[test]
+fn an_archived_note_leaves_the_tree_and_lists_and_cant_be_changed() {
+    let (_dir, vault) = vault();
+    let parent = new(&vault, "Parent");
+    new(&vault, "Child");
+    vault.move_to("Child", Some("Parent")).unwrap();
+    vault.set_status("Parent", Status::Active, None).unwrap();
+    vault.archive("Parent").unwrap();
+    // Its child moves up to where it was; the archived note is gone.
+    let tree = vault.graph().unwrap().tree();
+    assert_eq!(
+        tree.iter().map(|n| n.note.title.as_str()).collect::<Vec<_>>(),
+        ["Child"]
+    );
+    assert_eq!(vault.graph().unwrap().full_tree().len(), 1);
+    let all = vault.list(&Filter::default()).unwrap();
+    assert_eq!(all.len(), 1);
+    let archived = vault
+        .list(&Filter {
+            status: Some(Status::Archived),
+            ..Filter::default()
+        })
+        .unwrap();
+    assert_eq!(archived[0].id, parent);
+    for refused in [
+        vault.add_tags("Parent", &["x".into()]).map(|_| ()),
+        vault.append("Parent", "Notes", "more").map(|_| ()),
+        vault.write_body("Parent", "new").map(|_| ()),
+        vault.add_todo("Parent", "something").map(|_| ()),
+        vault.move_to("Child", Some("Parent")).map(|_| ()),
+        vault.link("Parent", "Child", None).map(|_| ()),
+    ] {
+        assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
+    }
+    // Unarchiving puts back the status it had.
+    vault.unarchive("Parent").unwrap();
+    assert_eq!(vault.read("parent.md").unwrap().summary.status, Status::Active);
+    vault.add_tags("Parent", &["x".into()]).unwrap();
+}
+
+#[test]
+fn a_note_keeps_an_optional_todo_list() {
+    let (_dir, vault) = vault();
+    new(&vault, "Plan");
+    vault.add_todo("Plan", "Write it").unwrap();
+    vault.add_todo("Plan", "Ship it").unwrap();
+    vault.set_todo("Plan", 0, true).unwrap();
+    let todos = vault.read("plan.md").unwrap().note.todos();
+    assert_eq!((todos[0].done, todos[1].done), (true, false));
+    assert!(matches!(vault.set_todo("Plan", 5, true), Err(Error::Invalid(_))));
+    vault.remove_todo("Plan", 1).unwrap();
+    assert_eq!(vault.read("plan.md").unwrap().note.todos().len(), 1);
+    let row = kb_core::screens::library(&vault).unwrap().notes.remove(0);
+    assert_eq!(row.todo, Some(kb_core::screens::TodoCount { done: 1, total: 1 }));
+}
+
+#[test]
+fn a_section_compacts_by_its_heading_and_opens_again() {
+    let (_dir, vault) = vault();
+    vault
+        .create(NewNote {
+            title: "Run".into(),
+            body: Some("## Results\n\nrows\n\n## Next\n\nmore".into()),
+            ..NewNote::default()
+        })
+        .unwrap();
+    let change = vault.compact("Run", "results", true).unwrap();
+    assert!(change.commit.is_some());
+    assert_eq!(vault.read("run.md").unwrap().note.compacted(), ["Results"]);
+    assert!(vault.compact("Run", "Results", true).unwrap().commit.is_none());
+    let detail = kb_core::screens::detail(&vault, "Run").unwrap();
+    assert_eq!(detail.compacted, ["Results"]);
+    let Err(Error::Invalid(message)) = vault.compact("Run", "Nope", true) else {
+        panic!("a missing heading compacts nothing");
+    };
+    assert!(message.contains("Results, Next"), "{message}");
+    vault.compact("Run", "Results", false).unwrap();
+    assert!(vault.read("run.md").unwrap().note.compacted().is_empty());
 }
 
 #[test]
@@ -239,7 +341,7 @@ fn a_dry_run_shows_the_diff_and_writes_nothing() {
     assert!(change.diff.unwrap().contains("+status: done"));
     assert!(change.commit.is_none());
     vault.set_dry_run(false);
-    assert_eq!(vault.resolve("Doc").unwrap().summary.status, Status::Inbox);
+    assert_eq!(vault.resolve("Doc").unwrap().summary.status, Status::Todo);
 }
 
 #[test]
@@ -372,7 +474,7 @@ fn undo_reverts_the_actors_last_change() {
     let as_agent = Vault::open(dir.path(), agent()).unwrap();
     as_agent.set_status("Doc", Status::Done, None).unwrap();
     as_agent.undo().unwrap();
-    assert_eq!(person.resolve("Doc").unwrap().summary.status, Status::Inbox);
+    assert_eq!(person.resolve("Doc").unwrap().summary.status, Status::Todo);
     assert!(person.log(None, 1).unwrap()[0].summary.starts_with("undo: status: Doc"));
 }
 

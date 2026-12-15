@@ -109,7 +109,7 @@ impl Graph {
                 .note
                 .body_links()
                 .into_iter()
-                .map(|l| (l.target, None, EdgeSource::Body))
+                .map(|l| (l.target, l.label, EdgeSource::Body))
                 .chain(
                     stored
                         .note
@@ -230,8 +230,28 @@ impl Graph {
 
     /// The parent-child tree. Notes without a parent, or whose parent is
     /// missing or loops back to them, are at the top. Siblings are sorted
-    /// by title.
+    /// by title. Archived notes are left out, and any notes under one that
+    /// aren't archived take its place.
     pub fn tree(&self) -> Vec<TreeNode> {
+        fn open(nodes: Vec<TreeNode>) -> Vec<TreeNode> {
+            let mut out = Vec::new();
+            for mut node in nodes {
+                let children = open(std::mem::take(&mut node.children));
+                if node.note.status == crate::Status::Archived {
+                    out.extend(children);
+                } else {
+                    node.children = children;
+                    out.push(node);
+                }
+            }
+            out.sort_by_key(|k| k.note.title.to_lowercase());
+            out
+        }
+        open(self.full_tree())
+    }
+
+    /// [`Graph::tree`] with the archived notes in it.
+    pub fn full_tree(&self) -> Vec<TreeNode> {
         let parent_of: HashMap<&str, &str> = self
             .parents
             .iter()

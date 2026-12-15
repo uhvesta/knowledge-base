@@ -307,7 +307,7 @@ fn top(filter: &Entity<InputState>, filtering: bool, cx: &mut Context<SidebarVie
                 .hover(|s| s.bg(color(HOVER)))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.workspace
-                        .update(cx, |w, cx| w.new_note(Status::Inbox, window, cx))
+                        .update(cx, |w, cx| w.new_note(Status::Todo, window, cx))
                         .ok();
                 }))
                 .child(svg().path(icon("plus")).size(px(14.)).text_color(color(SOFT))),
@@ -456,11 +456,12 @@ fn rows(state: &State, tree_focus: &FocusHandle, cx: &mut Context<SidebarView>) 
         if !folded {
             for status in Status::ALL {
                 let id = match status {
-                    Status::Inbox => "scope-inbox",
+                    Status::Todo => "scope-todo",
                     Status::Active => "scope-active",
                     Status::Shelved => "scope-shelved",
                     Status::Blocked => "scope-blocked",
                     Status::Done => "scope-done",
+                    Status::Archived => "scope-archived",
                 };
                 rows.push(scope_row(Scope::Status(status), id, cx));
             }

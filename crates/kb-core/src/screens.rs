@@ -24,6 +24,25 @@ pub struct NoteRow {
     pub open_comments: usize,
     /// The newest handoff, for a shelved note.
     pub handoff: Option<Handoff>,
+    /// How far along its to-do list is, if it has one.
+    #[serde(default)]
+    pub todo: Option<TodoCount>,
+}
+
+/// How many of a note's to-dos are ticked, of how many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoCount {
+    pub done: usize,
+    pub total: usize,
+}
+
+impl TodoCount {
+    pub fn of(todos: &[crate::Todo]) -> Option<TodoCount> {
+        (!todos.is_empty()).then(|| TodoCount {
+            done: todos.iter().filter(|t| t.done).count(),
+            total: todos.len(),
+        })
+    }
 }
 
 /// A handoff as a card shows it: who shelved the note, when, and where to
@@ -127,6 +146,12 @@ pub struct Detail {
     /// The files attached to the note.
     #[serde(default)]
     pub attachments: Vec<crate::Attachment>,
+    /// Its to-do list, in order.
+    #[serde(default)]
+    pub todos: Vec<crate::Todo>,
+    /// The headings whose sections are compacted: drawn closed.
+    #[serde(default)]
+    pub compacted: Vec<String>,
 }
 
 /// One commit of a note, with how many of its lines it changed.
@@ -211,7 +236,9 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
                 .then(|| crate::latest_handoff(stored.note.body()))
                 .flatten()
                 .and_then(|entry| Handoff::parse(&entry));
+            let todo = TodoCount::of(&stored.note.todos());
             NoteRow {
+                todo,
                 summary: stored.summary,
                 updated,
                 pinned,
@@ -262,6 +289,8 @@ pub fn detail(vault: &Vault, note: &str) -> Result<Detail, Error> {
         threads,
         source: stored.note.to_markdown(),
         attachments: vault.attachments_of(stored)?,
+        todos: stored.note.todos(),
+        compacted: stored.note.compacted(),
     })
 }
 

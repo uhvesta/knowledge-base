@@ -11,9 +11,38 @@ pub const PARENT_FIELD: &str = "parent";
 
 /// The frontmatter field that lists a note's edges to other notes.
 pub const LINKS_FIELD: &str = "links";
+/// The body section `kb link` writes links in.
+pub const LINKS_HEADING: &str = "Links";
+/// The body section that holds a note's to-do list.
+pub const TODO_HEADING: &str = "Todo";
+
+/// One item of a note's to-do list: a `- [ ] text` line under `## Todo`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Todo {
+    pub text: String,
+    pub done: bool,
+}
+
+/// Where the section under `## heading` is in `lines`: the heading's line
+/// and the line after the section's last, before the next `#` or `##`
+/// heading.
+pub fn section(lines: &[&str], heading: &str) -> Option<(usize, usize)> {
+    let marker = format!("## {heading}");
+    let start = lines.iter().position(|l| l.trim().eq_ignore_ascii_case(&marker))?;
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| l.starts_with("# ") || l.starts_with("## "))
+        .map(|p| start + 1 + p)
+        .unwrap_or(lines.len());
+    Some((start, end))
+}
 
 /// Fields kb manages itself. Everything else is free metadata.
-pub const RESERVED_FIELDS: [&str; 8] = [
+/// The frontmatter field that lists the headings whose sections are
+/// compacted: drawn closed, with their text kept in the note.
+pub const COMPACTED_FIELD: &str = "compacted";
+
+pub const RESERVED_FIELDS: [&str; 9] = [
     "id",
     "title",
     "type",
@@ -22,6 +51,7 @@ pub const RESERVED_FIELDS: [&str; 8] = [
     "created",
     PARENT_FIELD,
     LINKS_FIELD,
+    COMPACTED_FIELD,
 ];
 
 /// An edge written in the frontmatter `links:` list.
@@ -199,6 +229,113 @@ impl Note {
         string_list(self.frontmatter.get("tags"))
     }
 
+    /// The headings whose sections are compacted, from the frontmatter
+    /// `compacted:` list. The text stays in the file; compacting only draws
+    /// the section closed until it's opened again.
+    pub fn compacted(&self) -> Vec<String> {
+        string_list(self.frontmatter.get(COMPACTED_FIELD))
+    }
+
+    /// The text of each `#` heading in the body, outside code blocks.
+    pub fn headings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut fence = false;
+        for line in self.body.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                fence = !fence;
+                continue;
+            }
+            if fence {
+                continue;
+            }
+            let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&hashes)
+                && let Some(text) = trimmed[hashes..].strip_prefix(' ')
+            {
+                out.push(text.trim().trim_end_matches('#').trim().to_string());
+            }
+        }
+        out
+    }
+
+    /// The body with each compacted section's text swapped for one line,
+    /// made by `placeholder` from the heading and how many lines it hides.
+    /// A section runs from its heading to the next heading of the same or a
+    /// higher level.
+    pub fn compact_body(&self, placeholder: impl Fn(&str, usize) -> String) -> String {
+        let keys: Vec<String> = self.compacted().iter().map(|h| heading_key(h)).collect();
+        if keys.is_empty() {
+            return self.body.clone();
+        }
+        let mut out: Vec<String> = Vec::new();
+        let mut fence = false;
+        // The level of the compacted section we're inside, and the lines it hid.
+        let mut hiding: Option<(usize, String, usize)> = None;
+        for line in self.body.lines() {
+            let trimmed = line.trim_start();
+            let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+            let heading = if fence || is_fence { None } else { heading_level(line) };
+            if is_fence {
+                fence = !fence;
+            }
+            if let Some((at, ref title, count)) = hiding {
+                if heading.is_some_and(|(l, _)| l <= at) {
+                    out.push(placeholder(title, count));
+                    out.push(String::new());
+                    hiding = None;
+                } else {
+                    if !line.trim().is_empty() {
+                        hiding = Some((at, title.clone(), count + 1));
+                    }
+                    continue;
+                }
+            }
+            out.push(line.to_string());
+            if let Some((l, text)) = heading
+                && keys.contains(&heading_key(text))
+            {
+                out.push(String::new());
+                hiding = Some((l, text.trim().to_string(), 0));
+            }
+        }
+        if let Some((_, title, count)) = hiding {
+            out.push(placeholder(&title, count));
+        }
+        let mut text = out.join("\n");
+        if self.body.ends_with('\n') {
+            text.push('\n');
+        }
+        text
+    }
+
+    /// Compacts or opens the section under `heading`. Returns the heading
+    /// as the note writes it, and whether anything changed, or None if the
+    /// note has no such heading.
+    pub fn set_compacted(&mut self, heading: &str, compacted: bool) -> Option<(String, bool)> {
+        let wanted = heading_key(heading);
+        let found = self.headings().into_iter().find(|h| heading_key(h) == wanted)?;
+        let mut current = self.compacted();
+        let had = current.iter().any(|h| heading_key(h) == wanted);
+        if had == compacted {
+            return Some((found, false));
+        }
+        if compacted {
+            current.push(found.clone());
+        } else {
+            current.retain(|h| heading_key(h) != wanted);
+        }
+        if current.is_empty() {
+            self.remove(COMPACTED_FIELD);
+        } else {
+            self.set(
+                COMPACTED_FIELD,
+                Value::Sequence(current.into_iter().map(Value::from).collect()),
+            );
+        }
+        Some((found, true))
+    }
+
     /// Adds tags that aren't there yet. Returns the ones added.
     pub fn add_tags<'a>(&mut self, tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         let mut current = self.tags();
@@ -234,8 +371,9 @@ impl Note {
         }
     }
 
-    /// The edges written in the frontmatter `links:` list. Each entry is
-    /// either `"[[Note]]"` or `{ to: "[[Note]]", label: blocked by }`.
+    /// The edges written in the frontmatter `links:` list, as older vaults
+    /// have them. Each entry is either `"[[Note]]"` or
+    /// `{ to: "[[Note]]", label: blocked by }`. New links go in the body.
     pub fn links(&self) -> Vec<FrontmatterLink> {
         let Some(Value::Sequence(items)) = self.frontmatter.get(LINKS_FIELD) else {
             return match self.frontmatter.get(LINKS_FIELD) {
@@ -248,41 +386,185 @@ impl Note {
         items.iter().filter_map(read_link).collect()
     }
 
-    /// Adds an edge to the `links:` list. Returns false if the same edge,
-    /// with the same label, is already there.
+    /// The links that `remove_link` can take out: the old frontmatter
+    /// list and the lines of the `## Links` section that hold one link
+    /// each, as `(target, label)`. Links in the note's own sentences aren't
+    /// here; they go when the sentence is edited.
+    pub fn listed_links(&self) -> Vec<(String, Option<String>)> {
+        let mut out: Vec<(String, Option<String>)> = self.links().into_iter().map(|l| (l.target, l.label)).collect();
+        let lines: Vec<&str> = self.body.lines().collect();
+        if let Some((start, end)) = section(&lines, LINKS_HEADING) {
+            for line in &lines[start + 1..end] {
+                if let [link] = links::body_links(line).as_slice() {
+                    out.push((link.target.clone(), link.label.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Adds a link to `title` as a line of the body's `## Links` section,
+    /// `- [[Note]]` or `- blocked by:: [[Note]]`, so it's in the markdown
+    /// as Obsidian keeps it. Returns false if the body already has that
+    /// link with that label. The same link in the old frontmatter list
+    /// moves into the body.
     pub fn add_link(&mut self, title: &str, label: Option<&str>) -> bool {
         let label = label.map(str::trim).filter(|l| !l.is_empty());
         if self
-            .links()
+            .body_links()
             .iter()
-            .any(|l| l.target == title && l.label.as_deref() == label)
+            .any(|l| l.target.eq_ignore_ascii_case(title) && l.label.as_deref() == label)
         {
             return false;
         }
-        let mut items = match self.frontmatter.get(LINKS_FIELD) {
-            Some(Value::Sequence(items)) => items.clone(),
-            Some(Value::String(s)) => vec![Value::from(s.clone())],
-            _ => Vec::new(),
-        };
-        let target = Value::from(format!("[[{title}]]"));
-        items.push(match label {
-            None => target,
-            Some(label) => {
-                let mut map = Mapping::new();
-                map.insert(Value::from("to"), target);
-                map.insert(Value::from("label"), Value::from(label));
-                Value::Mapping(map)
-            }
-        });
-        self.set(LINKS_FIELD, Value::Sequence(items));
+        self.remove_frontmatter_link(title, label);
+        self.add_to_list(LINKS_HEADING, &links::link_line(title, label));
         true
     }
 
-    /// Removes edges to `title` from the `links:` list, every one of them,
-    /// or only the one with `label`. Returns how many went.
+    /// Removes links to `title`, every one or only the one with `label`:
+    /// the lines of the `## Links` section that hold only that link, and
+    /// entries in the old frontmatter list. Links in the rest of the text
+    /// stay, since they're part of what it says. Returns how many went.
     pub fn remove_link(&mut self, title: &str, label: Option<&str>) -> usize {
+        let mut removed = self.remove_frontmatter_link(title, label);
+        let lines: Vec<&str> = self.body.lines().collect();
+        let Some((start, end)) = section(&lines, LINKS_HEADING) else {
+            return removed;
+        };
+        let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
+        for (i, line) in lines.iter().enumerate() {
+            if i > start && i < end {
+                let found = links::body_links(line);
+                if let [link] = found.as_slice()
+                    && link.target.eq_ignore_ascii_case(title)
+                    && label.is_none_or(|l| link.label.as_deref() == Some(l))
+                {
+                    removed += 1;
+                    continue;
+                }
+            }
+            kept.push(line);
+        }
+        if removed > 0 {
+            // A Links section left with nothing in it goes too.
+            let lines = kept;
+            let (start, end) = section(&lines, LINKS_HEADING).unwrap_or((start, start + 1));
+            let empty = lines[start + 1..end].iter().all(|l| l.trim().is_empty());
+            let mut out: Vec<&str> = if empty {
+                lines[..start].iter().chain(lines[end..].iter()).copied().collect()
+            } else {
+                lines
+            };
+            while out.last().is_some_and(|l| l.trim().is_empty()) {
+                out.pop();
+            }
+            self.body = if out.is_empty() {
+                String::new()
+            } else {
+                out.join("\n") + "\n"
+            };
+        }
+        removed
+    }
+
+    /// The note's to-do list: the task lines under `## Todo`, in order.
+    pub fn todos(&self) -> Vec<Todo> {
+        self.todo_lines().into_iter().map(|(_, todo)| todo).collect()
+    }
+
+    /// The to-do items with the index of the body line each is on.
+    fn todo_lines(&self) -> Vec<(usize, Todo)> {
+        let lines: Vec<&str> = self.body.lines().collect();
+        let Some((start, end)) = section(&lines, TODO_HEADING) else {
+            return Vec::new();
+        };
+        lines[start + 1..end]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| {
+                let item = line.trim_start().strip_prefix(['-', '*', '+'])?.trim_start();
+                let (done, text) = match item.strip_prefix("[ ]") {
+                    Some(rest) => (false, rest),
+                    None => (true, item.strip_prefix("[x]").or_else(|| item.strip_prefix("[X]"))?),
+                };
+                Some((
+                    start + 1 + i,
+                    Todo {
+                        text: text.trim().to_string(),
+                        done,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// Adds an item to the end of the to-do list, starting the list if the
+    /// note has none.
+    pub fn add_todo(&mut self, text: &str) {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.add_to_list(TODO_HEADING, &format!("- [ ] {text}"));
+    }
+
+    /// Ticks or unticks item `index` of the to-do list. False if there's no
+    /// such item or it's already that way.
+    pub fn set_todo(&mut self, index: usize, done: bool) -> bool {
+        let Some((line, todo)) = self.todo_lines().into_iter().nth(index) else {
+            return false;
+        };
+        if todo.done == done {
+            return false;
+        }
+        let mut lines: Vec<String> = self.body.lines().map(str::to_string).collect();
+        let (from, to) = if done { ("[ ]", "[x]") } else { ("[x]", "[ ]") };
+        let current = &lines[line];
+        let at = current
+            .find(from)
+            .or_else(|| (!done).then(|| current.find("[X]")).flatten())
+            .unwrap_or(0);
+        lines[line].replace_range(at..at + 3, to);
+        self.body = lines.join("\n") + "\n";
+        true
+    }
+
+    /// Takes item `index` off the to-do list, and the Todo heading with the
+    /// last one. False if there's no such item.
+    pub fn remove_todo(&mut self, index: usize) -> bool {
+        let Some((line, _)) = self.todo_lines().into_iter().nth(index) else {
+            return false;
+        };
+        let mut lines: Vec<&str> = self.body.lines().collect();
+        lines.remove(line);
+        if let Some((start, end)) = section(&lines, TODO_HEADING)
+            && lines[start + 1..end].iter().all(|l| l.trim().is_empty())
+        {
+            lines.drain(start..end);
+        }
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        self.body = if lines.is_empty() {
+            String::new()
+        } else {
+            lines.join("\n") + "\n"
+        };
+        true
+    }
+
+    /// Moves every link in the old frontmatter list into the body's Links
+    /// section. Returns how many moved.
+    pub fn move_links_to_body(&mut self) -> usize {
+        let old = self.links();
+        for link in &old {
+            self.add_link(&link.target, link.label.as_deref());
+        }
+        self.frontmatter.remove(LINKS_FIELD);
+        old.len()
+    }
+
+    fn remove_frontmatter_link(&mut self, title: &str, label: Option<&str>) -> usize {
         let Some(Value::Sequence(items)) = self.frontmatter.get(LINKS_FIELD).cloned() else {
-            if self.links().iter().any(|l| l.target == title) {
+            if self.links().iter().any(|l| l.target.eq_ignore_ascii_case(title)) {
                 self.frontmatter.remove(LINKS_FIELD);
                 return 1;
             }
@@ -293,7 +575,7 @@ impl Note {
             .into_iter()
             .filter(|item| {
                 let Some(link) = read_link(item) else { return true };
-                !(link.target == title && label.is_none_or(|l| link.label.as_deref() == Some(l)))
+                !(link.target.eq_ignore_ascii_case(title) && label.is_none_or(|l| link.label.as_deref() == Some(l)))
             })
             .collect();
         let removed = before - kept.len();
@@ -303,6 +585,38 @@ impl Note {
             self.set(LINKS_FIELD, Value::Sequence(kept));
         }
         removed
+    }
+
+    /// Adds `line` to the list under `## heading`, right after its last
+    /// line, adding the heading at the end if the note doesn't have it.
+    pub fn add_to_list(&mut self, heading: &str, line: &str) {
+        let lines: Vec<&str> = self.body.lines().collect();
+        match section(&lines, heading) {
+            Some((start, end)) => {
+                let mut at = end;
+                while at > start + 1 && lines[at - 1].trim().is_empty() {
+                    at -= 1;
+                }
+                let mut out: Vec<&str> = lines[..at].to_vec();
+                if at == start + 1 {
+                    out.push("");
+                }
+                out.push(line);
+                if end < lines.len() {
+                    out.push("");
+                }
+                out.extend(&lines[end..]);
+                self.body = out.join("\n") + "\n";
+            }
+            None => {
+                let mut body = self.body.trim_end().to_string();
+                if !body.is_empty() {
+                    body.push_str("\n\n");
+                }
+                body.push_str(&format!("## {heading}\n\n{line}\n"));
+                self.body = body;
+            }
+        }
     }
 
     /// The note this one sits under in the tree, if any.
@@ -396,6 +710,27 @@ pub struct NoteSummary {
     pub created: Option<String>,
 }
 
+/// A `#` heading line's level and text.
+fn heading_level(line: &str) -> Option<(usize, &str)> {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+    let text = trimmed.get(hashes..)?.strip_prefix(' ')?;
+    (1..=6).contains(&hashes).then_some((hashes, text))
+}
+
+/// A heading's words with markup and case set aside, so `## Data **run**`
+/// and the drawn text "Data run" name the same section.
+pub fn heading_key(heading: &str) -> String {
+    heading
+        .trim()
+        .trim_start_matches('#')
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,21 +816,102 @@ mod tests {
 
     #[test]
     fn adds_and_removes_links_with_labels() {
-        let mut note = Note::new("1", "A", Status::Inbox, "2026-12-14");
+        let mut note = Note::new("1", "A", Status::Todo, "2026-12-14");
+        note.set_body("# A\n\nSee [[C]] for more.\n");
         assert!(note.add_link("B", None));
         assert!(!note.add_link("B", None));
         assert!(note.add_link("B", Some("blocked by")));
         assert!(note.add_link("C", Some("inspired")));
-        assert_eq!(note.links().len(), 3);
+        assert_eq!(
+            note.body(),
+            "# A\n\nSee [[C]] for more.\n\n## Links\n\n- [[B]]\n- blocked by:: [[B]]\n- inspired:: [[C]]\n"
+        );
+        assert!(note.links().is_empty());
         assert_eq!(note.remove_link("B", Some("blocked by")), 1);
         assert_eq!(note.remove_link("B", None), 1);
         assert_eq!(note.remove_link("C", None), 1);
+        // The link in the text stays; the emptied section goes.
+        assert_eq!(note.body(), "# A\n\nSee [[C]] for more.\n");
+    }
+
+    #[test]
+    fn compacts_sections_by_heading_in_the_frontmatter() {
+        let mut note =
+            Note::parse("---\ntitle: A\n---\n# A\n\n## Data **run**\n\nrows\n\n```\n# not a heading\n```\n").unwrap();
+        assert_eq!(note.headings(), ["A", "Data **run**"]);
+        assert_eq!(
+            note.set_compacted("data RUN", true),
+            Some(("Data **run**".into(), true))
+        );
+        assert_eq!(note.compacted(), ["Data **run**"]);
+        assert!(note.to_markdown().contains("compacted:\n- Data **run**\n"));
+        assert_eq!(
+            note.set_compacted("Data run", true),
+            Some(("Data **run**".into(), false))
+        );
+        assert_eq!(note.set_compacted("not a heading", true), None);
+        assert_eq!(
+            note.set_compacted("## Data run", false),
+            Some(("Data **run**".into(), true))
+        );
+        assert!(!note.to_markdown().contains("compacted"));
+    }
+
+    #[test]
+    fn a_compacted_section_leaves_one_line_in_its_place() {
+        let mut note = Note::parse("---\ntitle: A\n---\n## Run\n\na\n\n### Detail\n\nb\n\n## Next\n\nc\n").unwrap();
+        note.set_compacted("Run", true);
+        let body = note.compact_body(|heading, lines| format!("({heading}: {lines} lines)"));
+        assert_eq!(body, "## Run\n\n(Run: 3 lines)\n\n## Next\n\nc\n");
+    }
+
+    #[test]
+    fn keeps_a_todo_list_under_its_own_heading() {
+        let mut note = Note::new("1", "A", Status::Todo, "2026-12-14");
+        note.set_body("# A\n\nSome text.\n\n- [ ] not a todo, it's in the text\n");
+        assert!(note.todos().is_empty());
+        note.add_todo("Write the  intro");
+        note.add_todo("Ask Dana");
+        assert_eq!(
+            note.body(),
+            "# A\n\nSome text.\n\n- [ ] not a todo, it's in the text\n\n## Todo\n\n- [ ] Write the intro\n- [ ] Ask Dana\n"
+        );
+        assert!(note.set_todo(1, true));
+        assert!(!note.set_todo(1, true));
+        assert!(!note.set_todo(5, true));
+        assert_eq!(
+            note.todos(),
+            [
+                Todo {
+                    text: "Write the intro".into(),
+                    done: false
+                },
+                Todo {
+                    text: "Ask Dana".into(),
+                    done: true
+                }
+            ]
+        );
+        assert!(note.remove_todo(0));
+        assert!(note.remove_todo(0));
+        assert_eq!(note.body(), "# A\n\nSome text.\n\n- [ ] not a todo, it's in the text\n");
+    }
+
+    #[test]
+    fn moves_old_frontmatter_links_into_the_body() {
+        let mut note = Note::parse(EXAMPLE).unwrap();
+        assert_eq!(note.move_links_to_body(), 2);
         assert!(note.frontmatter().get("links").is_none());
+        // Git primer is linked in the text already, so only the other moves.
+        assert!(
+            note.body()
+                .ends_with("See [[Git primer]].\n\n## Links\n\n- blocked by:: [[Conflict resolution spike]]\n")
+        );
     }
 
     #[test]
     fn sets_and_clears_the_parent() {
-        let mut note = Note::new("1", "A", Status::Inbox, "2026-12-14");
+        let mut note = Note::new("1", "A", Status::Todo, "2026-12-14");
         note.set_parent("Home");
         assert_eq!(note.parent().as_deref(), Some("Home"));
         assert!(note.clear_parent());

@@ -26,7 +26,7 @@ q new "Git primer" --type reference --status done --folder reference --tag refer
 q new "Conflict resolution spike" --type work --status blocked --folder projects \
   --parent "Knowledge base app" --tag sync \
   --body "Waiting on: merge driver choice."
-q new "Sync engine design" --type project --status inbox --folder projects \
+q new "Sync engine design" --type project --status todo --folder projects \
   --parent "Knowledge base app" --tag architecture --tag sync --body - <<'BODY'
 Each vault is a git repository. The app commits after a few seconds of idle time, so every edit is in history without a manual step. See [[Git primer]] for the basics.
 

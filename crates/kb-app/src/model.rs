@@ -21,7 +21,12 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// Whether the scope lists `note`. Only the archive's own lists archived
+    /// notes.
     pub fn includes(&self, note: &NoteRow) -> bool {
+        if note.summary.status == Status::Archived && *self != Scope::Status(Status::Archived) {
+            return false;
+        }
         match self {
             Scope::All => true,
             Scope::Pinned => note.pinned,
@@ -34,6 +39,7 @@ impl Scope {
         match self {
             Scope::All => "All notes".into(),
             Scope::Pinned => "Pinned".into(),
+            Scope::Status(Status::Archived) => "Archive".into(),
             Scope::Status(status) => status_label(*status).into(),
             Scope::Tag(tag) => format!("#{tag}"),
         }
@@ -294,9 +300,11 @@ pub struct State {
     pub history: Option<History>,
     pub graph: GraphView,
     pub comments: CommentsView,
-    /// The open note shows as its markdown source, to edit, rather than
-    /// rendered.
-    pub source: bool,
+    /// How the open note shows: rendered to read and comment on, as source
+    /// preview to edit in place, or as its markdown source.
+    pub mode: NoteMode,
+    /// The inspector's sections that are folded away.
+    pub panel_folded: BTreeSet<Panel>,
     /// The attached file picked in the inspector or the note.
     pub attachment: Option<String>,
     /// Attached diffs shown side by side rather than unified, by name.
@@ -337,6 +345,89 @@ impl Section {
     }
 }
 
+/// How the open note shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoteMode {
+    /// Drawn from its markdown, to read and comment on. Nothing changes the
+    /// note here but comments.
+    #[default]
+    Rendered,
+    /// Drawn the same way, but a click on a block opens its markdown to
+    /// edit where it was drawn, and tasks tick.
+    Preview,
+    /// The whole file as markdown, saved as you type.
+    Source,
+}
+
+impl NoteMode {
+    pub const ALL: [NoteMode; 3] = [NoteMode::Source, NoteMode::Preview, NoteMode::Rendered];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NoteMode::Rendered => "Rendered",
+            NoteMode::Preview => "Source preview",
+            NoteMode::Source => "Source",
+        }
+    }
+
+    /// The mode ⌘E moves to: the source, and back to rendered from it.
+    pub fn next(self) -> NoteMode {
+        match self {
+            NoteMode::Source => NoteMode::Rendered,
+            _ => NoteMode::Source,
+        }
+    }
+
+    /// The mode ⌘⇧E moves to: source preview, and back to rendered from it.
+    pub fn preview(self) -> NoteMode {
+        match self {
+            NoteMode::Preview => NoteMode::Rendered,
+            _ => NoteMode::Preview,
+        }
+    }
+
+    /// The shortcut that moves from `self` to `to`, for the palette.
+    pub fn shortcut_to(self, to: NoteMode) -> &'static str {
+        if self.next() == to {
+            "⌘E"
+        } else if self.preview() == to {
+            "⌘⇧E"
+        } else {
+            ""
+        }
+    }
+}
+
+/// The inspector's sections, each of which folds away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Panel {
+    Attachments,
+    Status,
+    Tags,
+    Todo,
+    Parent,
+    Links,
+    Backlinks,
+    History,
+}
+
+impl Panel {
+    /// The section's name in ids, as saved: `attachments`, `todo`, …
+    pub fn key(self) -> &'static str {
+        match self {
+            Panel::Attachments => "attachments",
+            Panel::Status => "status",
+            Panel::Tags => "tags",
+            Panel::Todo => "todo",
+            Panel::Parent => "parent",
+            Panel::Links => "links",
+            Panel::Backlinks => "backlinks",
+            Panel::History => "history",
+        }
+    }
+}
+
 /// How the window was laid out, kept between runs: by the desktop app in
 /// the vault's `.kb/cache/`, by the browser in its local storage.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -348,6 +439,7 @@ pub struct Layout {
     pub folded: BTreeSet<Section>,
     pub table: bool,
     pub sort: Sort,
+    pub panel_folded: BTreeSet<Panel>,
 }
 
 /// How the board and the table order notes, newest first.
@@ -378,17 +470,15 @@ impl Sort {
     }
 }
 
-/// The statuses the board and the table fold away unless you open them:
-/// finished and put-aside notes pile up and crowd out the live ones.
-pub const FOLDED: [Status; 2] = [Status::Shelved, Status::Done];
-
-impl Scope {
-    /// Whether this scope's board folds `status` away: every scope but a
-    /// status's own does.
-    pub fn folds(&self, status: Status) -> bool {
-        !matches!(self, Scope::Status(_)) && FOLDED.contains(&status)
-    }
-}
+/// The statuses outside the archive: the board's columns. Archived notes
+/// show only in the archive's own list.
+pub const SHOWN: [Status; 5] = [
+    Status::Todo,
+    Status::Active,
+    Status::Shelved,
+    Status::Blocked,
+    Status::Done,
+];
 
 impl Default for Layout {
     fn default() -> Layout {
@@ -399,6 +489,7 @@ impl Default for Layout {
             folded: BTreeSet::new(),
             table: false,
             sort: Sort::Updated,
+            panel_folded: BTreeSet::new(),
         }
     }
 }
@@ -517,7 +608,8 @@ impl Default for State {
             history: None,
             graph: GraphView::default(),
             comments: CommentsView::default(),
-            source: false,
+            mode: NoteMode::Rendered,
+            panel_folded: BTreeSet::new(),
             attachment: None,
             split: BTreeSet::new(),
             images: BTreeMap::new(),
@@ -536,6 +628,7 @@ impl State {
             folded: self.folded.clone(),
             table: self.table,
             sort: self.sort,
+            panel_folded: self.panel_folded.clone(),
         }
     }
 
@@ -551,6 +644,7 @@ impl State {
         self.folded = layout.folded;
         self.table = layout.table;
         self.sort = layout.sort;
+        self.panel_folded = layout.panel_folded;
         self
     }
 
@@ -558,6 +652,27 @@ impl State {
     /// note's.
     pub fn cursor_or_selected(&self) -> Option<&str> {
         self.cursor.as_deref().or(self.selected.as_deref())
+    }
+
+    /// The open note is archived, so it shows rendered and nothing in the
+    /// window changes it until it's unarchived.
+    pub fn read_only(&self) -> bool {
+        self.selected_row()
+            .is_some_and(|row| row.summary.status == Status::Archived)
+    }
+
+    /// How the open note shows now: always rendered while it's archived.
+    pub fn note_mode(&self) -> NoteMode {
+        if self.read_only() {
+            NoteMode::Rendered
+        } else {
+            self.mode
+        }
+    }
+
+    /// The open note shows as its markdown source.
+    pub fn source(&self) -> bool {
+        self.note_mode() == NoteMode::Source
     }
 
     pub fn selected_row(&self) -> Option<&NoteRow> {
@@ -657,7 +772,9 @@ pub enum Action {
         resolved: bool,
     },
     /// Shows the open note as its source, or rendered.
-    ShowSource(bool),
+    SetMode(NoteMode),
+    /// Fold or open one of the inspector's sections.
+    FoldPanel(Panel),
     /// Saves the source of a note, as the whole file.
     SaveSource {
         note: String,
@@ -744,6 +861,7 @@ pub enum Command {
     ShowHistory,
     ShowComments,
     ToggleSource,
+    SetMode(NoteMode),
     ToggleSidebar,
     ToggleInspector,
     /// Opens the palette's note picker.
@@ -778,11 +896,12 @@ pub struct Item {
 
 pub fn status_label(status: Status) -> &'static str {
     match status {
-        Status::Inbox => "Inbox",
+        Status::Todo => "Todo",
         Status::Active => "Active",
         Status::Shelved => "Shelved",
         Status::Blocked => "Blocked",
         Status::Done => "Done",
+        Status::Archived => "Archived",
     }
 }
 
@@ -824,7 +943,7 @@ fn all_items(state: &State) -> Vec<Item> {
         let create = Item {
             kind: ItemKind::Command(Command::Create(title.to_string())),
             label: format!("New note: {title}"),
-            detail: format!("in {}", status_label(palette.status.unwrap_or(Status::Inbox))),
+            detail: format!("in {}", status_label(palette.status.unwrap_or(Status::Todo))),
             shortcut: "",
         };
         // Opened from a board column, making a note is the point. Either
@@ -952,15 +1071,18 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
             },
             "attach url link web pull request pr issue github address",
         ));
-        all.push((
-            Item {
-                kind: ItemKind::Command(Command::ToggleSource),
-                label: if state.source { "Show rendered" } else { "Edit source" }.into(),
-                detail: "this note".into(),
-                shortcut: "⌘E",
-            },
-            "markdown source raw text frontmatter edit write rendered preview",
-        ));
+        let now = state.note_mode();
+        for mode in NoteMode::ALL.into_iter().filter(|m| *m != now) {
+            all.push((
+                Item {
+                    kind: ItemKind::Command(Command::SetMode(mode)),
+                    label: format!("Show {}", mode.label().to_lowercase()),
+                    detail: "this note".into(),
+                    shortcut: now.shortcut_to(mode),
+                },
+                "markdown source raw text frontmatter edit write rendered preview mode",
+            ));
+        }
     }
     all.push((
         Item {
@@ -1155,8 +1277,9 @@ fn notes(library: &Library, query: &str, hits: &[SearchHit]) -> Vec<Item> {
         shortcut: "",
     };
     let path = |note: &NoteRow| note.summary.path.trim_end_matches(".md").to_string();
+    let live = |note: &&NoteRow| note.summary.status != Status::Archived;
     if terms.is_empty() {
-        let mut recent: Vec<&NoteRow> = library.notes.iter().collect();
+        let mut recent: Vec<&NoteRow> = library.notes.iter().filter(live).collect();
         recent.sort_by_key(|n| std::cmp::Reverse(n.updated));
         return recent.into_iter().map(|n| item(n, path(n))).collect();
     }
@@ -1164,6 +1287,7 @@ fn notes(library: &Library, query: &str, hits: &[SearchHit]) -> Vec<Item> {
     let mut by_title: Vec<(usize, &NoteRow)> = library
         .notes
         .iter()
+        .filter(live)
         .map(|n| (score(&terms, &n.summary.title), n))
         .filter(|(s, _)| *s == terms.len())
         .collect();
@@ -1173,7 +1297,7 @@ fn notes(library: &Library, query: &str, hits: &[SearchHit]) -> Vec<Item> {
         if items.iter().any(|i| i.kind == ItemKind::Note(hit.note.id.clone())) {
             continue;
         }
-        if let Some(note) = library.note(&hit.note.id) {
+        if let Some(note) = library.note(&hit.note.id).filter(live) {
             items.push(item(note, hit.snippet.clone().unwrap_or_else(|| path(note))));
         }
     }
@@ -1335,9 +1459,10 @@ impl App {
                 Effect::none()
             }
             ItemKind::Command(Command::ToggleSource) => {
-                let source = !state.source;
-                self.reduce(state, Action::ShowSource(source))
+                let next = state.note_mode().next();
+                self.reduce(state, Action::SetMode(next))
             }
+            ItemKind::Command(Command::SetMode(mode)) => self.reduce(state, Action::SetMode(mode)),
             ItemKind::Command(Command::ToggleSidebar) => self.reduce(state, Action::ToggleSidebar),
             ItemKind::Command(Command::ToggleInspector) => self.reduce(state, Action::ToggleInspector),
             ItemKind::Command(Command::Pick(pick)) => self.reduce(state, Action::PickNote(pick)),
@@ -1720,7 +1845,7 @@ impl Reducer for App {
             }
             Action::StartComment(quote) => {
                 let quote = quote.trim().to_string();
-                if quote.is_empty() || state.open_detail().is_none() {
+                if quote.is_empty() || state.open_detail().is_none() || state.read_only() {
                     return Effect::none();
                 }
                 state.comments.open = true;
@@ -1733,13 +1858,19 @@ impl Reducer for App {
                 state.comments.quote = None;
                 Effect::none()
             }
-            Action::ShowSource(source) => {
-                state.source = source;
-                if source {
+            Action::SetMode(mode) => {
+                state.mode = mode;
+                if mode != NoteMode::Rendered {
                     state.route = Route::Note;
                     state.comments.quote = None;
                 }
                 Effect::none()
+            }
+            Action::FoldPanel(panel) => {
+                if !state.panel_folded.remove(&panel) {
+                    state.panel_folded.insert(panel);
+                }
+                self.keep(state)
             }
             Action::SaveSource { note, text } => self.reduce(state, Action::Apply(Op::Write { note, text })),
             Action::PostComment(body) => {
@@ -1833,6 +1964,9 @@ impl Reducer for App {
                 )
             }
             Action::ToggleTask(id, line) => {
+                if state.read_only() {
+                    return Effect::none();
+                }
                 let Some(detail) = state.detail.as_mut().filter(|d| d.view.note.id == id) else {
                     return Effect::none();
                 };
@@ -1848,6 +1982,9 @@ impl Reducer for App {
                 original,
                 text,
             } => {
+                if state.read_only() {
+                    return Effect::none();
+                }
                 let Some(detail) = state.detail.as_mut().filter(|d| d.view.note.id == note) else {
                     return Effect::none();
                 };

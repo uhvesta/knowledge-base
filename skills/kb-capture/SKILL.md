@@ -11,10 +11,10 @@ A note for later is only useful if it can be found when it's needed and read wit
 
 | What | Type | Status | Example title |
 |---|---|---|---|
-| An idea or something to do later | `idea` or `work` | `inbox` | "Cache search results per vault" |
+| An idea or something to do later | `idea` or `work` | `todo` | "Cache search results per vault" |
 | A decision and why it was made | `decision` | `done` | "Use gitoxide for mobile sync" |
 | A lesson, gotcha or how-to | `reference` | `done` | "Notarizing fails with a stale keychain" |
-| Something to come back to on a date | `work` | `inbox`, with `due=YYYY-MM-DD` | "Check the free tier limits again" |
+| Something to come back to on a date | `work` | `todo`, with `due=YYYY-MM-DD` | "Check the free tier limits again" |
 
 Reuse the types already in the vault (`kb ls --json` shows them) when one fits better.
 

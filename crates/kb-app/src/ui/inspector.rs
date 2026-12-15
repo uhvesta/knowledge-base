@@ -11,7 +11,7 @@ use super::{INSPECTOR_WIDTH, Workspace};
 use crate::assets::icon;
 use crate::backend::Detail;
 use crate::format::{self, count};
-use crate::model::{Action, Pick, State, status_label};
+use crate::model::{Action, Panel, Pick, State, status_label};
 use crate::theme::*;
 
 /// How many commits the inspector lists before "Open full history".
@@ -19,50 +19,99 @@ const RECENT: usize = 3;
 /// How many backlinks it lists; the rest show on the graph.
 const BACKLINKS: usize = 3;
 
-fn section(title: String, gap: f32) -> Div {
-    div().flex().flex_col().gap(px(gap)).child(
-        div()
-            .text_size(px(11.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color(MUTED))
-            .child(title),
-    )
-}
-
-/// A section whose title has an action at its right end.
-fn titled(
-    title: &'static str,
-    gap: f32,
-    id: &'static str,
-    action: &'static str,
-    run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+/// A section's title, which folds it away and back: a chevron and the
+/// name, with any actions at the right end while it's open.
+pub(super) fn heading(
+    state: &State,
+    panel: Panel,
+    title: String,
+    actions: Vec<AnyElement>,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    div().flex().flex_col().gap(px(gap)).child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(MUTED))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .id(id)
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(action)
-                    .text_size(px(12.))
-                    .text_color(color(LINK))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| run(this, window, cx)))
-                    .child(action),
-            ),
-    )
+    let folded = state.panel_folded.contains(&panel);
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(
+            div()
+                .id(SharedString::from(format!("fold-{}", panel.key())))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(title.clone())
+                .aria_expanded(!folded)
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .min_w_0()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::FoldPanel(panel), cx)))
+                .child(
+                    svg()
+                        .path(icon(if folded { "chevron-right" } else { "chevron-down" }))
+                        .size(px(9.))
+                        .flex_none()
+                        .text_color(color(NODE_BORDER)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(MUTED))
+                        .whitespace_nowrap()
+                        .child(title),
+                ),
+        )
+        .when(!folded, |d| d.child(div().flex().gap(px(12.)).children(actions)))
+}
+
+/// A section that folds: its heading, and its body while it's open.
+fn panel(
+    state: &State,
+    which: Panel,
+    title: String,
+    gap: f32,
+    actions: Vec<AnyElement>,
+    body: Vec<AnyElement>,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let folded = state.panel_folded.contains(&which);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(gap))
+        .child(heading(state, which, title, actions, cx))
+        .when(!folded, |d| d.children(body))
+}
+
+/// A link-blue action at the end of a section's heading.
+pub(super) fn action(
+    id: &'static str,
+    label: &'static str,
+    run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .text_size(px(12.))
+        .text_color(color(LINK))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| run(this, window, cx)))
+        .child(label)
+        .into_any_element()
+}
+
+/// The muted line a section shows when it has nothing in it.
+fn empty(text: &'static str) -> AnyElement {
+    div()
+        .text_size(px(12.))
+        .text_color(color(MUTED))
+        .child(text)
+        .into_any_element()
 }
 
 fn chip(text: String, fill: u32, ink: u32) -> Div {
@@ -81,8 +130,10 @@ pub fn view(
     detail: &Detail,
     status_menu: bool,
     tag_input: Option<&Entity<InputState>>,
+    todo_input: Option<&Entity<InputState>>,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
+    let read_only = state.read_only();
     let view = &detail.view;
     let note = &view.note;
     let id = note.id.clone();
@@ -233,12 +284,38 @@ pub fn view(
             .child("Top level")
             .into_any_element(),
     };
+    // Every link the note makes, once each; the ones listed under its
+    // Links heading (or in the old frontmatter list) can be removed here,
+    // the ones in its sentences by editing them.
+    let listed = kb_core::Note::parse(&detail.source)
+        .map(|n| n.listed_links())
+        .unwrap_or_default();
+    let mut outgoing: Vec<&kb_core::LinkView> = Vec::new();
+    for link in &view.links {
+        if !outgoing
+            .iter()
+            .any(|l| l.note.id == link.note.id && l.label == link.label)
+        {
+            outgoing.push(link);
+        }
+    }
     let mut links: Vec<AnyElement> = Vec::new();
-    for (n, link) in view.links.iter().filter(|l| l.source != EdgeSource::Body).enumerate() {
+    for (n, link) in outgoing.into_iter().enumerate() {
         let text = match &link.label {
             Some(label) => format!("{label} · {}", link.note.title),
             None => link.note.title.clone(),
         };
+        let removable = !read_only
+            && (link.source == EdgeSource::Frontmatter
+                || listed.iter().any(|(target, label)| {
+                    (target.eq_ignore_ascii_case(&link.note.title) || target.eq_ignore_ascii_case(&link.note.id))
+                        && *label == link.label
+                }));
+        let row = link_row(format!("link-{n}"), text.clone(), link.note.id.clone(), cx);
+        if !removable {
+            links.push(row.into_any_element());
+            continue;
+        }
         let unlink = {
             let from = id.clone();
             let to = link.note.id.clone();
@@ -255,7 +332,6 @@ pub fn view(
                 )
             })
         };
-        let row = link_row(format!("link-{n}"), text.clone(), link.note.id.clone(), cx);
         links.push(
             div()
                 .flex()
@@ -299,37 +375,52 @@ pub fn view(
 
     // Files show first once there are some; until then, "Add file…" waits
     // at the end.
+    // An archived note with none has no files section at all.
     let has_files = !detail.attachments.is_empty() || !state.attaching.is_empty();
     let drop_note = id.clone();
-    let files = super::attachments::section(state, detail, cx).into_any_element();
-    let (files_top, files_end) = if has_files {
-        (Some(files), None)
-    } else {
-        (None, Some(files))
-    };
+    let files = (has_files || !read_only).then(|| super::attachments::section(state, detail, cx).into_any_element());
+    let (files_top, files_end) = if has_files { (files, None) } else { (None, files) };
 
-    let parent_section = titled(
-        "Parent",
+    let parent_section = panel(
+        state,
+        Panel::Parent,
+        "Parent".into(),
         6.,
-        "change-parent",
-        "Change…",
-        |this, window, cx| this.pick_note(Pick::Parent, window, cx),
+        if read_only {
+            Vec::new()
+        } else {
+            vec![action(
+                "change-parent",
+                "Change…",
+                |this, window, cx| this.pick_note(Pick::Parent, window, cx),
+                cx,
+            )]
+        },
+        vec![parent_row],
         cx,
-    )
-    .child(parent_row);
-    let no_links = links.is_empty();
-    let links_section = titled(
-        "Links",
+    );
+    if links.is_empty() {
+        links.push(empty("No links yet"));
+    }
+    let links_section = panel(
+        state,
+        Panel::Links,
+        "Links".into(),
         6.,
-        "add-link",
-        "Add link…",
-        |this, window, cx| this.pick_note(Pick::Link, window, cx),
+        if read_only {
+            Vec::new()
+        } else {
+            vec![action(
+                "add-link",
+                "Add link…",
+                |this, window, cx| this.pick_note(Pick::Link, window, cx),
+                cx,
+            )]
+        },
+        links,
         cx,
-    )
-    .when(no_links, |d| {
-        d.child(div().text_size(px(12.)).text_color(color(MUTED)).child("No links yet"))
-    })
-    .children(links);
+    );
+    let todo_section = todos(state, detail, read_only, todo_input, cx);
 
     // A note that links here twice, in its text and as a labelled link,
     // shows once, with the label.
@@ -342,68 +433,80 @@ pub fn view(
         }
     }
     let backlink_count = unique.len();
-    let backlinks = unique.into_iter().take(BACKLINKS).enumerate().map(|(n, link)| {
-        let target = link.note.id.clone();
-        div()
-            .id(SharedString::from(format!("backlink-{n}")))
-            .test_support()
-            .role(Role::Link)
-            .aria_label(link.note.title.clone())
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.send(Action::Select(target.clone()), cx)))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(link.note.title.clone()))
-                    .when_some(link.label.clone(), |d, label| {
-                        d.child(div().text_size(px(12.)).text_color(color(MUTED)).child(label))
-                    }),
-            )
-            .when_some(detail.snippets.get(&link.note.id), |d, snippet| {
-                d.child(
+    let backlinks = unique
+        .into_iter()
+        .take(BACKLINKS)
+        .enumerate()
+        .map(|(n, link)| {
+            let target = link.note.id.clone();
+            div()
+                .id(SharedString::from(format!("backlink-{n}")))
+                .test_support()
+                .role(Role::Link)
+                .aria_label(link.note.title.clone())
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.send(Action::Select(target.clone()), cx)))
+                .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(color(MUTED))
-                        .line_height(relative(1.35))
-                        .child(snippet.clone()),
+                        .flex()
+                        .gap(px(6.))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(link.note.title.clone()))
+                        .when_some(link.label.clone(), |d, label| {
+                            d.child(div().text_size(px(12.)).text_color(color(MUTED)).child(label))
+                        }),
                 )
-            })
-    });
+                .when_some(detail.snippets.get(&link.note.id), |d, snippet| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(color(MUTED))
+                            .line_height(relative(1.35))
+                            .child(snippet.clone()),
+                    )
+                })
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
 
     let now = format::now();
-    let history = detail.history.iter().take(RECENT).map(|commit| {
-        let at = commit.id.clone();
-        div()
-            .id(SharedString::from(format!("recent-{}", commit.short_id)))
-            .test_support()
-            .role(Role::Link)
-            .aria_label(format::change(&commit.summary, &view.note.title))
-            .cursor_pointer()
-            .hover(|s| s.text_color(color(LINK)))
-            .on_click(cx.listener(move |this, _, _, cx| this.send(Action::ShowHistory(Some(at.clone())), cx)))
-            .flex()
-            .justify_between()
-            .gap(px(8.))
-            .text_size(px(12.))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(format::change(&commit.summary, &view.note.title)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(color(MUTED))
-                    .child(format::when(commit.at, &now)),
-            )
-    });
+    let history = detail
+        .history
+        .iter()
+        .take(RECENT)
+        .map(|commit| {
+            let at = commit.id.clone();
+            div()
+                .id(SharedString::from(format!("recent-{}", commit.short_id)))
+                .test_support()
+                .role(Role::Link)
+                .aria_label(format::change(&commit.summary, &view.note.title))
+                .cursor_pointer()
+                .hover(|s| s.text_color(color(LINK)))
+                .on_click(cx.listener(move |this, _, _, cx| this.send(Action::ShowHistory(Some(at.clone())), cx)))
+                .flex()
+                .justify_between()
+                .gap(px(8.))
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(format::change(&commit.summary, &view.note.title)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(color(MUTED))
+                        .child(format::when(commit.at, &now)),
+                )
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
 
     div()
         .id("inspector")
@@ -422,13 +525,28 @@ pub fn view(
         .border_color(color(HAIRLINE))
         .bg(color(INSPECTOR))
         .overflow_y_scroll()
-        .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-            this.attach_paths(drop_note.clone(), paths.paths().to_vec(), cx)
-        }))
+        .when(!read_only, |d| {
+            d.on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                this.attach_paths(drop_note.clone(), paths.paths().to_vec(), cx)
+            }))
+        })
         .children(files_top)
-        .child(section("Status".into(), 6.).child(status_button))
-        .child(
-            section("Type and tags".into(), 6.).child(
+        .child(panel(
+            state,
+            Panel::Status,
+            "Status".into(),
+            6.,
+            Vec::new(),
+            vec![status_button.into_any_element()],
+            cx,
+        ))
+        .child(panel(
+            state,
+            Panel::Tags,
+            "Type and tags".into(),
+            6.,
+            Vec::new(),
+            vec![
                 div()
                     .flex()
                     .flex_wrap()
@@ -443,7 +561,7 @@ pub fn view(
                             .aria_label(format!("#{tag}"))
                             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                 // Opening a tag is a click; removing it is a click with ⌥.
-                                if event.modifiers().alt {
+                                if event.modifiers().alt && !read_only {
                                     this.send(
                                         Action::Apply(kb_core::ops::Op::RemoveTags {
                                             note: id.clone(),
@@ -456,61 +574,199 @@ pub fn view(
                                 }
                             }))
                     }))
-                    .child(add_tag),
-            ),
-        )
+                    .when(!read_only, |d| d.child(add_tag))
+                    .into_any_element(),
+            ],
+            cx,
+        ))
+        .children(todo_section)
         .child(parent_section)
         .child(links_section)
         .when(backlink_count > 0, |d| {
             let more = backlink_count.saturating_sub(BACKLINKS);
             let around = id.clone();
-            d.child(
-                section(format!("Backlinks · {}", count(backlink_count)), 8.)
-                    .children(backlinks)
-                    .when(more > 0, |d| {
-                        d.child(
-                            div()
-                                .id("backlinks-graph")
-                                .test_support()
-                                .role(Role::Link)
-                                .aria_label(format!("{} more on the graph", count(more)))
-                                .text_size(px(12.))
-                                .text_color(color(LINK))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.send(Action::LocalGraph(around.clone()), cx);
-                                    this.send(Action::SetGraphDepth(1), cx)
-                                }))
-                                .child(format!("{} more on the graph", count(more))),
-                        )
-                    }),
-            )
+            let mut body = backlinks;
+            if more > 0 {
+                body.push(
+                    div()
+                        .id("backlinks-graph")
+                        .test_support()
+                        .role(Role::Link)
+                        .aria_label(format!("{} more on the graph", count(more)))
+                        .text_size(px(12.))
+                        .text_color(color(LINK))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.send(Action::LocalGraph(around.clone()), cx);
+                            this.send(Action::SetGraphDepth(1), cx)
+                        }))
+                        .child(format!("{} more on the graph", count(more)))
+                        .into_any_element(),
+                );
+            }
+            d.child(panel(
+                state,
+                Panel::Backlinks,
+                format!("Backlinks · {}", count(backlink_count)),
+                8.,
+                Vec::new(),
+                body,
+                cx,
+            ))
         })
-        .when(!detail.history.is_empty(), |d| {
-            d.child(section("History".into(), 6.).children(history))
-        })
+        .child(panel(
+            state,
+            Panel::History,
+            "History".into(),
+            6.,
+            vec![action(
+                "open-history",
+                "Open full history",
+                |this, _, cx| this.send(Action::ShowHistory(None), cx),
+                cx,
+            )],
+            if history.is_empty() {
+                vec![empty("No changes yet")]
+            } else {
+                history
+            },
+            cx,
+        ))
         .children(files_end)
-        .child(
-            div()
-                .id("open-history")
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Open full history")
-                .mt_auto()
-                .h(px(32.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.))
-                .border_1()
-                .border_color(color(CONTROL))
-                .bg(color(WHITE))
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .hover(|s| s.bg(color(HOVER)))
-                .on_click(cx.listener(|this, _, _, cx| this.send(Action::ShowHistory(None), cx)))
-                .child("Open full history"),
-        )
         .children(menu)
+}
+
+/// The note's optional to-do list: a box to tick for each item, and a field
+/// to add one. Kept in the note as a `## Todo` list, so it's in the
+/// markdown too.
+fn todos(
+    state: &State,
+    detail: &Detail,
+    read_only: bool,
+    input: Option<&Entity<InputState>>,
+    cx: &mut Context<Workspace>,
+) -> Option<Div> {
+    let items = &detail.todos;
+    if read_only && items.is_empty() {
+        return None;
+    }
+    let note = detail.view.note.id.clone();
+    let done = items.iter().filter(|t| t.done).count();
+    let title = if items.is_empty() {
+        "To-do".to_string()
+    } else {
+        format!("To-do · {done} of {}", items.len())
+    };
+    let mut body: Vec<AnyElement> = items
+        .iter()
+        .enumerate()
+        .map(|(n, item)| {
+            let tick = (!read_only).then(|| {
+                let note = note.clone();
+                let done = !item.done;
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.send(
+                        Action::Apply(kb_core::ops::Op::SetTodo {
+                            note: note.clone(),
+                            index: n,
+                            done,
+                        }),
+                        cx,
+                    )
+                })
+            });
+            let remove = (!read_only).then(|| {
+                let note = note.clone();
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.send(
+                        Action::Apply(kb_core::ops::Op::RemoveTodo {
+                            note: note.clone(),
+                            index: n,
+                        }),
+                        cx,
+                    )
+                })
+            });
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .group("todo")
+                .child(
+                    div()
+                        .id(SharedString::from(format!("todo-{n}")))
+                        .test_support()
+                        .role(Role::CheckBox)
+                        .aria_label(item.text.clone())
+                        .aria_toggled(if item.done { Toggled::True } else { Toggled::False })
+                        .mt(px(2.))
+                        .size(px(14.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.5))
+                        .when(item.done, |d| d.bg(color(ACCENT)))
+                        .when(!item.done, |d| {
+                            d.bg(color(WHITE)).border_1().border_color(color(0xB0B0B5))
+                        })
+                        .when_some(tick, |d, tick| d.cursor_pointer().on_click(tick))
+                        .when(item.done, |d| {
+                            d.child(svg().path(icon("check")).size(px(10.)).text_color(color(WHITE)))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.5))
+                        .line_height(relative(1.4))
+                        .when(item.done, |d| d.text_color(color(MUTED)).line_through())
+                        .child(item.text.clone()),
+                )
+                .when_some(remove, |d, remove| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("remove-todo-{n}")))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(format!("Remove to-do: {}", item.text))
+                            .flex_none()
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .opacity(0.)
+                            .group_hover("todo", |s| s.opacity(1.))
+                            .hover(|s| s.bg(color(PRESSED)))
+                            .on_click(remove)
+                            .child(svg().path(icon("close")).size(px(9.)).text_color(color(MUTED))),
+                    )
+                })
+                .into_any_element()
+        })
+        .collect();
+    if let Some(input) = input {
+        body.push(
+            div()
+                .h(px(24.))
+                .text_size(px(12.))
+                .child(Input::new(input).id("todo-input").aria_label("New to-do").small())
+                .into_any_element(),
+        );
+    }
+    let actions = if read_only || input.is_some() {
+        Vec::new()
+    } else {
+        vec![action(
+            "add-todo",
+            "Add…",
+            |this, window, cx| this.start_todo(window, cx),
+            cx,
+        )]
+    };
+    Some(panel(state, Panel::Todo, title, 6., actions, body, cx))
 }

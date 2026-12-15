@@ -49,3 +49,7 @@ Writing a file in the repo is a change to their code, so only do it when they as
 ## 5. Tell the user
 
 Say what you pulled in a line (title, and anything you also read), then get on with the task the note is for. Don't paste the note back to the user; they have it.
+
+## 6. Write back when you're done
+
+Once the work the note is for is done, or you stop, update the note: append what you did, decided or learned under a heading such as "Progress", tick the to-dos you finished (`kb todo done "<note>" <n>`), and set its status if it changed. In Claude Code the kb plugin's Stop hook reminds you if you read a note and wrote nothing back.

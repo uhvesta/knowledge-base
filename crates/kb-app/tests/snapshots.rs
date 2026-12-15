@@ -295,6 +295,18 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     });
     screen.shoot(snapshots, "note");
 
+    // A heading's chevron compacts its section to one line, and the line
+    // opens it again.
+    screen.click("compact-2");
+    screen.until("the compacted section", |window, _| {
+        window.try_find("compacted-2").is_some()
+    });
+    screen.shoot(snapshots, "note-compacted");
+    screen.click("compacted-2");
+    screen.until("the section to open", |window, _| {
+        window.try_find("compacted-2").is_none()
+    });
+
     screen.click("copy-button");
     screen.until("the copy menu", |window, _| window.try_find("copy-menu").is_some());
     screen.shoot(snapshots, "copy-menu");
@@ -311,8 +323,9 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
         window.try_find("status-menu").is_none()
     });
 
-    // A double-click opens a block's markdown where it was drawn.
-    screen.act(|window, cx| window.double_click("block-2", cx));
+    // In Source preview a click opens a block's markdown where it was drawn.
+    screen.click("view-preview");
+    screen.act(|window, cx| window.click("block-2", cx));
     screen.until("the block's field", |window, _| {
         window.try_find("block-editor").is_some()
     });
@@ -321,6 +334,7 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     screen.until("the field to close", |window, _| {
         window.try_find("block-editor").is_none()
     });
+    screen.click("view-rendered");
 
     screen.click("search");
     screen.act(|window, cx| window.input("sync", cx));

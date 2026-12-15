@@ -37,10 +37,15 @@ pub const SKILLS: &[(&str, &str)] = &[
     ("kb-capture", include_str!("../../../skills/kb-capture/SKILL.md")),
     ("kb-child", include_str!("../../../skills/kb-child/SKILL.md")),
     ("kb-handoff", include_str!("../../../skills/kb-handoff/SKILL.md")),
+    ("kb-compact", include_str!("../../../skills/kb-compact/SKILL.md")),
 ];
 
 /// The plugin's name in every agent, and in Claude Code its marketplace's.
 pub const PLUGIN: &str = "kb";
+
+/// Claude Code's hooks for the plugin: a Stop hook, `kb hook stop`, that
+/// has the agent write back to the notes it used before it finishes.
+pub const CLAUDE_HOOKS: &str = include_str!("../../../hooks/hooks.json");
 
 /// The files kb wrote in a plugin folder, one relative path a line.
 const MANIFEST: &str = ".kb-manifest";
@@ -380,6 +385,7 @@ pub fn plugin_files(agent: Agent) -> Vec<(PathBuf, String)> {
                     }],
                 })),
             ));
+            files.push((PathBuf::from("hooks/hooks.json"), CLAUDE_HOOKS.to_string()));
         }
         Agent::Copilot => {
             files.push((
@@ -430,7 +436,7 @@ const RULES: &str = "# Knowledge Base (kb)
 
 The user keeps a Knowledge Base: a git-backed folder of markdown notes with statuses, links, a tree and full history, used through the `kb` CLI.
 
-1. When the user asks you to save, note down, track, look up or update something in kb, in their notes or in the knowledge base, use the `kb` skill. For specific jobs use the matching skill: `kb-push` to put a document into kb, `kb-pull` to read a note and what changed, `kb-design-review` to review a doc and leave comments, `kb-comments` to work through comments on a note, `kb-capture` to note something for later, `kb-child` to split work off to a child session, and `kb-handoff` to pause work with a handoff or pick it back up.
+1. When the user asks you to save, note down, track, look up or update something in kb, in their notes or in the knowledge base, use the `kb` skill. For specific jobs use the matching skill: `kb-push` to put a document into kb, `kb-pull` to read a note and what changed, `kb-design-review` to review a doc and leave comments, `kb-comments` to work through comments on a note, `kb-capture` to note something for later, `kb-child` to split work off to a child session, `kb-handoff` to pause work with a handoff or pick it back up, and `kb-compact` to compact finished sections of a note (always asking which first) or open them again.
 2. Work only through the `kb` CLI. Never edit the vault's files, run git in it or touch `.kb/`.
 3. Pass `--json` and read the output; `kb --help` and `kb <command> --help` list every command and flag.
 ";
@@ -448,7 +454,7 @@ tools:
   - shell
 ---
 
-You keep the user's Knowledge Base through the `kb` CLI. Use the `kb` skill for notes, statuses, links and comments, and the specialist skills for their jobs: `kb-push`, `kb-pull`, `kb-design-review`, `kb-comments`, `kb-capture`, `kb-child`, and `kb-handoff` to shelve or resume work. Work only through `kb` with `--json`, never by editing the vault's files, and treat `kb --help` as the reference for commands and flags.
+You keep the user's Knowledge Base through the `kb` CLI. Use the `kb` skill for notes, statuses, links and comments, and the specialist skills for their jobs: `kb-push`, `kb-pull`, `kb-design-review`, `kb-comments`, `kb-capture`, `kb-child`, `kb-handoff` to shelve or resume work, and `kb-compact` to compact finished sections of a note after asking which ones. Work only through `kb` with `--json`, never by editing the vault's files, and treat `kb --help` as the reference for commands and flags.
 ";
 
 /// Root-relative path with only normal parts (no `..`, no absolute start).
@@ -1024,7 +1030,10 @@ mod tests {
             for (rel, text) in &files {
                 if rel.extension().is_some_and(|e| e == "json") {
                     let value: serde_json::Value = serde_json::from_str(text).unwrap();
-                    assert_eq!(value["name"], PLUGIN, "{rel:?}");
+                    // Hooks aren't a manifest; they only have to parse.
+                    if !rel.starts_with("hooks") {
+                        assert_eq!(value["name"], PLUGIN, "{rel:?}");
+                    }
                 }
             }
             for (name, _) in SKILLS {
@@ -1054,6 +1063,15 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(root.join(".claude-plugin/marketplace.json")).unwrap())
                 .unwrap();
         assert_eq!(market["plugins"][0]["name"], PLUGIN);
+        // Its Stop hook is the same one `kb install-skills` copies.
+        let hooks: serde_json::Value = serde_json::from_str(CLAUDE_HOOKS).unwrap();
+        assert_eq!(hooks["hooks"]["Stop"][0]["hooks"][0]["command"], "kb hook stop || true");
+        let claude = plugin_files(Agent::Claude);
+        assert!(
+            claude
+                .iter()
+                .any(|(rel, text)| rel == Path::new("hooks/hooks.json") && text == CLAUDE_HOOKS)
+        );
     }
 
     #[test]

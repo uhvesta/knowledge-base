@@ -15,7 +15,7 @@ use crate::assets::icon;
 use crate::backend::Detail;
 use crate::format::{self, plural};
 use crate::markdown::{Block, Direction, Flowchart, Link, Shape, Span, plain};
-use crate::model::{Action, State, status_label};
+use crate::model::{Action, NoteMode, State, status_label};
 use crate::theme::*;
 use kb_core::{Thread, ThreadState};
 
@@ -28,7 +28,7 @@ pub fn view(
     pictures: &HashMap<String, std::sync::Arc<Image>>,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
-    if let (Some(detail), Some(input), true) = (state.open_detail(), source, state.source) {
+    if let (Some(detail), Some(input), true) = (state.open_detail(), source, state.source()) {
         return div()
             .flex_1()
             .min_w_0()
@@ -78,8 +78,25 @@ pub fn view(
             };
             let colors = status(note.status);
             let mut body: Vec<AnyElement> = Vec::with_capacity(blocks.len() + 1);
-            let editing = editing.filter(|e| e.note == note.id);
+            let mode = state.note_mode();
+            let edit = mode == NoteMode::Preview;
+            // An archived note can't be selected to comment on, either.
+            let open = (!state.read_only()).then_some(id.as_str());
+            let editing = editing.filter(|e| e.note == note.id && edit);
+            let compacted: Vec<String> = detail.compacted.iter().map(|h| kb_core::heading_key(h)).collect();
+            // The compacted section we're inside: its heading's level and
+            // index, and how many blocks it has hidden so far.
+            let mut hiding: Option<(u8, usize, usize)> = None;
             for (index, block) in blocks.iter().enumerate() {
+                if let Some((level, at, count)) = hiding {
+                    if matches!(block, Block::Heading { level: l, .. } if *l <= level) {
+                        body.push(compacted_row(&id, at, count, &blocks[at], state.read_only(), cx));
+                        hiding = None;
+                    } else {
+                        hiding = Some((level, at, count + 1));
+                        continue;
+                    }
+                }
                 if let Some(editor) = editing.filter(|e| e.index == index) {
                     body.push(super::edit::field(editor));
                     continue;
@@ -95,13 +112,32 @@ pub fn view(
                     super::attachments::figure(state, detail, name, caption.as_deref(), pictures, cx)
                 } else {
                     let marks = marks.get(&index).map_or(&[][..], Vec::as_slice);
-                    self::block(Some(&id), index, block, marks, cx)
+                    self::block(open, edit, index, block, marks, cx)
                 };
-                body.push(super::edit::editable(index, drawn, cx));
+                let mut drawn = if edit {
+                    super::edit::editable(index, drawn, cx)
+                } else {
+                    drawn
+                };
+                if let Block::Heading { level, spans } = block {
+                    let closed = compacted.contains(&kb_core::heading_key(&plain(spans)));
+                    drawn = chevron(&id, index, &plain(spans), closed, state.read_only(), drawn, cx);
+                    if closed {
+                        hiding = Some((*level, index, 0));
+                    }
+                }
+                body.push(drawn);
             }
-            match editing.filter(|e| e.index >= blocks.len()) {
-                Some(editor) => body.push(super::edit::field(editor)),
-                None => body.push(super::edit::end(blocks.len(), blocks.is_empty(), cx)),
+            if let Some((_, at, count)) = hiding {
+                body.push(compacted_row(&id, at, count, &blocks[at], state.read_only(), cx));
+            }
+            if edit {
+                match editing.filter(|e| e.index >= blocks.len()) {
+                    Some(editor) => body.push(super::edit::field(editor)),
+                    None => body.push(super::edit::end(blocks.len(), blocks.is_empty(), cx)),
+                }
+            } else if state.read_only() {
+                body.insert(0, archived_banner(&id, cx));
             }
             div()
                 .max_w(px(640.))
@@ -217,32 +253,194 @@ fn bar(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> impl Into
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(if state.source {
-                    "Markdown source · saved as you type"
+                .child(if state.read_only() {
+                    "Archived · read only"
                 } else {
-                    "Rendered view · double-click to edit"
+                    match state.note_mode() {
+                        NoteMode::Source => "Markdown source · saved as you type",
+                        NoteMode::Preview => "Source preview · click any part to edit it",
+                        NoteMode::Rendered => "Rendered view · select text to comment",
+                    }
                 }),
         )
         .child(div().flex_1())
+        .when(!state.read_only(), |d| {
+            d.child(div().flex().p(px(2.)).rounded(px(7.)).bg(color(SEGMENTED)).children(
+                NoteMode::ALL.into_iter().map(|mode| {
+                    let id = match mode {
+                        NoteMode::Source => "view-source",
+                        NoteMode::Preview => "view-preview",
+                        NoteMode::Rendered => "view-rendered",
+                    };
+                    super::comments::segment(
+                        id,
+                        mode.label().into(),
+                        state.note_mode() == mode,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.set_mode(mode, cx)),
+                    )
+                }),
+            ))
+        })
+}
+
+/// A heading with a chevron in the margin that compacts its section: the
+/// text stays in the note, drawn closed until it's opened again.
+fn chevron(
+    note: &str,
+    index: usize,
+    heading: &str,
+    closed: bool,
+    read_only: bool,
+    drawn: AnyElement,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let toggle = div()
+        .id(SharedString::from(format!("compact-{index}")))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(SharedString::from(if closed {
+            format!("Open {heading}")
+        } else {
+            format!("Compact {heading}")
+        }))
+        .aria_expanded(!closed)
+        .absolute()
+        .left(px(-22.))
+        .top_0()
+        .bottom_0()
+        .w(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .child(
+            svg()
+                .path(icon(if closed { "chevron-right" } else { "chevron-down" }))
+                .size(px(10.))
+                .text_color(color(NODE_BORDER)),
+        )
+        .when(!read_only, |toggle| {
+            let note = note.to_string();
+            let heading = heading.to_string();
+            toggle
+                .cursor_pointer()
+                .hover(|style| style.bg(color(HOVER)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.send(
+                        Action::Apply(kb_core::ops::Op::Compact {
+                            note: note.clone(),
+                            heading: heading.clone(),
+                            compacted: !closed,
+                        }),
+                        cx,
+                    )
+                }))
+        });
+    div().relative().child(drawn).child(toggle).into_any_element()
+}
+
+/// The line a compacted section leaves in its place. Clicking it opens
+/// the section again.
+fn compacted_row(
+    note: &str,
+    at: usize,
+    count: usize,
+    heading: &Block,
+    read_only: bool,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let title = match heading {
+        Block::Heading { spans, .. } => plain(spans),
+        _ => String::new(),
+    };
+    let what = if count == 1 {
+        "1 block".to_string()
+    } else {
+        format!("{count} blocks")
+    };
+    let text = if read_only {
+        format!("{what} compacted")
+    } else {
+        format!("{what} compacted · click to open")
+    };
+    div()
+        .id(SharedString::from(format!("compacted-{at}")))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(SharedString::from(text.clone()))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .bg(color(CODE_FILL))
+        .text_size(px(12.))
+        .text_color(color(MUTED))
+        .child(text)
+        .when(!read_only, |row| {
+            let note = note.to_string();
+            row.cursor_pointer()
+                .hover(|style| style.bg(color(HOVER)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.send(
+                        Action::Apply(kb_core::ops::Op::Compact {
+                            note: note.clone(),
+                            heading: title.clone(),
+                            compacted: false,
+                        }),
+                        cx,
+                    )
+                }))
+        })
+        .into_any_element()
+}
+
+/// Over an archived note: why it can't be changed, and the way back.
+fn archived_banner(note: &str, cx: &mut Context<Workspace>) -> AnyElement {
+    let note = note.to_string();
+    let colors = status(kb_core::Status::Archived);
+    div()
+        .id("archived-banner")
+        .test_support()
+        .role(Role::Status)
+        .aria_label("This note is archived")
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(8.))
+        .bg(color(colors.fill))
+        .text_size(px(13.))
+        .text_color(color(colors.text))
         .child(
             div()
-                .flex()
-                .p(px(2.))
-                .rounded(px(7.))
-                .bg(color(SEGMENTED))
-                .child(super::comments::segment(
-                    "view-source",
-                    "Source".into(),
-                    state.source,
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowSource(true), cx)),
-                ))
-                .child(super::comments::segment(
-                    "view-rendered",
-                    "Rendered".into(),
-                    !state.source,
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowSource(false), cx)),
-                )),
+                .flex_1()
+                .min_w_0()
+                .child("This note is archived. You can read it, but it can't be changed until you unarchive it."),
         )
+        .child(
+            div()
+                .id("unarchive")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Unarchive")
+                .flex_none()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(color(WHITE))
+                .border_1()
+                .border_color(color(CONTROL))
+                .text_color(color(TEXT))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|s| s.bg(color(HOVER)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.send(Action::Apply(kb_core::ops::Op::Unarchive { note: note.clone() }), cx)
+                }))
+                .child("Unarchive"),
+        )
+        .into_any_element()
 }
 
 fn placeholder(state: &State) -> impl IntoElement {
@@ -728,9 +926,12 @@ fn paint_marks(runs: Vec<TextRun>, marks: &[&Mark]) -> Vec<TextRun> {
 }
 
 /// One block of a note's body. With no `note`, it's read-only: an earlier
-/// version, say, where ticking a task would mean nothing.
+/// version, say, where ticking a task would mean nothing. With `edit` (in
+/// source preview) its tasks tick; without, its text can be selected to
+/// comment on.
 pub(super) fn block(
     note: Option<&str>,
+    edit: bool,
     index: usize,
     block: &Block,
     marks: &[Mark],
@@ -739,8 +940,10 @@ pub(super) fn block(
     let id = |kind: &str| SharedString::from(format!("{kind}-{index}"));
     let decor = Decor {
         marks,
-        select: note.map(|_| index),
+        select: note.filter(|_| !edit).map(|_| index),
     };
+    // Only source preview changes the note; rendered is for reading.
+    let ticks = note.filter(|_| edit);
     match block {
         Block::Heading { level, spans } => {
             let size = match level {
@@ -797,7 +1000,7 @@ pub(super) fn block(
             depth,
             spans,
         } => {
-            let toggle = note.map(|note| {
+            let toggle = ticks.map(|note| {
                 let note = note.to_string();
                 let line = *line;
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::ToggleTask(note.clone(), line), cx))
@@ -1001,9 +1204,7 @@ fn figure(index: usize, chart: &Flowchart, editable: bool, cx: &mut Context<Work
                             .aria_label("Edit source")
                             .cursor_pointer()
                             .text_color(color(LINK))
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowSource(true), cx)),
-                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_mode(NoteMode::Source, cx)))
                             .child("Edit source"),
                     )
                 }),

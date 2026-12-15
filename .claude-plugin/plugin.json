@@ -17,6 +17,7 @@
     "./skills/kb-comments",
     "./skills/kb-capture",
     "./skills/kb-child",
-    "./skills/kb-handoff"
+    "./skills/kb-handoff",
+    "./skills/kb-compact"
   ]
 }

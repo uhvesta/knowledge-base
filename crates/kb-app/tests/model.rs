@@ -192,7 +192,7 @@ fn the_palette_moves_by_rows_by_pages_and_to_either_end() {
 fn the_palette_lists_many_matches_and_keeps_the_new_note_row() {
     let (_dir, mut store) = store_with(|root| {
         for n in 0..80 {
-            let file = format!("---\nid: SPIKE{n:03}\ntitle: Spike {n}\nstatus: inbox\n---\n\n# Spike {n}\n");
+            let file = format!("---\nid: SPIKE{n:03}\ntitle: Spike {n}\nstatus: todo\n---\n\n# Spike {n}\n");
             std::fs::write(root.join(format!("spike-{n}.md")), file).unwrap();
         }
     });
@@ -396,7 +396,7 @@ fn a_filter_that_hides_the_selected_version_moves_to_the_newest_it_lists() {
         |_| {},
     );
     let version = store.state().history.as_ref().unwrap().version.clone().unwrap();
-    assert!(version.before.contains("status: inbox") && version.after.contains("status: active"));
+    assert!(version.before.contains("status: todo") && version.after.contains("status: active"));
 }
 
 #[test]

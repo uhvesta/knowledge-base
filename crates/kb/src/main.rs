@@ -1,4 +1,5 @@
 mod cli;
+mod hook;
 mod output;
 mod run;
 mod serve;

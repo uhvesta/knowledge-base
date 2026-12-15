@@ -1,0 +1,16 @@
+{
+  "description": "Keeps the Knowledge Base current: when the agent read a kb note this turn and wrote nothing back, it updates the note before it finishes.",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "kb hook stop || true",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

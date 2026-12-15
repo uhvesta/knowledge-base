@@ -599,3 +599,86 @@ fn writes_from_many_processes_at_once_all_land() {
     let log = ok(d, &["log", "Shared", "--json"]);
     assert_eq!(log.as_array().unwrap().len(), 9, "{log}");
 }
+
+#[test]
+fn archived_notes_leave_the_list_and_cant_be_changed_until_unarchived() {
+    let dir = vault();
+    ok(dir.path(), &["new", "Plan", "--json"]);
+    ok(dir.path(), &["new", "Other", "--json"]);
+    ok(dir.path(), &["archive", "Plan", "--json"]);
+
+    let listed = ok(dir.path(), &["ls", "--json"]);
+    let titles: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Other"]);
+    let archived = ok(dir.path(), &["ls", "--status", "archived", "--json"]);
+    assert_eq!(archived.as_array().unwrap().len(), 1);
+
+    let refused = kb_in(dir.path(), &["todo", "add", "Plan", "more", "--json"], None);
+    assert_ne!(refused.code, 0);
+    assert!(refused.error()["message"].as_str().unwrap().contains("kb unarchive"));
+
+    ok(dir.path(), &["unarchive", "Plan", "--json"]);
+    let shown = ok(dir.path(), &["show", "Plan", "--json"]);
+    assert_eq!(shown["note"]["status"], "todo");
+}
+
+#[test]
+fn a_note_keeps_a_todo_list_and_links_in_its_text() {
+    let dir = vault();
+    ok(dir.path(), &["new", "Plan", "--json"]);
+    ok(dir.path(), &["new", "Other", "--json"]);
+    ok(dir.path(), &["todo", "add", "Plan", "write", "the", "spec", "--json"]);
+    ok(dir.path(), &["todo", "add", "Plan", "ship it", "--json"]);
+    ok(dir.path(), &["todo", "done", "Plan", "1", "--json"]);
+    let todos = ok(dir.path(), &["todo", "ls", "Plan", "--json"]);
+    assert_eq!(todos[0]["text"], "write the spec");
+    assert_eq!(todos[0]["done"], true);
+    assert_eq!(todos[1]["done"], false);
+    ok(
+        dir.path(),
+        &["link", "Plan", "Other", "--label", "blocked by", "--json"],
+    );
+
+    let text = std::fs::read_to_string(dir.path().join("plan.md")).unwrap();
+    assert!(
+        text.contains("## Todo\n\n- [x] write the spec\n- [ ] ship it\n"),
+        "{text}"
+    );
+    assert!(text.contains("## Links\n\n- blocked by:: [[Other]]\n"), "{text}");
+    assert!(!text.contains("links:"), "{text}");
+
+    ok(dir.path(), &["todo", "rm", "Plan", "2", "--json"]);
+    let todos = ok(dir.path(), &["todo", "ls", "Plan", "--json"]);
+    assert_eq!(todos.as_array().unwrap().len(), 1);
+    let bad = kb_in(dir.path(), &["todo", "done", "Plan", "9", "--json"], None);
+    assert_ne!(bad.code, 0);
+}
+
+#[test]
+fn a_section_compacts_and_uncompacts_by_its_heading() {
+    let dir = vault();
+    ok(dir.path(), &["new", "Run", "--json"]);
+    ok(dir.path(), &["todo", "add", "Run", "check the rows", "--json"]);
+    ok(dir.path(), &["compact", "Run", "todo", "--json"]);
+    let text = std::fs::read_to_string(dir.path().join("run.md")).unwrap();
+    assert!(text.contains("compacted:\n- Todo\n"), "{text}");
+    let shown = ok(dir.path(), &["show", "Run", "--json"]);
+    assert_eq!(shown["compacted"][0], "Todo");
+    let body = shown["body"].as_str().unwrap();
+    assert!(
+        body.contains("Compacted: 1 line hidden") && !body.contains("check the rows"),
+        "{body}"
+    );
+    let full = ok(dir.path(), &["show", "Run", "--full", "--json"]);
+    assert!(full["body"].as_str().unwrap().contains("check the rows"));
+    ok(dir.path(), &["uncompact", "Run", "Todo", "--json"]);
+    let text = std::fs::read_to_string(dir.path().join("run.md")).unwrap();
+    assert!(!text.contains("compacted"), "{text}");
+    let bad = kb_in(dir.path(), &["compact", "Run", "Missing", "--json"], None);
+    assert_ne!(bad.code, 0);
+}

@@ -1,4 +1,4 @@
-//! Editing the rendered note in place: double-click a block and its
+//! Editing the note in place, in source preview: click a block and its
 //! markdown opens where it was drawn, or click under the last block to add
 //! a paragraph. Leaving the field, or Cmd-Enter, saves it; Escape puts it
 //! back as it was.
@@ -137,7 +137,9 @@ impl Workspace {
             return;
         };
         let shown = self.store.with_state(|s| {
-            s.route == Route::Note && !s.source && s.open_detail().is_some_and(|d| d.view.note.id == note)
+            s.route == Route::Note
+                && s.note_mode() == crate::model::NoteMode::Preview
+                && s.open_detail().is_some_and(|d| d.view.note.id == note)
         });
         if !shown {
             self.commit_block(cx);
@@ -179,19 +181,19 @@ pub(super) fn field(editor: &BlockEditor) -> AnyElement {
         .into_any_element()
 }
 
-/// A block of the rendered note that opens for editing on a double-click.
+/// A block of the note in source preview, which opens for editing on a
+/// click.
 pub(super) fn editable(index: usize, block: AnyElement, cx: &mut Context<Workspace>) -> AnyElement {
     div()
         .id(SharedString::from(format!("block-{index}")))
         .test_support()
-        // On the second release: the press focuses the window's own view.
+        .cursor(CursorStyle::IBeam)
+        .rounded(px(4.))
+        .hover(|s| s.bg(color(HOVER)))
+        // On the release: the press focuses the window's own view.
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                if event.click_count >= 2 {
-                    this.edit_block(index, window, cx);
-                }
-            }),
+            cx.listener(move |this, _: &MouseUpEvent, window, cx| this.edit_block(index, window, cx)),
         )
         .child(block)
         .into_any_element()

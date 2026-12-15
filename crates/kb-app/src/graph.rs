@@ -58,8 +58,12 @@ impl Shown {
 /// filters keep. A local graph starts from its focus and reaches `depth`
 /// links out to notes every filter keeps.
 pub fn visible(library: &Library, view: &GraphView) -> Shown {
+    // Archived notes stay out unless the graph is filtered to them.
     let kept = |note: &NoteRow| {
-        view.status.is_none_or(|s| note.summary.status == s)
+        view.status
+            .map_or(note.summary.status != kb_core::Status::Archived, |s| {
+                note.summary.status == s
+            })
             && (view.kinds.is_empty()
                 || note
                     .summary
@@ -154,7 +158,11 @@ pub fn visible(library: &Library, view: &GraphView) -> Shown {
         ids,
         lines,
         degree,
-        total: library.notes.len(),
+        total: library
+            .notes
+            .iter()
+            .filter(|n| n.summary.status != kb_core::Status::Archived)
+            .count(),
     }
 }
 

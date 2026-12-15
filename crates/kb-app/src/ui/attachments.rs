@@ -13,7 +13,7 @@ use kb_core::{Attachment, Placement};
 use super::Workspace;
 use crate::assets::icon;
 use crate::backend::Detail;
-use crate::model::{Action, State, image_key};
+use crate::model::{Action, Panel, State, image_key};
 use crate::theme::*;
 
 /// The colour of a file's type badge.
@@ -79,6 +79,8 @@ pub fn meta(file: &Attachment) -> String {
 
 /// The inspector's "Attachments" section.
 pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let folded = state.panel_folded.contains(&Panel::Attachments);
+    let read_only = state.read_only();
     let files = &detail.attachments;
     let note = detail.view.note.id.clone();
     let title = if files.is_empty() {
@@ -86,8 +88,10 @@ pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> i
     } else {
         format!("Attachments · {}", files.len())
     };
-    let rows =
-        files.iter().enumerate().map(|(n, file)| {
+    let rows = files
+        .iter()
+        .enumerate()
+        .map(|(n, file)| {
             let picked = state.attachment.as_ref() == Some(&file.name);
             let name = file.name.clone();
             let open = file.url.clone().map(|url| {
@@ -166,7 +170,7 @@ pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> i
                             .child(svg().path(icon("external")).size(px(11.)).text_color(color(MUTED))),
                     )
                 })
-                .when(picked, |d| {
+                .when(picked && !read_only, |d| {
                     d.child(
                         div()
                             .id(SharedString::from(format!("remove-attachment-{n}")))
@@ -185,7 +189,8 @@ pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> i
                             .child(svg().path(icon("close")).size(px(10.)).text_color(color(MUTED))),
                     )
                 })
-        });
+        })
+        .collect::<Vec<_>>();
     let pending = state
         .attaching
         .iter()
@@ -218,80 +223,62 @@ pub fn section(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> i
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
+        .child(super::inspector::heading(
+            state,
+            Panel::Attachments,
+            title,
+            if read_only {
+                Vec::new()
+            } else {
+                vec![
+                    super::inspector::action(
+                        "add-url",
+                        "Add URL…",
+                        |this, window, cx| this.pick_note(crate::model::Pick::Url, window, cx),
+                        cx,
+                    ),
+                    super::inspector::action(
+                        "add-file",
+                        "Add file…",
+                        |this, window, cx| this.add_files(window, cx),
+                        cx,
+                    ),
+                ]
+            },
+            cx,
+        ))
+        .when(!folded, |d| d.children(rows).children(pending))
+        .when(
+            !folded && !read_only && (!files.is_empty() || !state.attaching.is_empty()),
+            |d| {
+                d.child(
                     div()
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(MUTED))
-                        .child(title),
-                )
-                .child(
-                    div()
+                        .id("drop-zone")
+                        .test_support()
+                        .aria_label("Drop any file to attach")
                         .flex()
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .id("add-url")
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label("Add URL…")
-                                .text_size(px(12.))
-                                .text_color(color(LINK))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.pick_note(crate::model::Pick::Url, window, cx)
-                                }))
-                                .child("Add URL…"),
-                        )
-                        .child(
-                            div()
-                                .id("add-file")
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label("Add file…")
-                                .text_size(px(12.))
-                                .text_color(color(LINK))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_files(window, cx)))
-                                .child("Add file…"),
-                        ),
-                ),
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .h(px(44.))
+                        .mt(px(4.))
+                        .border(px(1.5))
+                        .border_dashed()
+                        .border_color(color(DASHED))
+                        .rounded(px(8.))
+                        .text_size(px(12.))
+                        .text_color(color(MUTED))
+                        .drag_over::<ExternalPaths>(|style, _, _, _| {
+                            style.bg(color(NODE_FIRST)).border_color(color(ACCENT))
+                        })
+                        .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                            this.attach_paths(drop_note.clone(), paths.paths().to_vec(), cx)
+                        }))
+                        .child(svg().path(icon("upload")).size(px(14.)).text_color(color(NODE_BORDER)))
+                        .child("Drop any file to attach"),
+                )
+            },
         )
-        .children(rows)
-        .children(pending)
-        .when(!files.is_empty() || !state.attaching.is_empty(), |d| {
-            d.child(
-                div()
-                    .id("drop-zone")
-                    .test_support()
-                    .aria_label("Drop any file to attach")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .h(px(44.))
-                    .mt(px(4.))
-                    .border(px(1.5))
-                    .border_dashed()
-                    .border_color(color(DASHED))
-                    .rounded(px(8.))
-                    .text_size(px(12.))
-                    .text_color(color(MUTED))
-                    .drag_over::<ExternalPaths>(|style, _, _, _| {
-                        style.bg(color(NODE_FIRST)).border_color(color(ACCENT))
-                    })
-                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-                        this.attach_paths(drop_note.clone(), paths.paths().to_vec(), cx)
-                    }))
-                    .child(svg().path(icon("upload")).size(px(14.)).text_color(color(NODE_BORDER)))
-                    .child("Drop any file to attach"),
-            )
-        })
 }
 
 /// An `![[name]]` in the note: the file as a figure.

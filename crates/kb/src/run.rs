@@ -9,8 +9,8 @@ use kb_core::{
 use serde_json::{Value, json};
 
 use crate::cli::{
-    Cli, Command, CommentsCommand, InstallSkillsArgs, MetaCommand, NewArgs, NoteCommand, ShelveArgs, SkillCommand,
-    StatusCommand, TagCommand,
+    Cli, Command, CommentsCommand, HookCommand, InstallSkillsArgs, MetaCommand, NewArgs, NoteCommand, ShelveArgs,
+    SkillCommand, StatusCommand, TagCommand, TodoCommand,
 };
 use crate::output;
 use crate::skills::{self, SkillError, Step};
@@ -31,7 +31,7 @@ pub(crate) enum CliError {
     Skill(#[from] SkillError),
 
     #[error(
-        "there's no skill called `{0}`. The skills are kb, kb-push, kb-pull, kb-design-review, kb-comments, kb-capture, kb-child and kb-handoff."
+        "there's no skill called `{0}`. The skills are kb, kb-push, kb-pull, kb-design-review, kb-comments, kb-capture, kb-child, kb-handoff and kb-compact."
     )]
     NoSkill(String),
 
@@ -176,6 +176,13 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
                 }
             }
         }
+        Command::Hook(HookCommand::Stop) => {
+            let mut input = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).map_err(CliError::Stdin)?;
+            if let Some(decision) = crate::hook::stop(&input) {
+                println!("{decision}");
+            }
+        }
         Command::Skill(command) => skill(command, cli.dry_run, json)?,
         Command::InstallSkills(args) => print_steps(&install_skills(args, cli.dry_run)?, json),
         Command::Serve(serve) => {
@@ -192,11 +199,16 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
 
 fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliError> {
     match command {
-        Command::Init { .. } | Command::Whoami | Command::Skill(_) | Command::InstallSkills(_) | Command::Serve(_) => {
+        Command::Init { .. }
+        | Command::Whoami
+        | Command::Skill(_)
+        | Command::InstallSkills(_)
+        | Command::Serve(_)
+        | Command::Hook(_) => {
             unreachable!("handled before opening a vault")
         }
         Command::New(args) => change(vault.create(new_note(args)?)?, json, "Created"),
-        Command::Show { note, at } => show(vault, note, at.as_deref(), json)?,
+        Command::Show { note, at, full } => show(vault, note, at.as_deref(), *full, json)?,
         Command::Ls { status, kind, tag } => {
             let notes = vault.list(&Filter {
                 status: *status,
@@ -231,6 +243,52 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
         Command::Status(StatusCommand::Set { note, status, reason }) => {
             change(vault.set_status(note, *status, reason.as_deref())?, json, "Updated")
         }
+        Command::MoveLinks => {
+            let (moved, commit) = vault.move_links_to_body()?;
+            if json {
+                output::json(&json!({ "moved": moved, "commit": commit }));
+            } else if moved == 0 {
+                output::line("No links to move: every note keeps its links in its text.");
+            } else {
+                output::line(format_args!("Moved {moved} links into the notes' text."));
+            }
+        }
+        Command::Archive { note } => change(vault.archive(note)?, json, "Archived"),
+        Command::Unarchive { note } => change(vault.unarchive(note)?, json, "Unarchived"),
+        Command::Compact { note, heading } => change(vault.compact(note, heading, true)?, json, "Compacted"),
+        Command::Uncompact { note, heading } => change(vault.compact(note, heading, false)?, json, "Uncompacted"),
+        Command::Todo(TodoCommand::Ls { note }) => {
+            let stored = vault.resolve(note)?;
+            let todos = stored.note.todos();
+            if json {
+                output::json(&todos);
+            } else if todos.is_empty() {
+                output::line(format_args!("{} has no to-dos.", stored.summary.title));
+            } else {
+                for (n, todo) in todos.iter().enumerate() {
+                    let tick = if todo.done { "x" } else { " " };
+                    output::line(format_args!("{:>2}. [{tick}] {}", n + 1, todo.text));
+                }
+            }
+        }
+        Command::Todo(TodoCommand::Add { note, text }) => {
+            change(vault.add_todo(note, &text.join(" "))?, json, "Added a to-do to")
+        }
+        Command::Todo(TodoCommand::Done { note, number }) => change(
+            vault.set_todo(note, todo_index(*number)?, true)?,
+            json,
+            "Ticked a to-do on",
+        ),
+        Command::Todo(TodoCommand::Undo { note, number }) => change(
+            vault.set_todo(note, todo_index(*number)?, false)?,
+            json,
+            "Unticked a to-do on",
+        ),
+        Command::Todo(TodoCommand::Rm { note, number }) => change(
+            vault.remove_todo(note, todo_index(*number)?)?,
+            json,
+            "Removed a to-do from",
+        ),
         Command::Tag(TagCommand::Add { note, tags }) => change(vault.add_tags(note, tags)?, json, "Updated"),
         Command::Tag(TagCommand::Rm { note, tags }) => change(vault.remove_tags(note, tags)?, json, "Updated"),
         Command::Link { from, to, label } => change(vault.link(from, to, label.as_deref())?, json, "Linked"),
@@ -554,6 +612,13 @@ fn handoff(args: &ShelveArgs) -> Result<Handoff, CliError> {
 }
 
 /// Prints the result of a write: the note, the commit, and on a dry run the diff.
+/// A to-do's number as people count, from 1, as the vault counts, from 0.
+fn todo_index(number: usize) -> Result<usize, Error> {
+    number
+        .checked_sub(1)
+        .ok_or_else(|| Error::Invalid("to-dos are numbered from 1.".into()))
+}
+
 fn change(change: Change, json: bool, verb: &str) {
     let summary = &change.note.summary;
     if json {
@@ -589,7 +654,7 @@ fn commits(commits: &[Commit], json: bool) {
     }
 }
 
-fn show(vault: &Vault, query: &str, at: Option<&str>, json: bool) -> Result<(), CliError> {
+fn show(vault: &Vault, query: &str, at: Option<&str>, full: bool, json: bool) -> Result<(), CliError> {
     if let Some(rev) = at {
         let stored = vault.resolve(query)?;
         let text = vault.note_at(&stored, rev)?.ok_or_else(|| Error::NotFound {
@@ -601,17 +666,39 @@ fn show(vault: &Vault, query: &str, at: Option<&str>, json: bool) -> Result<(), 
             print!("{text}");
         }
     } else if json {
-        let view = vault.view(query)?;
+        let mut view = vault.view(query)?;
+        let stored = vault.resolve(&view.note.id)?;
+        if !full {
+            view.body = compact_body(&stored);
+        }
         let files = vault.attachments(&view.note.id)?;
         let mut value = serde_json::to_value(&view).unwrap_or_default();
         if let Some(map) = value.as_object_mut() {
             map.insert("attachments".into(), serde_json::to_value(&files).unwrap_or_default());
+            map.insert("compacted".into(), json!(stored.note.compacted()));
         }
         output::json(&value);
     } else {
-        print!("{}", vault.resolve(query)?.note.to_markdown());
+        let mut stored = vault.resolve(query)?;
+        if !full {
+            let body = compact_body(&stored);
+            stored.note.set_body(body);
+        }
+        print!("{}", stored.note.to_markdown());
     }
     Ok(())
+}
+
+/// A note's text with its compacted sections each down to one line that
+/// says how to read them.
+fn compact_body(stored: &kb_core::StoredNote) -> String {
+    let title = stored.summary.title.clone();
+    stored.note.compact_body(|heading, lines| {
+        format!(
+            "> Compacted: {lines} {} hidden. `kb show \"{title}\" --full` reads them; `kb uncompact \"{title}\" \"{heading}\"` opens the section.",
+            if lines == 1 { "line" } else { "lines" }
+        )
+    })
 }
 
 fn print_graph(graph: &Graph) {

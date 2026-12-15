@@ -164,6 +164,8 @@ fn the_sidebar_opens_notes_and_links_follow(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn ticking_a_task_saves_the_note_and_keeps_its_frontmatter(cx: &mut TestAppContext) {
     let app = open(cx);
+    // Tasks tick in source preview; the rendered note is only read.
+    app.act(cx, |window, cx| window.click("view-preview", cx));
     let task = app.act(cx, |window, _| {
         (0..200)
             .map(|line| SharedString::from(format!("task-{line}")))
@@ -381,7 +383,7 @@ fn the_palette_makes_a_new_note(cx: &mut TestAppContext) {
     app.until_open(cx, "Offline mode");
     assert_eq!(
         app.vault().resolve("Offline mode").unwrap().summary.status,
-        Status::Inbox
+        Status::Todo
     );
 }
 
@@ -392,7 +394,7 @@ fn the_board_moves_a_card_to_another_status(cx: &mut TestAppContext) {
     app.until(cx, "the board", |window, _| window.try_find("board").is_some());
     let id = app.id("Read the Logseq DB post");
     let card = SharedString::from(format!("card-{id}"));
-    app.until(cx, "the card in Inbox", |window, _| {
+    app.until(cx, "the card in Todo", |window, _| {
         window.try_find(card.clone()).is_some()
     });
     app.act(cx, |window, cx| window.drag_to(card.clone(), "column-done", cx));
@@ -464,38 +466,93 @@ fn the_table_lists_the_same_notes(cx: &mut TestAppContext) {
     let id = app.id("Read the Logseq DB post");
     let row = |id: &str| SharedString::from(format!("row-{id}"));
     app.until(cx, "the table", |window, _| window.try_find(row(&id)).is_some());
-    // Done notes stay out of the way until you open them.
+    // Done notes are rows like any other.
     let done = app.id("Git primer");
-    app.act(cx, |window, _| assert!(window.try_find(row(&done)).is_none()));
-    app.act(cx, |window, cx| window.click("show-done", cx));
     app.until(cx, "the done notes", |window, _| window.try_find(row(&done)).is_some());
     app.act(cx, |window, cx| window.click(row(&done), cx));
     app.until_open(cx, "Git primer");
 }
 
 #[gpui_kit::test]
-fn the_board_folds_shelved_and_done_into_columns_that_open_them(cx: &mut TestAppContext) {
+fn the_board_shows_every_status_but_archived(cx: &mut TestAppContext) {
     let app = open(cx);
+    let archived = "Read the Logseq DB post";
+    app.vault().archive(archived).unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
     app.act(cx, |window, cx| window.click("scope-all", cx));
     app.until(cx, "the board", |window, _| window.try_find("column-done").is_some());
-    let done = SharedString::from(format!("card-{}", app.id("Git primer")));
-    app.act(cx, |window, _| assert!(window.try_find(done.clone()).is_none()));
-    // A card still drops onto a folded column.
-    let card = SharedString::from(format!("card-{}", app.id("Read the Logseq DB post")));
-    app.act(cx, |window, cx| window.drag_to(card.clone(), "column-shelved", cx));
-    app.until(cx, "the move to be saved", |_, _| {
-        app.vault().resolve("Read the Logseq DB post").unwrap().summary.status == Status::Shelved
+    let card = |title: &str| SharedString::from(format!("card-{}", app.id(title)));
+    // Shelved and done are full columns; archived notes are gone.
+    app.until(cx, "the done card", |window, _| {
+        window.try_find(card("Git primer")).is_some()
     });
-    app.act(cx, |window, cx| window.click("column-done", cx));
-    app.until(cx, "the done board", |window, _| {
-        window.try_find(done.clone()).is_some()
+    app.act(cx, |window, _| {
+        assert!(window.try_find("column-shelved").is_some());
+        assert!(window.try_find("column-archived").is_none());
+        assert!(window.try_find(card(archived)).is_none());
+    });
+    // The archive shows them, and an archived note can't be changed.
+    app.act(cx, |window, cx| window.click("scope-archived", cx));
+    app.until(cx, "the archive", |window, _| window.try_find(card(archived)).is_some());
+    app.act(cx, |window, cx| window.click(card(archived), cx));
+    app.until_open(cx, archived);
+    app.act(cx, |window, _| {
+        assert!(window.try_find("archived-banner").is_some());
+        assert!(window.try_find("view-preview").is_none(), "no editing modes");
+        assert!(window.try_find("add-tag").is_none());
+        assert!(window.try_find("add-link").is_none());
+    });
+    app.act(cx, |window, cx| window.click("unarchive", cx));
+    app.until(cx, "the note to come back", |_, _| {
+        app.vault().resolve(archived).unwrap().summary.status != Status::Archived
     });
     // Sorting by creation day is kept with the layout.
+    app.act(cx, |window, cx| window.click("scope-all", cx));
+    app.until(cx, "the board", |window, _| window.try_find("sort-created").is_some());
     app.act(cx, |window, cx| window.click("sort-created", cx));
     let backend = LocalBackend::new(app.vault().root().to_path_buf(), Actor::Human("jeff".into()));
     app.until(cx, "the sort to be kept", |_, _| {
         kb_app::backend::Backend::layout(&backend).is_some_and(|l| l.sort == kb_app::model::Sort::Created)
     });
+}
+
+#[gpui_kit::test]
+fn the_inspectors_sections_fold_and_the_todo_list_ticks(cx: &mut TestAppContext) {
+    let app = open(cx);
+    // Folding a section hides its body and is kept with the layout.
+    app.act(cx, |window, _| assert!(window.try_find("link-parent").is_some()));
+    app.act(cx, |window, cx| window.click("fold-parent", cx));
+    app.until(cx, "the parent to fold", |window, _| {
+        window.try_find("link-parent").is_none()
+    });
+    app.act(cx, |window, _| {
+        assert_eq!(window.find("fold-parent").expanded(), Some(false))
+    });
+    let backend = LocalBackend::new(app.vault().root().to_path_buf(), Actor::Human("jeff".into()));
+    app.until(cx, "the fold to be kept", |_, _| {
+        kb_app::backend::Backend::layout(&backend)
+            .is_some_and(|l| l.panel_folded.contains(&kb_app::model::Panel::Parent))
+    });
+    app.act(cx, |window, cx| window.click("fold-parent", cx));
+    app.until(cx, "the parent to open", |window, _| {
+        window.try_find("link-parent").is_some()
+    });
+
+    // A to-do goes in the note's own Todo list and ticks from the inspector.
+    app.act(cx, |window, cx| window.click("add-todo", cx));
+    app.until(cx, "the to-do field", |window, _| {
+        window.try_find("todo-input").is_some()
+    });
+    app.act(cx, |window, cx| {
+        window.input("Write the migration", cx);
+        window.press("enter", cx);
+    });
+    app.until_file(cx, "Sync engine design", "## Todo\n\n- [ ] Write the migration\n");
+    app.until(cx, "the to-do row", |window, _| window.try_find("todo-0").is_some());
+    app.act(cx, |window, cx| window.click("todo-0", cx));
+    app.until_file(cx, "Sync engine design", "- [x] Write the migration");
 }
 
 #[gpui_kit::test]
@@ -611,7 +668,7 @@ fn restoring_an_old_version_brings_its_text_back(cx: &mut TestAppContext) {
     });
     app.until(cx, "the first version", |window, _| version_title(window) == "Created");
     app.act(cx, |window, cx| window.click("restore-version", cx));
-    app.until_file(cx, "Sync engine design", "status: inbox");
+    app.until_file(cx, "Sync engine design", "status: todo");
     assert!(!app.file("Sync engine design").contains("idle_ms"));
     // The restore is the newest version now, and it's the one shown.
     app.until(cx, "the restore to show", |window, _| {
@@ -1179,6 +1236,12 @@ fn the_source_switch_shows_the_whole_file(cx: &mut TestAppContext) {
         assert_eq!(window.find("view-rendered").selected(), Some(true));
         assert!(window.try_find("source").is_none());
     });
+    // Source preview draws the note the same way, ready to edit.
+    app.act(cx, |window, cx| window.click("view-preview", cx));
+    app.until(cx, "source preview", |window, _| {
+        window.find("view-preview").selected() == Some(true)
+    });
+    app.act(cx, |window, _| assert!(window.try_find("note-title").is_some()));
     app.act(cx, |window, cx| window.click("view-source", cx));
     app.until(cx, "the source", |window, _| window.try_find("source").is_some());
     app.act(cx, |window, _| {
@@ -1232,8 +1295,12 @@ fn editing_the_source_saves_the_note(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn double_clicking_a_block_edits_it_in_place(cx: &mut TestAppContext) {
+fn clicking_a_block_in_source_preview_edits_it_in_place(cx: &mut TestAppContext) {
     let app = open(cx);
+    // The rendered note only reads; source preview is where blocks open.
+    app.act(cx, |window, _| assert!(window.try_find("note-end").is_none()));
+    app.act(cx, |window, cx| window.click("view-preview", cx));
+    app.until(cx, "source preview", |window, _| window.try_find("note-end").is_some());
     let before = app.file("Sync engine design");
     let body = app
         .vault()
@@ -1256,7 +1323,7 @@ fn double_clicking_a_block_edits_it_in_place(cx: &mut TestAppContext) {
     };
     let (paragraph, heading) = (at("Each vault"), at("Open questions"));
     // The first paragraph opens as its markdown, link and all.
-    app.act(cx, |window, cx| window.double_click(paragraph, cx));
+    app.act(cx, |window, cx| window.click(paragraph, cx));
     app.until(cx, "the block's field", |window, _| {
         window.try_find("block-editor").is_some()
     });
@@ -1270,7 +1337,7 @@ fn double_clicking_a_block_edits_it_in_place(cx: &mut TestAppContext) {
         window.input("Each vault is a **git** repository, see [[Git primer]].", cx);
     });
     // Opening another block saves the first.
-    app.act(cx, |window, cx| window.double_click(heading, cx));
+    app.act(cx, |window, cx| window.click(heading, cx));
     app.until_file(
         cx,
         "Sync engine design",
@@ -1304,6 +1371,8 @@ fn double_clicking_a_block_edits_it_in_place(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn clicking_under_the_note_adds_a_paragraph(cx: &mut TestAppContext) {
     let app = open(cx);
+    app.act(cx, |window, cx| window.press(&primary("shift-e"), cx));
+    app.until(cx, "source preview", |window, _| window.try_find("note-end").is_some());
     app.act(cx, |window, cx| {
         window.scroll(
             "note-scroll",
@@ -1322,7 +1391,7 @@ fn clicking_under_the_note_adds_a_paragraph(cx: &mut TestAppContext) {
     app.until_file(
         cx,
         "Sync engine design",
-        "- [ ] Decide the push interval on iOS\n\nA closing line.\n",
+        "- blocked by:: [[Conflict resolution spike]]\n\nA closing line.\n",
     );
     app.until(cx, "the field to close", |window, _| {
         window.try_find("block-editor").is_none()
@@ -1944,7 +2013,7 @@ fn the_sidebar_filters_and_folds(cx: &mut TestAppContext) {
     // Each section folds away and comes back.
     app.act(cx, |window, cx| window.click("section-status", cx));
     app.until(cx, "the statuses to fold", |window, _| {
-        window.try_find("scope-inbox").is_none() && window.try_find("scope-all").is_some()
+        window.try_find("scope-todo").is_none() && window.try_find("scope-all").is_some()
     });
     app.act(cx, |window, cx| window.click("section-notes", cx));
     app.until(cx, "the notes to fold", |window, _| {
@@ -1953,7 +2022,7 @@ fn the_sidebar_filters_and_folds(cx: &mut TestAppContext) {
     app.act(cx, |window, cx| window.click("section-notes", cx));
     app.act(cx, |window, cx| window.click("section-status", cx));
     app.until(cx, "both to open", |window, _| {
-        window.try_find(primer.clone()).is_some() && window.try_find("scope-inbox").is_some()
+        window.try_find(primer.clone()).is_some() && window.try_find("scope-todo").is_some()
     });
     // Every note shows its status.
     let dot = SharedString::from(format!("status-dot-{}", app.id("Conflict resolution spike")));
@@ -2020,4 +2089,20 @@ fn the_sidebars_plus_makes_a_note(cx: &mut TestAppContext) {
     });
     app.act(cx, |window, cx| window.press("enter", cx));
     app.until_open(cx, "Sidebar idea");
+}
+
+#[gpui_kit::test]
+fn a_headings_chevron_compacts_its_section_and_opens_it_again(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("compact-2", cx));
+    app.until_file(cx, "Sync engine design", "compacted:\n- Commit flow\n");
+    app.until(cx, "the compacted line", |window, _| {
+        window.try_find("compacted-2").is_some() && window.find("compact-2").expanded() == Some(false)
+    });
+    // The line it leaves opens the section again.
+    app.act(cx, |window, cx| window.click("compacted-2", cx));
+    app.until(cx, "the section to open", |window, _| {
+        window.try_find("compacted-2").is_none() && window.find("compact-2").expanded() == Some(true)
+    });
+    assert!(!app.file("Sync engine design").contains("compacted"));
 }

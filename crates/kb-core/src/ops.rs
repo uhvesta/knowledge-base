@@ -34,6 +34,32 @@ pub enum Op {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// Adds an item to a note's to-do list.
+    AddTodo {
+        note: String,
+        text: String,
+    },
+    /// Ticks or unticks a to-do item, counted from 0.
+    SetTodo {
+        note: String,
+        index: usize,
+        done: bool,
+    },
+    /// Takes a to-do item off the list, counted from 0.
+    RemoveTodo {
+        note: String,
+        index: usize,
+    },
+    /// Compacts the section under a heading, or opens it.
+    Compact {
+        note: String,
+        heading: String,
+        compacted: bool,
+    },
+    /// Takes a note out of the archive, back to its status before.
+    Unarchive {
+        note: String,
+    },
     AddTags {
         note: String,
         tags: Vec<String>,
@@ -180,6 +206,15 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
             links,
         })?),
         Op::SetStatus { note, status, reason } => change(vault.set_status(&note, status, reason.as_deref())?),
+        Op::AddTodo { note, text } => change(vault.add_todo(&note, &text)?),
+        Op::SetTodo { note, index, done } => change(vault.set_todo(&note, index, done)?),
+        Op::RemoveTodo { note, index } => change(vault.remove_todo(&note, index)?),
+        Op::Unarchive { note } => change(vault.unarchive(&note)?),
+        Op::Compact {
+            note,
+            heading,
+            compacted,
+        } => change(vault.compact(&note, &heading, compacted)?),
         Op::AddTags { note, tags } => change(vault.add_tags(&note, &tags)?),
         Op::RemoveTags { note, tags } => change(vault.remove_tags(&note, &tags)?),
         Op::Link { from, to, label } => change(vault.link(&from, &to, label.as_deref())?),

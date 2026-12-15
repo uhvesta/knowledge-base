@@ -1,11 +1,11 @@
 ---
 name: kb
-description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base", or to set or check a note's status (inbox, active, shelved, blocked, done). Also use it before starting work that may already have notes, to check what is recorded. For specific jobs, the specialist kb skills build on this one: kb-push (put a doc into kb), kb-pull (read a note and what changed), kb-design-review (review a doc and leave comments), kb-comments (work through comments left on a note), kb-capture (notes for the future), kb-child (child sessions) and kb-handoff (pause and resume work).
+description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base", or to set or check a note's status (todo, active, shelved, blocked, done, archived). Also use it before starting work that may already have notes, to check what is recorded. For specific jobs, the specialist kb skills build on this one: kb-push (put a doc into kb), kb-pull (read a note and what changed), kb-design-review (review a doc and leave comments), kb-comments (work through comments left on a note), kb-capture (notes for the future), kb-child (child sessions), kb-handoff (pause and resume work) and kb-compact (compact finished sections of a note).
 ---
 
 # Knowledge Base (`kb`)
 
-The Knowledge Base is a folder of plain markdown files in a git repo. Each note has YAML frontmatter (id, title, type, status, tags, typed links, free-form metadata) and a markdown body. Every change is a git commit and a line in the event log, so nothing you do is lost and the user can see exactly what you changed.
+The Knowledge Base is a folder of plain markdown files in a git repo. Each note has YAML frontmatter (id, title, type, status, tags, free-form metadata) and a markdown body, where its links to other notes and its optional to-do list live as ordinary markdown. Every change is a git commit and a line in the event log, so nothing you do is lost and the user can see exactly what you changed.
 
 You work with it only through the `kb` CLI. Never edit files in the vault directly, never run git commands in the vault, and never touch `.kb/`.
 
@@ -22,16 +22,18 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | Note something for later: an idea, a decision, a lesson, a follow-up | kb-capture |
 | Split part of the work off to a child session, or work as one | kb-child |
 | Shelve work and hand it off, or pick it back up | kb-handoff |
+| Compact finished sections of a note, or open them again | kb-compact |
 
 ## Ground rules
 
 1. **Always pass `--json`** on read commands and parse the output. Do not scrape the human-readable output.
 2. **Always identify yourself.** Put `--agent <your-name>` on every write (for example `--agent claude-code`). Your changes are then recorded as `agent:<your-name> via cli:<machine>`, which is how the user tells your edits and comments from theirs.
 3. **Look before you write.** Search for an existing note before creating one. Duplicates are the most common way agents make a knowledge base worse.
-4. **Never delete notes.** There is no note delete for agents. To retire a note, set its status to `done` and say why in a short appended section. Removing attachments is fine when the user asks you to prune them (see "Pruning attachments").
+4. **Never delete notes.** There is no note delete for agents. To retire a note, set its status to `done` and say why in a short appended section. If the user wants it out of sight for good, `kb archive` it: an archived note leaves the board, tree and graph and can't be changed until `kb unarchive`. Removing attachments is fine when the user asks you to prune them (see "Pruning attachments").
 5. **Preview anything large.** Add `--dry-run` to see the exact diff before a change that rewrites a section, touches more than one note, or replaces body text.
 6. **No secrets.** Never write passwords, tokens, API keys, private keys, `.env` contents or personal data about other people into a note, a tag, metadata or a comment.
 7. **Stay within limits.** `.kb/agents.yaml` sets what agents may do. If a command is refused, tell the user what was refused and why; do not look for another way to make the same change.
+8. **Write back what you use.** Whenever you read a note to do some work (`kb show`, `kb resume`), update it before you finish: append what you did, decided or learned to a section such as "Progress" or "Decisions", tick its to-dos, set its status, and link anything new. The user relies on kb being current. In Claude Code the kb plugin's Stop hook checks this: if you read a note this turn and wrote nothing back, it stops you once and asks you to update it.
 
 ## Commands
 
@@ -43,9 +45,12 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | Read one note | `kb show <note> --json` (body, frontmatter, links, backlinks) |
 | Create a note | `kb new "<title>" --type <type> --body - --agent <name>` (body on stdin) |
 | Append to a section | `kb note append <note> --section "<heading>" --body - --agent <name>` |
-| Set status | `kb status set <note> <inbox\|active\|shelved\|blocked\|done> --agent <name>` |
+| Set status | `kb status set <note> <todo\|active\|shelved\|blocked\|done> --agent <name>` |
+| Archive, or bring back | `kb archive <note> --agent <name>`, `kb unarchive <note> --agent <name>`; `kb ls --status archived --json` lists them |
+| Compact a section, or open it again | `kb compact <note> "<heading>" --agent <name>`, `kb uncompact <note> "<heading>" --agent <name>`; `kb show <note> --full --json` reads compacted sections (use the kb-compact skill, which asks which sections first) |
+| A note's to-do list | `kb todo ls <note> --json`, `kb todo add <note> "<text>"`, `kb todo done <note> <n>`, `kb todo undo <note> <n>`, `kb todo rm <note> <n>` (with `--agent <name>`; items count from 1) |
 | Add tags | `kb tag add <note> <tag> [<tag> ...] --agent <name>` |
-| Link two notes (an edge in the graph) | `kb link <a> <b> [--label "<text>"] --agent <name>` |
+| Link two notes (an edge in the graph) | `kb link <a> <b> [--label "<text>"] --agent <name>` (writes `- [[b]]` or `- label:: [[b]]` under `## Links` in a's text) |
 | Put a note under a parent (the sidebar tree) | `kb move <note> --parent <note> --agent <name>` (`--parent none` for the top level) |
 | Set metadata | `kb meta set <note> key=value [key=value ...] --agent <name>` |
 | Attach a file (a diff, a screenshot, a log) | `kb attach <note> <file> [<file> ...] --agent <name>` (`-` reads stdin, with `--name`; `--link` or `--no-mention` instead of showing it in the note) |
@@ -60,9 +65,11 @@ These skills cover common jobs step by step. They all follow the rules on this p
 
 - **Title:** a plain noun phrase a person would search for ("Sync conflict resolution"), not a sentence or a date.
 - **Type:** reuse an existing type (`kb ls --json` shows the types in use). Common ones: `project`, `work`, `decision`, `reference`, `meeting`, `doc`.
-- **Status:** new notes start in `inbox` unless the user said otherwise. Use `active` for work in progress, `shelved` for paused work, `blocked` when something outside the note must happen first, and `done` when finished.
+- **Status:** new notes start in `todo` unless the user said otherwise. Use `active` for work in progress, `shelved` for paused work, `blocked` when something outside the note must happen first, and `done` when finished. `archived` is for notes the user wants put away; only archive when they ask.
 - **Tags:** two to four, lowercase, reusing existing tags where they fit (`kb ls --json` lists them). Do not invent near-duplicates such as `bug` and `bugs`.
-- **Tree and links:** notes relate in two ways. Give the note one parent, the note it belongs under, so it shows in the right place in the sidebar tree. Then add links to any other notes it touches; links are free edges in the graph, and a short label such as "blocked by" or "replaces" helps when the relation isn't obvious. Add a parent whenever there is an obvious home, and at least one link when the note clearly relates to others.
+- **Tree and links:** notes relate in two ways. Give the note one parent, the note it belongs under, so it shows in the right place in the sidebar tree. Then link any other notes it touches. Links live in the markdown, as Obsidian keeps them: any `[[Other note]]` in the text is a link, and `kb link` adds a line under the note's `## Links` heading, `- [[Other note]]` or, with a label, `- blocked by:: [[Other note]]`. A short label such as "blocked by" or "replaces" helps when the relation isn't obvious. Add a parent whenever there is an obvious home, and at least one link when the note clearly relates to others. (Older vaults kept links in a frontmatter `links:` list; they still count, and `kb move-links` moves them into the text.)
+- **Compacted sections:** `kb show` prints a compacted section as one line saying how to read it. Pass `--full` when you need what's in it. Only compact after asking which sections (kb-compact).
+- **To-dos:** a note can carry an optional checklist of what's left, kept as `- [ ]` lines under `## Todo`. Use `kb todo` to add and tick items rather than editing the lines by hand, and tick what you finish.
 - **Metadata:** facts a person would filter on, such as `repo=kb`, `branch=fix/merge`, `pr=142`, `due=2027-01-10`. Keep values short.
 - **Body:** markdown. Lead with what the note is for in one or two sentences. Prefer short sections with headings over one long block. Mermaid diagrams in ```mermaid blocks render in the app.
 

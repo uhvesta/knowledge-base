@@ -149,7 +149,7 @@ async fn writes_show_up_in_lists_search_and_the_note_view() {
 
     let (_, info) = s.get("/api/info").await;
     assert_eq!(info["counts"]["active"], 1);
-    assert_eq!(info["counts"]["inbox"], 1);
+    assert_eq!(info["counts"]["todo"], 1);
     assert_eq!(info["storage"]["notes"], 2);
 
     let (_, events) = s.get("/api/events?note=Sync%20engine%20design").await;

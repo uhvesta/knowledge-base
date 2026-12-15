@@ -63,8 +63,11 @@ pub struct Filter {
 }
 
 impl Filter {
+    /// With no status asked for, archived notes are left out: they show
+    /// only when you ask for the archive.
     fn matches(&self, note: &NoteSummary) -> bool {
-        self.status.is_none_or(|s| note.status == s)
+        self.status
+            .map_or(note.status != Status::Archived, |s| note.status == s)
             && self.kind.as_deref().is_none_or(|k| note.kind.as_deref() == Some(k))
             && self.tag.as_deref().is_none_or(|t| note.tags.iter().any(|x| x == t))
     }
@@ -236,6 +239,18 @@ impl Vault {
         Ok(())
     }
 
+    /// Refuses a change to an archived note: it's read-only until it's
+    /// unarchived. Its status can still change, and it can be deleted.
+    fn check_open(&self, note: &StoredNote) -> Result<(), Error> {
+        if note.summary.status != Status::Archived {
+            return Ok(());
+        }
+        Err(Error::Refused(format!(
+            "{title} is archived, so it can't be changed. Unarchive it first: kb unarchive \"{title}\".",
+            title = note.summary.title
+        )))
+    }
+
     /// Holds off other writes to this vault, from any process, until the
     /// guard drops. A dry run writes nothing, so it doesn't wait.
     fn lock(&self) -> Result<Option<crate::lock::WriteLock>, Error> {
@@ -393,6 +408,7 @@ impl Vault {
         }
         if let Some(parent) = &new.parent {
             let parent = resolve_in(&notes, parent)?;
+            self.check_open(parent)?;
             note.set_parent(&parent.summary.title);
         }
         if let Some(body) = &new.body {
@@ -450,10 +466,42 @@ impl Vault {
         self.save(stored, None, vec![event], &format!("status: {title} -> {status}"))
     }
 
+    /// Archives a note: it leaves the tree, the board and the graph, and
+    /// can't be changed until it's unarchived.
+    pub fn archive(&self, query: &str) -> Result<Change, Error> {
+        self.set_status(query, Status::Archived, None)
+    }
+
+    /// Takes a note out of the archive, back to the status it had before it
+    /// was archived (todo if that isn't recorded).
+    pub fn unarchive(&self, query: &str) -> Result<Change, Error> {
+        let stored = self.resolve(query)?;
+        if stored.summary.status != Status::Archived {
+            return Ok(Change::unchanged(stored));
+        }
+        let before = self
+            .events(Some(&stored.summary.id))?
+            .into_iter()
+            .rev()
+            .find_map(|e| match e.kind {
+                EventKind::StatusChanged {
+                    from,
+                    to: Status::Archived,
+                    ..
+                } => Some(from),
+                _ => None,
+            })
+            .flatten()
+            .filter(|s| *s != Status::Archived)
+            .unwrap_or_default();
+        self.set_status(&stored.summary.id, before, None)
+    }
+
     pub fn add_tags(&self, query: &str, tags: &[String]) -> Result<Change, Error> {
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let added = stored.note.add_tags(tags.iter().map(String::as_str));
         if added.is_empty() {
             return Ok(Change::unchanged(stored));
@@ -467,6 +515,7 @@ impl Vault {
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let removed = stored.note.remove_tags(tags.iter().map(String::as_str));
         if removed.is_empty() {
             return Ok(Change::unchanged(stored));
@@ -483,15 +532,29 @@ impl Vault {
         let notes = self.notes()?;
         let mut stored = resolve_in(&notes, from)?.clone();
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let target = resolve_in(&notes, to)?;
         if target.summary.id == stored.summary.id {
             return Err(Error::Invalid("a note can't link to itself.".into()));
         }
-        let title = target.summary.title.clone();
-        if !stored.note.add_link(&title, label) {
+        let label = label.map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
+        let lookup = Lookup::new(&notes);
+        let names_target = |name: &str| {
+            lookup
+                .find(name)
+                .iter()
+                .any(|&i| notes[i].summary.id == target.summary.id)
+        };
+        if stored
+            .note
+            .body_links()
+            .iter()
+            .any(|l| l.label == label && names_target(&l.target))
+        {
             return Ok(Change::unchanged(stored));
         }
-        let label = label.map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
+        let title = target.summary.title.clone();
+        stored.note.add_link(&title, label.as_deref());
         let message = match &label {
             Some(label) => format!("link: {} -> {title} ({label})", stored.summary.title),
             None => format!("link: {} -> {title}", stored.summary.title),
@@ -506,28 +569,28 @@ impl Vault {
         self.save(stored, None, vec![event], &message)
     }
 
-    /// Removes the edges from one note to another written in its `links:`
-    /// list: all of them, or only the one with `label`. Links in the body
-    /// stay, since they're part of the text.
+    /// Removes the links from one note to another written in its Links
+    /// section (or the old frontmatter `links:` list): all of them, or only
+    /// the one with `label`. Links in the rest of the text stay, since
+    /// they're part of what it says.
     pub fn unlink(&self, from: &str, to: &str, label: Option<&str>) -> Result<Change, Error> {
         let _lock = self.lock()?;
         let notes = self.notes()?;
         let mut stored = resolve_in(&notes, from)?.clone();
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let target = resolve_in(&notes, to)?;
         let lookup = Lookup::new(&notes);
-        let written: Vec<String> = stored
+        let mut written: Vec<String> = stored
             .note
             .links()
             .into_iter()
-            .filter(|l| {
-                lookup
-                    .find(&l.target)
-                    .iter()
-                    .any(|&i| notes[i].summary.id == target.summary.id)
-            })
             .map(|l| l.target)
+            .chain(stored.note.body_links().into_iter().map(|l| l.target))
+            .filter(|t| lookup.find(t).iter().any(|&i| notes[i].summary.id == target.summary.id))
             .collect();
+        written.sort();
+        written.dedup();
         let mut removed = 0;
         for title in &written {
             removed += stored.note.remove_link(title, label);
@@ -545,6 +608,33 @@ impl Vault {
         self.save(stored, None, vec![event], &message)
     }
 
+    /// Moves the links every note keeps in the old frontmatter `links:`
+    /// list into its body's Links section, in one commit. Returns how many
+    /// links moved.
+    pub fn move_links_to_body(&self) -> Result<(usize, Option<String>), Error> {
+        let _lock = self.lock()?;
+        let mut moved = 0;
+        let mut paths = Vec::new();
+        for mut stored in self.notes()? {
+            if stored.note.links().is_empty() && stored.note.frontmatter().get(crate::note::LINKS_FIELD).is_none() {
+                continue;
+            }
+            if self.check_write(&stored).is_err() {
+                continue;
+            }
+            moved += stored.note.move_links_to_body();
+            if !self.dry_run {
+                write(&self.root.join(&stored.summary.path), &stored.note.to_markdown())?;
+            }
+            paths.push(stored.summary.path.clone());
+        }
+        if paths.is_empty() || self.dry_run {
+            return Ok((moved, None));
+        }
+        let commit = self.history.commit(&paths, "links: move into note text", &self.actor)?;
+        Ok((moved, commit))
+    }
+
     /// Places a note under a parent in the tree, or at the top with `None`.
     /// The file stays where it is. A parent that would make a loop is
     /// refused.
@@ -553,6 +643,7 @@ impl Vault {
         let notes = self.notes()?;
         let mut stored = resolve_in(&notes, query)?.clone();
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let graph = Graph::build(&notes);
         let old_parent = graph.parents.get(&stored.summary.id).cloned();
         let new_parent = match parent {
@@ -562,6 +653,7 @@ impl Vault {
                 if parent.summary.id == stored.summary.id {
                     return Err(Error::Invalid("a note can't be its own parent.".into()));
                 }
+                self.check_open(parent)?;
                 if graph.descendants(&stored.summary.id).contains(&parent.summary.id) {
                     return Err(Error::Invalid(format!(
                         "{} is under {}, so it can't also be its parent. Move it somewhere else first.",
@@ -602,6 +694,7 @@ impl Vault {
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let mut changed = Vec::new();
         for (key, value) in fields {
             let key = key.trim();
@@ -635,6 +728,7 @@ impl Vault {
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         stored.note.append_to_section(heading, text);
         let event = self.event(
             &stored,
@@ -646,12 +740,108 @@ impl Vault {
         self.save(stored, None, vec![event], &message)
     }
 
+    /// Adds an item to a note's to-do list.
+    pub fn add_todo(&self, query: &str, text: &str) -> Result<Change, Error> {
+        if text.trim().is_empty() {
+            return Err(Error::Invalid("a to-do needs some text.".into()));
+        }
+        self.change_todos(query, "add", None, |note| {
+            note.add_todo(text);
+            true
+        })
+    }
+
+    /// Ticks or unticks item `index` (from 0) of a note's to-do list.
+    pub fn set_todo(&self, query: &str, index: usize, done: bool) -> Result<Change, Error> {
+        self.change_todos(query, if done { "tick" } else { "untick" }, Some(index), |note| {
+            note.set_todo(index, done)
+        })
+    }
+
+    /// Takes item `index` (from 0) off a note's to-do list.
+    pub fn remove_todo(&self, query: &str, index: usize) -> Result<Change, Error> {
+        self.change_todos(query, "remove", Some(index), |note| note.remove_todo(index))
+    }
+
+    /// Compacts the section under one of a note's headings, or opens it
+    /// again. The text stays in the note; the app and the web app draw the
+    /// section closed until someone opens it.
+    pub fn compact(&self, query: &str, heading: &str, compacted: bool) -> Result<Change, Error> {
+        let _lock = self.lock()?;
+        let mut stored = self.resolve(query)?;
+        self.check_write(&stored)?;
+        self.check_open(&stored)?;
+        let Some((heading, changed)) = stored.note.set_compacted(heading, compacted) else {
+            let headings = stored.note.headings();
+            return Err(Error::Invalid(if headings.is_empty() {
+                format!("{} has no headings to compact.", stored.summary.title)
+            } else {
+                format!(
+                    "{} has no heading \"{}\". Its headings: {}.",
+                    stored.summary.title,
+                    heading.trim(),
+                    headings.join(", ")
+                )
+            }));
+        };
+        if !changed {
+            return Ok(Change::unchanged(stored));
+        }
+        let event = self.event(
+            &stored,
+            EventKind::Edited {
+                title: stored.summary.title.clone(),
+            },
+        );
+        let verb = if compacted { "compact" } else { "uncompact" };
+        let message = format!("{verb}: {} ({heading})", stored.summary.title);
+        self.save(stored, None, vec![event], &message)
+    }
+
+    fn change_todos(
+        &self,
+        query: &str,
+        verb: &str,
+        index: Option<usize>,
+        change: impl FnOnce(&mut Note) -> bool,
+    ) -> Result<Change, Error> {
+        let _lock = self.lock()?;
+        let mut stored = self.resolve(query)?;
+        self.check_write(&stored)?;
+        self.check_open(&stored)?;
+        if let Some(index) = index {
+            let count = stored.note.todos().len();
+            if index >= count {
+                return Err(Error::Invalid(match count {
+                    0 => format!("{} has no to-do list.", stored.summary.title),
+                    n => format!(
+                        "{} has {n} to-dos; there's no number {}.",
+                        stored.summary.title,
+                        index + 1
+                    ),
+                }));
+            }
+        }
+        if !change(&mut stored.note) {
+            return Ok(Change::unchanged(stored));
+        }
+        let event = self.event(
+            &stored,
+            EventKind::Edited {
+                title: stored.summary.title.clone(),
+            },
+        );
+        let message = format!("todo: {} ({verb})", stored.summary.title);
+        self.save(stored, None, vec![event], &message)
+    }
+
     /// Replaces a note's body and keeps its frontmatter, as the app saves a
     /// ticked task.
     pub fn write_body(&self, query: &str, body: &str) -> Result<Change, Error> {
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         if stored.note.body() == body {
             return Ok(Change::unchanged(stored));
         }
@@ -672,6 +862,7 @@ impl Vault {
         let _lock = self.lock()?;
         let stored = self.resolve(query)?;
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let mut note = Note::parse(text).map_err(|source| Error::Parse {
             path: stored.summary.path.clone(),
             source,
@@ -714,6 +905,7 @@ impl Vault {
         let _lock = self.lock()?;
         let stored = self.resolve(query)?;
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let mut new_path = new_path.trim_start_matches("./").trim_start_matches('/').to_string();
         if !new_path.ends_with(".md") {
             new_path.push_str(".md");
@@ -786,6 +978,7 @@ impl Vault {
         let _lock = self.lock()?;
         let stored = self.resolve(query)?;
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let full_rev = self.history.resolve(rev)?;
         let text = self
             .history
@@ -853,6 +1046,7 @@ impl Vault {
             Err(other) => return Err(other),
         };
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let mut events = Vec::new();
         if created {
             events.push(self.event(
@@ -960,6 +1154,7 @@ impl Vault {
         let notes = self.notes()?;
         let mut stored = resolve_in(&notes, query)?.clone();
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let graph = Graph::build(&notes);
         let title_of = |id: &str| notes.iter().find(|n| n.summary.id == id).map(|n| n.summary.clone());
         let links = graph
@@ -1057,6 +1252,7 @@ impl Vault {
     pub fn add_comment(&self, query: &str, quote: &str, body: &str) -> Result<Thread, Error> {
         let _lock = self.lock()?;
         let stored = self.resolve(query)?;
+        self.check_open(&stored)?;
         let text = stored.note.body();
         let start = text.find(quote).filter(|_| !quote.trim().is_empty()).ok_or_else(|| {
             Error::Invalid(format!(
@@ -1098,6 +1294,7 @@ impl Vault {
             return Err(Error::Invalid("a reply needs some text.".into()));
         }
         let (note_id, id) = self.comments.find(thread)?;
+        self.check_open(&self.resolve(&note_id)?)?;
         let now = crate::clock::now();
         let mut events = vec![CommentEvent {
             at: now,
@@ -1133,6 +1330,7 @@ impl Vault {
     pub fn resolve_thread(&self, thread: &str, resolved: bool, note: Option<&str>) -> Result<Thread, Error> {
         let _lock = self.lock()?;
         let (note_id, id) = self.comments.find(thread)?;
+        self.check_open(&self.resolve(&note_id)?)?;
         let now = crate::clock::now();
         let (kind, note_kind) = if resolved {
             (
@@ -1244,6 +1442,7 @@ impl Vault {
     ) -> Result<Change, Error> {
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         let name = attachments::check_name(name).map_err(Error::Invalid)?.to_string();
         let size = bytes.len() as u64;
         if size > attachments::MAX_SIZE {
@@ -1342,6 +1541,7 @@ impl Vault {
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
+        self.check_open(&stored)?;
         if names.is_empty() {
             return Err(Error::Invalid("name the attachments to remove.".into()));
         }

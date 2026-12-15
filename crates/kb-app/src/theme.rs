@@ -95,7 +95,7 @@ pub struct StatusColors {
 pub fn status(status: kb_core::Status) -> StatusColors {
     use kb_core::Status;
     match status {
-        Status::Inbox => StatusColors {
+        Status::Todo => StatusColors {
             dot: 0x8E8E93,
             fill: 0xF0F0F3,
             text: 0x5A5A5F,
@@ -119,6 +119,11 @@ pub fn status(status: kb_core::Status) -> StatusColors {
             dot: 0x1F8A3E,
             fill: 0xE6F4EA,
             text: 0x1B6E33,
+        },
+        Status::Archived => StatusColors {
+            dot: 0x6E6A86,
+            fill: 0xEEEDF3,
+            text: 0x4F4B66,
         },
     }
 }

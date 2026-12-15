@@ -531,7 +531,7 @@ fn entry(thread: &str, n: usize, comment: &Comment, cx: &mut Context<Workspace>)
                             cx,
                         ))
                         .into_any_element(),
-                    block => super::note::block(None, n * 100 + i, block, &[], cx),
+                    block => super::note::block(None, false, n * 100 + i, block, &[], cx),
                 }),
         )
 }

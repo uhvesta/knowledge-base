@@ -33,9 +33,11 @@ Knowledge Base is a structured markdown store, kept simple on purpose.
 
 A vault is a folder of markdown files in a git repository, with a `.kb/` folder beside them.
 
-- **Notes** have YAML frontmatter (`id`, `title`, `type`, `status`, `tags`, `created`, `parent`, `links`) plus any other fields, which are the note's metadata.
-- **Status** is one of `inbox`, `active`, `shelved`, `blocked` or `done`.
-- **Links** are free edges between notes, drawn in the graph. They come from `[[wikilinks]]` and markdown links in the body, and from the frontmatter `links:` list, where an entry can carry a label such as `{ to: "[[Spike]]", label: blocked by }`.
+- **Notes** have YAML frontmatter (`id`, `title`, `type`, `status`, `tags`, `created`, `parent`) plus any other fields, which are the note's metadata.
+- **Status** is one of `todo`, `active`, `shelved`, `blocked`, `done` or `archived`. An archived note is put away: it leaves the tree, the board, the graph, search and `kb ls`, shows only in the app's Archive, and can't be changed until `kb unarchive` brings it back to the status it had. Notes from older versions that say `inbox` read as `todo`.
+- **Links** are free edges between notes, drawn in the graph, and they live in the markdown as Obsidian keeps them: any `[[wikilink]]` or markdown link to a note in the body is a link. `kb link` (and the app's Add link…) writes a line under the note's `## Links` heading, `- [[Spike]]`, or with a label, `- blocked by:: [[Spike]]`. Vaults made before 0.2.9 kept links in a frontmatter `links:` list; those still count, and `kb move-links` moves them into the text.
+- **Compacting:** a heading's section can be compacted, so the app draws it closed behind a chevron and `kb show` prints it as one line, while the text stays in the note. It's for finished work you want kept but out of the way, like an old data run. `kb compact <note> <heading>` and `kb uncompact` change it, `kb show --full` reads everything, and the heading's chevron in the app does the same.
+- **To-dos:** any note can carry an optional checklist, kept as `- [ ]` lines under its `## Todo` heading. `kb todo add`, `done`, `undo` and `rm` change it, and the app ticks it from the inspector.
 - **The tree** comes from each note's one `parent:` field, and is separate from folders on disk. A parent that would make a loop is refused.
 - **History:** every change is a git commit with an `Actor:` trailer (`cli:<machine>`, or `agent:<name> via cli:<machine>`) and a line in `.kb/events/`.
 - **Comments** are threads on a quoted passage, kept in `.kb/comments/`.
@@ -47,7 +49,10 @@ A vault is a folder of markdown files in a git repository, with a `.kb/` folder 
 ```sh
 kb init                                   # make the current folder a vault
 kb new "Sync engine design" --type project --tag sync
-kb link "Sync conflict" "Spike" --label "blocked by"
+kb link "Sync conflict" "Spike" --label "blocked by"   # - blocked by:: [[Spike]] under ## Links
+kb todo add "Sync conflict" "Write the merge test"
+kb todo done "Sync conflict" 1
+kb compact "Sync conflict" "Run 1 results"
 kb move "Sync conflict" --parent "Sync engine design"
 kb status set "Sync conflict" active
 kb find sync --json
@@ -73,6 +78,7 @@ Every command takes `--json`, `--vault <path>` (or `KB_VAULT`), `--agent <name>`
 | `kb-capture` | want an idea, a decision, a lesson or a follow-up noted for the future. |
 | `kb-child` | want part of the work split off to a child session, with a brief it starts from and a result it writes back. |
 | `kb-handoff` | want work shelved with a handoff, or picked back up. It asks where the handoff should go first. |
+| `kb-compact` | want finished sections of a note, like an old data run, compacted out of the way but kept. It asks which sections first, and opens them again with `kb uncompact`. |
 
 `kb install-skills` installs them as a plugin for the agents that have plugins, and as skills for Codex:
 
@@ -92,6 +98,8 @@ kb skill uninstall
 | Codex | the skills | `~/.agents/skills` |
 
 Where `claude` or `copilot` isn't on this computer, the plugin is written and kb prints the one command that turns it on. Running it again updates what it installed, keeps files you added to a plugin's folder, and removes the plain skill copies older versions of kb put in `~/.claude/skills` and the like (ones you edited stay unless you pass `--force`). The desktop app does the same from its palette: **Install agent skills**. `kb skill install` is another name for `kb install-skills`.
+
+The Claude Code plugin also has a Stop hook, `kb hook stop`, that keeps kb current: if the agent read a note in a turn (`kb show` or `kb resume`) and is about to finish without writing anything back, the hook stops it once and asks it to update the notes it used. It asks at most once per turn, and does nothing when `kb` isn't on the PATH.
 
 This repository is a plugin marketplace too, so an agent can install the plugin without `kb` doing it:
 
@@ -173,10 +181,12 @@ The window has the library and the note tree on the left, the note in the middle
 - **⌘Y**: the note's history. Each version shows who made it and what it changed, unified, side by side or as the note read then. Filter to your changes, agents' or events such as status changes, then undo one change (keeping the ones after it) or restore a whole version. Both are new commits, so nothing is lost.
 - **⌘G**: the graph, every note as a dot sized by its links. Pick one to see its card and light up its links, double click to open it, or show only the notes a few links from it. Filter by status, type or tag, show each note's line to its parent, and drag or scroll to move and zoom.
 - **⌘⇧M**: the note's comments. Select text in the note and press **Comment** to start a thread on it; each open thread's passage is highlighted in its own colour, and clicking a highlight picks its thread. Reply, resolve or reopen a thread. Comments are kept with the note in git, so agents read and answer them with `kb comments`.
-- **The board and table** show inbox, active and blocked notes. Shelved and done notes fold into slim columns (or a line under the table) that open their own lists, and a card still drops onto them. **Last updated** and **Created** switch the order, newest first; the app remembers your pick.
+- **The board and table** show every note but archived ones, a column per status. **Last updated** and **Created** switch the order, newest first; the app remembers your pick. A card with a to-do list shows how much of it is done.
+- **The Archive**, at the end of the sidebar's Status list, holds archived notes. Opening one shows it read only, with **Unarchive** to bring it back; nothing else shows them.
 - **Drag** a note in the sidebar onto another note to put it under that note, or onto the **Notes** heading (or the space under the tree) to move it to the top level. A note can't go under one of its own children. This works in the web app too.
-- **Double click** a paragraph, heading, list item, quote or code block in the rendered note to edit its markdown where it is, or click under the last block to add a paragraph. It saves when you click away, on **⌘Enter** or **⌘S**; **Escape** puts it back as it was. This works in the web app too.
-- **⌘E**: the note's markdown source, frontmatter and all, or **Edit source** under a flowchart. It saves when you pause typing, on **⌘S**, and when you switch back to the rendered note.
+- **Three ways to show a note**, switched at the top right of it. **Rendered** is for reading and commenting: select text to comment on it. **Source preview** (**⌘⇧E**) draws the note the same way, but click a paragraph, heading, list item, quote or code block to edit its markdown where it is, or click under the last block to add a paragraph, and tasks tick. It saves when you click away, on **⌘Enter** or **⌘S**; **Escape** puts it back as it was. **Source** (**⌘E**, or **Edit source** under a flowchart) is the whole file, frontmatter and all; it saves when you pause typing, on **⌘S**, and when you switch away. These work in the web app too.
+- **Compacting a section:** in Rendered and Source preview, each heading has a chevron in the margin. Clicking it compacts the section under it to one line, "3 blocks compacted · click to open", and clicking that line opens it again. It is saved in the note, so agents see it compacted too.
+- **The inspector** on the right folds: click a section's name (Attachments, Status, Type and tags, To-do, Parent, Links, Backlinks, History) to fold it away, and the app remembers. **To-do** is the note's optional checklist: **Add…** adds an item, a click ticks one. **Links** lists every note this one links to; the ones under its Links heading can be removed there, and the ones in its sentences go when you edit the sentence.
 - **⌘B** (or `⌘\`): hide or show the sidebar, and **⌘I** the inspector. Drag the sidebar's edge to widen it, or double click the edge to put it back; the app keeps its width, which sections are folded and what's hidden for next time.
 - **The sidebar**: type in its filter to narrow the tree to the notes whose titles have those words, and press Enter for the first match. The arrow keys move through the tree, Left and Right fold a note's children or go to its parent or first child, and Enter opens the note. Click Library, Status or Notes to fold the section away, and **+** to make a note.
 
