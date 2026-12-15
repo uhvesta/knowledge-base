@@ -660,7 +660,7 @@ fn a_note_keeps_a_todo_list_and_links_in_its_text() {
 }
 
 #[test]
-fn a_section_compacts_behind_a_summary_with_a_pointer_to_the_rest() {
+fn a_section_compacts_into_a_pill_that_an_agent_opens_on_purpose() {
     let dir = vault();
     ok(dir.path(), &["new", "Run", "--json"]);
     ok(dir.path(), &["todo", "add", "Run", "check the rows", "--json"]);
@@ -676,40 +676,46 @@ fn a_section_compacts_behind_a_summary_with_a_pointer_to_the_rest() {
         ],
     );
     let text = std::fs::read_to_string(dir.path().join("run.md")).unwrap();
-    assert!(
-        text.contains("> **Compacted:** One check, still open.\n\n<!-- kb:compacted -->\n"),
-        "{text}"
-    );
+    assert!(!text.contains("check the rows"), "{text}");
     let shown = ok(dir.path(), &["show", "Run", "--json"]);
-    assert_eq!(shown["compactions"][0]["number"], 1);
-    assert_eq!(shown["compactions"][0]["heading"], "Todo");
-    assert_eq!(shown["compactions"][0]["summary"], "One check, still open.");
+    let id = shown["pills"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(shown["pills"][0]["label"], "One check, still open.");
     let body = shown["body"].as_str().unwrap();
     assert!(
-        body.contains("One check, still open.")
-            && body.contains("[compacted #1: 1 line hidden. Read them with `kb show \"Run\" --compacted 1`.]")
-            && !body.contains("check the rows"),
+        body.contains(&format!("{{{{compacted:{id}|One check, still open.}}}}")) && !body.contains("check the rows"),
         "{body}"
     );
-    let part = kb_in(dir.path(), &["show", "Run", "--compacted", "1"], None);
-    assert!(part.stdout.contains("check the rows"), "{}", part.stdout);
-    let full = ok(dir.path(), &["show", "Run", "--full", "--json"]);
-    assert!(full["body"].as_str().unwrap().contains("check the rows"));
-    // The whole note compacts too, and new writing goes after it.
+    // Plain `kb show` leaves the pill closed and says how to open it.
+    let plain = kb_in(dir.path(), &["show", "Run"], None);
+    assert!(!plain.stdout.contains("check the rows"), "{}", plain.stdout);
+    assert!(
+        plain.stderr.contains(&format!("kb expand \"Run\" {id}")),
+        "{}",
+        plain.stderr
+    );
+    let open = kb_in(dir.path(), &["expand", "Run", &id], None);
+    assert_eq!(open.code, 0, "{}", open.stderr);
+    assert!(open.stdout.contains("- [ ] check the rows"), "{}", open.stdout);
+    // Compacting everything takes the pill inside a new one, and expanding
+    // the new one shows the old one still closed.
     let all = kb_in(
         dir.path(),
         &["compact", "Run", "--summary", "-", "--json"],
         Some("All of it."),
     );
     assert_eq!(all.code, 0, "{}", all.stderr);
+    let shown = ok(dir.path(), &["show", "Run", "--json"]);
+    assert_eq!(shown["pills"].as_array().unwrap().len(), 1);
+    let outer = ok(dir.path(), &["expand", "Run", "all of it", "--json"]);
+    let inner = outer["text"].as_str().unwrap();
+    assert!(inner.contains(&id) && !inner.contains("check the rows"), "{inner}");
+    ok(dir.path(), &["uncompact", "Run", "All of it.", "--json"]);
+    ok(dir.path(), &["uncompact", "Run", &id, "--json"]);
     let text = std::fs::read_to_string(dir.path().join("run.md")).unwrap();
-    assert!(text.contains("> **Compacted:** All of it."), "{text}");
-    ok(dir.path(), &["uncompact", "Run", "1", "--json"]);
-    let text = std::fs::read_to_string(dir.path().join("run.md")).unwrap();
-    assert!(!text.contains("kb:compacted"), "{text}");
+    assert!(!text.contains("{{compacted:"), "{text}");
     assert!(text.contains("- [ ] check the rows"), "{text}");
     let bad = kb_in(dir.path(), &["compact", "Run", "Missing", "--json"], None);
     assert_ne!(bad.code, 0);
-    let bad = kb_in(dir.path(), &["show", "Run", "--compacted", "4"], None);
+    let bad = kb_in(dir.path(), &["expand", "Run", "nope"], None);
     assert_ne!(bad.code, 0);
 }

@@ -25,8 +25,8 @@ use kb_core::{Thread, ThreadState};
 type Laid = Rc<RefCell<BTreeMap<usize, (Bounds<Pixels>, Point<Pixels>)>>>;
 
 /// What the note's view keeps between frames for its sections: where the
-/// headings were drawn, for the bar pinned over the note, and which
-/// compacted sections are open to read.
+/// headings were drawn, for the bar pinned over the note, and which pills
+/// are open.
 #[derive(Default)]
 pub struct Sections {
     pub scroll: ScrollHandle,
@@ -35,65 +35,15 @@ pub struct Sections {
     laid: Laid,
     /// The heading pinned over the note when last drawn.
     pinned: Cell<Option<usize>>,
-    /// Compacted parts opened to read, by note id and number. They stay
-    /// compacted in the note.
-    pub peek: HashSet<(String, usize)>,
-}
-
-/// A compacted part of the open note, by where it is among the note's
-/// blocks.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Region {
-    /// Its number in the note, from 1.
-    pub number: usize,
-    /// The heading block whose section it is.
-    pub heading: Option<usize>,
-    /// The hidden blocks: from `first` up to, not including, `end`.
-    pub first: usize,
-    pub end: usize,
-    /// How many lines of text it hides.
-    pub lines: usize,
-}
-
-/// The compacted parts of a body, matched to its blocks and where each
-/// block's markdown is.
-pub fn regions(body: &str, ranges: &[Range<usize>], blocks: &[Block]) -> Vec<Region> {
-    kb_core::compact::compactions(body)
-        .into_iter()
-        .map(|part| {
-            let first = ranges
-                .iter()
-                .position(|r| r.start >= part.hidden.start)
-                .unwrap_or(ranges.len());
-            let end = ranges
-                .iter()
-                .position(|r| r.start >= part.hidden.end)
-                .unwrap_or(ranges.len())
-                .max(first);
-            // The heading just above it, with only blank lines between.
-            let heading = (0..first)
-                .rev()
-                .find(|i| matches!(blocks.get(*i), Some(Block::Heading { .. })))
-                .filter(|i| {
-                    body.get(ranges[*i].end..part.span.start)
-                        .is_some_and(|between| between.trim().is_empty())
-                });
-            Region {
-                number: part.number,
-                heading,
-                first,
-                end,
-                lines: part.lines,
-            }
-        })
-        .collect()
+    /// Pills opened to read, by note id and pill id. They stay compacted
+    /// in the note.
+    pub pills: HashSet<(String, String)>,
 }
 
 impl Sections {
     /// The heading whose section the top of the note is in, once that
-    /// heading has scrolled out of sight: its block index, how far its top
-    /// is above the view, and the scroll offset now.
-    fn pinned_now(&self) -> Option<(usize, Pixels)> {
+    /// heading has scrolled out of sight: its block index.
+    fn pinned_now(&self) -> Option<usize> {
         let top = self.scroll.bounds().top();
         let now = self.scroll.offset();
         self.laid
@@ -101,28 +51,23 @@ impl Sections {
             .iter()
             .filter_map(|(index, (bounds, then))| {
                 let at = bounds.top() + (now.y - then.y);
-                (at < top - px(1.)).then_some((*index, top - at))
+                (at < top - px(1.)).then_some(*index)
             })
             .next_back()
     }
 
     /// Redraws the note when scrolling changes which heading is pinned.
     pub(super) fn scrolled(&self) -> bool {
-        let now = self.pinned_now().map(|(index, _)| index);
-        now != self.pinned.get()
+        self.pinned_now() != self.pinned.get()
+    }
+
+    fn is_open(&self, note: &str, pill: &str) -> bool {
+        self.pills.contains(&(note.to_string(), pill.to_string()))
     }
 }
 
-/// What a heading's chevron does, by how its section is shown.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Fold {
-    /// Shown, and not compacted: the chevron compacts it.
-    Open,
-    /// Compacted part `n`, drawn closed: the chevron opens it to read.
-    Closed(usize),
-    /// Compacted part `n`, opened to read: the chevron closes it again.
-    Peeked(usize),
-}
+/// How deep pills open inside pills before the rest stay closed.
+const DEEPEST: usize = 8;
 
 #[allow(clippy::too_many_arguments)]
 pub fn view(
@@ -132,7 +77,6 @@ pub fn view(
     source: Option<&Entity<TextareaState>>,
     editing: Option<&super::edit::BlockEditor>,
     pictures: &HashMap<String, std::sync::Arc<Image>>,
-    regions: &[Region],
     sections: &Sections,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
@@ -173,7 +117,7 @@ pub fn view(
     // Where the headings were drawn last frame says which one to pin; this
     // frame lays them out again.
     let pinned = sections.pinned_now();
-    sections.pinned.set(pinned.map(|(index, _)| index));
+    sections.pinned.set(pinned);
     sections.laid.borrow_mut().clear();
     let mut pin: Option<AnyElement> = None;
     let content: AnyElement = match (state.open_detail(), blocks) {
@@ -197,42 +141,18 @@ pub fn view(
             // An archived note can't be selected to comment on, either.
             let open = (!state.read_only()).then_some(id.as_str());
             let editing = editing.filter(|e| e.note == note.id && edit);
-            let read_only = state.read_only();
-            // A compacted part opened to read, and what's drawn in it so far.
-            let mut group: Option<(&Region, Vec<AnyElement>)> = None;
-            // Blocks before this index are hidden in a compacted part.
-            let mut hidden_until = 0;
             for (index, block) in blocks.iter().enumerate() {
-                if group.as_ref().is_some_and(|(region, _)| index >= region.end)
-                    && let Some((region, items)) = group.take()
-                {
-                    body.push(opened(&id, region, items, read_only, cx));
-                }
-                if let Some(region) = regions.iter().find(|r| r.first == index && r.end > r.first) {
-                    if sections.peek.contains(&(id.clone(), region.number)) {
-                        group = Some((region, Vec::new()));
-                    } else {
-                        body.push(compacted_row(&id, region, cx));
-                        hidden_until = region.end;
-                    }
-                }
-                if index < hidden_until {
-                    continue;
-                }
-                let inside = group.is_some();
                 let drawn = draw_block(
-                    state, detail, &blocks, index, block, marks, editing, edit, open, pictures, regions, sections,
-                    pinned, inside, &mut pin, cx,
+                    state, detail, &blocks, index, block, marks, editing, edit, open, pictures, sections, pinned,
+                    &mut pin, cx,
                 );
-                if let Some(drawn) = drawn {
-                    match group.as_mut() {
-                        Some((_, items)) => items.push(drawn),
-                        None => body.push(drawn),
+                body.extend(drawn);
+                // A pill opened to read shows under the block it's in.
+                for pill in crate::markdown::pills_in(block) {
+                    if sections.is_open(&id, &pill) {
+                        body.push(pill_box(state, detail, &pill, 0, pictures, sections, cx));
                     }
                 }
-            }
-            if let Some((region, items)) = group.take() {
-                body.push(opened(&id, region, items, read_only, cx));
             }
             if edit {
                 match editing.filter(|e| e.index >= blocks.len()) {
@@ -355,10 +275,8 @@ fn draw_block(
     edit: bool,
     open: Option<&str>,
     pictures: &HashMap<String, std::sync::Arc<Image>>,
-    regions: &[Region],
     sections: &Sections,
-    pinned: Option<(usize, Pixels)>,
-    inside: bool,
+    pinned: Option<usize>,
     pin: &mut Option<AnyElement>,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
@@ -376,6 +294,8 @@ fn draw_block(
     }
     let drawn = if let Block::Attachment { name, caption } = block {
         super::attachments::figure(state, detail, name, caption.as_deref(), pictures, cx)
+    } else if let Some(pills) = crate::markdown::only_pills(block) {
+        pill_row(&id, &pills, sections, cx)
     } else {
         let marks = marks.get(&index).map_or(&[][..], Vec::as_slice);
         self::block(open, edit, index, block, marks, cx)
@@ -387,11 +307,9 @@ fn draw_block(
     };
     if let Block::Heading { spans, .. } = block {
         let text = plain(spans);
-        let fold = fold(sections, &id, regions, index);
         let read_only = state.read_only();
-        if let Some((pinned, above)) = pinned.filter(|(at, _)| *at == index) {
-            let back = sections.scroll.offset().y + above;
-            *pin = Some(pinned_bar(&id, pinned, &text, fold, read_only || inside, back, cx));
+        if pinned == Some(index) {
+            *pin = Some(pinned_bar(&id, index, &text, read_only, cx));
         }
         let laid = sections.laid.clone();
         let scroll = sections.scroll.clone();
@@ -405,8 +323,7 @@ fn draw_block(
         .top_0()
         .left_0()
         .size_full();
-        // A heading inside a compacted part has no chevron: the part opens
-        // as a whole.
+        // A heading with nothing under it has nothing to compact.
         let has_body = blocks.get(index + 1).is_some_and(|next| {
             !matches!(next, Block::Heading { level, .. } if matches!(block, Block::Heading { level: l, .. } if level <= l))
         });
@@ -414,8 +331,8 @@ fn draw_block(
             .relative()
             .child(drawn)
             .child(mark)
-            .when(!inside && (has_body || fold != Fold::Open), |d| {
-                d.child(chevron(&id, index, &text, fold, read_only, None, cx))
+            .when(has_body && !read_only, |d| {
+                d.child(chevron(&id, index, &text, false, cx))
             })
             .into_any_element();
     }
@@ -511,59 +428,20 @@ fn bar(state: &State, detail: &Detail, cx: &mut Context<Workspace>) -> impl Into
         })
 }
 
-/// How the section under the heading at `index` shows now.
-fn fold(sections: &Sections, note: &str, regions: &[Region], index: usize) -> Fold {
-    match regions.iter().find(|r| r.heading == Some(index)) {
-        None => Fold::Open,
-        Some(r) if sections.peek.contains(&(note.to_string(), r.number)) => Fold::Peeked(r.number),
-        Some(r) => Fold::Closed(r.number),
-    }
-}
-
-/// Opens a compacted part to read, or closes it again. Neither changes the
-/// note.
-fn peek(this: &mut Workspace, note: &str, number: usize, open: bool) {
-    let key = (note.to_string(), number);
-    if open {
-        this.sections.peek.insert(key);
-    } else {
-        this.sections.peek.remove(&key);
-    }
-}
-
-/// The chevron by a heading. On an open section it compacts it in the
-/// note; on a compacted one it opens it to read, or closes it again.
-/// `back`, for the pinned bar's chevron, is the scroll offset that brings
-/// the heading back into view once the section closes.
-fn chevron(
-    note: &str,
-    index: usize,
-    heading: &str,
-    fold: Fold,
-    read_only: bool,
-    back: Option<Pixels>,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let pinned = back.is_some();
+/// The chevron by a heading: it compacts the section into a pill.
+fn chevron(note: &str, index: usize, heading: &str, pinned: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let id = if pinned {
         SharedString::from("pinned-compact")
     } else {
         SharedString::from(format!("compact-{index}"))
     };
-    let label = match fold {
-        Fold::Open => format!("Compact {heading}"),
-        Fold::Closed(_) => format!("Show {heading}"),
-        Fold::Peeked(_) => format!("Hide {heading}"),
-    };
-    let closed = matches!(fold, Fold::Closed(_));
-    // Only an open section changes the note, which an archived one can't.
-    let live = !(read_only && fold == Fold::Open);
-    let toggle = div()
+    let note = note.to_string();
+    let heading = heading.to_string();
+    div()
         .id(id)
         .test_support()
         .role(Role::Button)
-        .aria_label(SharedString::from(label))
-        .aria_expanded(!closed)
+        .aria_label(SharedString::from(format!("Compact {heading}")))
         .w(px(18.))
         .flex()
         .items_center()
@@ -571,7 +449,7 @@ fn chevron(
         .rounded(px(4.))
         .child(
             svg()
-                .path(icon(if closed { "chevron-right" } else { "chevron-down" }))
+                .path(icon("chevron-down"))
                 .size(px(10.))
                 .text_color(color(NODE_BORDER)),
         )
@@ -579,100 +457,19 @@ fn chevron(
         .left(px(-22.))
         .top_0()
         .bottom_0()
-        .when(live, |toggle| {
-            let note = note.to_string();
-            let heading = heading.to_string();
-            toggle
-                .cursor_pointer()
-                .hover(|style| style.bg(color(HOVER)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    match fold {
-                        Fold::Open => this.send(
-                            Action::Apply(kb_core::ops::Op::Compact {
-                                note: note.clone(),
-                                heading: Some(heading.clone()),
-                                summary: None,
-                            }),
-                            cx,
-                        ),
-                        Fold::Closed(number) => peek(this, &note, number, true),
-                        Fold::Peeked(number) => peek(this, &note, number, false),
-                    }
-                    if let Some(back) = back
-                        && !closed
-                    {
-                        let offset = this.sections.scroll.offset();
-                        this.sections.scroll.set_offset(point(offset.x, back));
-                    }
-                    cx.notify();
-                }))
-        });
-    toggle.into_any_element()
-}
-
-/// A compacted part opened to read: its blocks, set apart, under a line
-/// with the ways to hide it again or open it in the note for good.
-fn opened(
-    note: &str,
-    region: &Region,
-    items: Vec<AnyElement>,
-    read_only: bool,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let number = region.number;
-    let hide = {
-        let note = note.to_string();
-        small_button(
-            format!("hide-compacted-{number}"),
-            "Hide",
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                peek(this, &note, number, false);
-                cx.notify();
-            }),
-        )
-    };
-    let uncompact = (!read_only).then(|| {
-        let note = note.to_string();
-        small_button(
-            format!("uncompact-{number}"),
-            "Uncompact",
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                peek(this, &note, number, false);
-                this.send(
-                    Action::Apply(kb_core::ops::Op::Uncompact {
-                        note: note.clone(),
-                        which: number.to_string(),
-                    }),
-                    cx,
-                )
-            }),
-        )
-    });
-    div()
-        .id(SharedString::from(format!("compaction-{number}")))
-        .test_support()
-        .flex()
-        .flex_col()
-        .gap(px(14.))
-        .pl(px(14.))
-        .border_l_2()
-        .border_color(color(HAIRLINE))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(12.))
-                .text_color(color(MUTED))
-                .child(format!("Compacted · {}", plural(region.lines, "line", "lines")))
-                .child(div().flex_1())
-                .child(hide)
-                .children(uncompact),
-        )
-        .children(items)
+        .cursor_pointer()
+        .hover(|style| style.bg(color(HOVER)))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.send(
+                Action::Apply(kb_core::ops::Op::Compact {
+                    note: note.clone(),
+                    heading: Some(heading.clone()),
+                    summary: None,
+                }),
+                cx,
+            );
+        }))
         .into_any_element()
 }
 
@@ -701,15 +498,7 @@ fn small_button(
 
 /// The bar pinned over the note while you're scrolled into a section whose
 /// heading is out of sight: the heading, and its chevron.
-fn pinned_bar(
-    note: &str,
-    index: usize,
-    heading: &str,
-    fold: Fold,
-    read_only: bool,
-    back: Pixels,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
+fn pinned_bar(note: &str, index: usize, heading: &str, read_only: bool, cx: &mut Context<Workspace>) -> AnyElement {
     div()
         .id("pinned-heading")
         .test_support()
@@ -733,7 +522,7 @@ fn pinned_bar(
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(chevron(note, index, heading, fold, read_only, Some(back), cx))
+                .when(!read_only, |d| d.child(chevron(note, index, heading, true, cx)))
                 .child(
                     div()
                         .flex_1()
@@ -745,38 +534,175 @@ fn pinned_bar(
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .child(heading.to_string()),
-                )
-                .when(matches!(fold, Fold::Peeked(_)), |d| {
-                    d.child(div().text_size(px(12.)).text_color(color(MUTED)).child("Compacted"))
-                }),
+                ),
         )
         .into_any_element()
 }
 
-/// The line a compacted part leaves in its place. Clicking it opens the
-/// part to read; it stays compacted in the note.
-fn compacted_row(note: &str, region: &Region, cx: &mut Context<Workspace>) -> AnyElement {
-    let number = region.number;
-    let text = format!("{} compacted · click to show", plural(region.lines, "line", "lines"));
-    let note = note.to_string();
+/// Opens a pill of the open note to read, or closes it. Neither changes
+/// the note.
+fn toggle_pill(this: &mut Workspace, pill: &str) {
+    let Some(note) = this
+        .store
+        .with_state(|s| s.open_detail().map(|d| d.view.note.id.clone()))
+    else {
+        return;
+    };
+    let key = (note, pill.to_string());
+    if !this.sections.pills.remove(&key) {
+        this.sections.pills.insert(key);
+    }
+}
+
+/// A paragraph made only of pills: each one drawn as a pill to click.
+fn pill_row(note: &str, pills: &[(String, String)], sections: &Sections, cx: &mut Context<Workspace>) -> AnyElement {
     div()
-        .id(SharedString::from(format!("compacted-{number}")))
-        .test_support()
-        .role(Role::Button)
-        .aria_label(SharedString::from(text.clone()))
-        .px(px(10.))
-        .py(px(6.))
-        .rounded(px(6.))
-        .bg(color(CODE_FILL))
-        .text_size(px(12.))
-        .text_color(color(MUTED))
-        .cursor_pointer()
-        .hover(|style| style.bg(color(HOVER)))
-        .child(text)
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            peek(this, &note, number, true);
-            cx.notify();
+        .flex()
+        .flex_wrap()
+        .gap(px(8.))
+        .mt(px(4.))
+        .children(pills.iter().map(|(id, label)| {
+            let open = sections.is_open(note, id);
+            let pill = id.clone();
+            div()
+                .id(SharedString::from(format!("pill-{id}")))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(SharedString::from(label.clone()))
+                .aria_expanded(open)
+                .max_w_full()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded_full()
+                .border_1()
+                .border_color(color(if open { NODE_BORDER } else { CONTROL }))
+                .bg(color(CODE_FILL))
+                .text_size(px(13.))
+                .text_color(color(SOFT))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(HOVER)).text_color(color(TEXT)))
+                .child(
+                    svg()
+                        .path(icon(if open { "chevron-down" } else { "chevron-right" }))
+                        .flex_none()
+                        .size(px(10.))
+                        .text_color(color(MUTED)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(label.clone()),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    toggle_pill(this, &pill);
+                    cx.notify();
+                }))
         }))
+        .into_any_element()
+}
+
+/// An open pill: the text it points to, drawn under the block it's in, with
+/// the ways to close it or put the text back in the note. Pills inside it
+/// open the same way, one level at a time.
+fn pill_box(
+    state: &State,
+    detail: &Detail,
+    pill: &str,
+    depth: usize,
+    pictures: &HashMap<String, std::sync::Arc<Image>>,
+    sections: &Sections,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let note = detail.view.note.id.clone();
+    let read_only = state.read_only();
+    let close = {
+        let pill = pill.to_string();
+        small_button(
+            format!("close-pill-{pill}"),
+            "Close",
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                toggle_pill(this, &pill);
+                cx.notify();
+            }),
+        )
+    };
+    let uncompact = (!read_only).then(|| {
+        let (note, pill) = (note.clone(), pill.to_string());
+        small_button(
+            format!("uncompact-{pill}"),
+            "Uncompact",
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.sections.pills.remove(&(note.clone(), pill.clone()));
+                this.send(
+                    Action::Apply(kb_core::ops::Op::Uncompact {
+                        note: note.clone(),
+                        which: pill.clone(),
+                    }),
+                    cx,
+                )
+            }),
+        )
+    });
+    let mut items: Vec<AnyElement> = Vec::new();
+    match detail.compacted.get(pill) {
+        None => items.push(
+            div()
+                .text_size(px(13.))
+                .text_color(color(MUTED))
+                .child("The text this pill points to isn't in the vault.")
+                .into_any_element(),
+        ),
+        Some(text) => {
+            for (index, block) in crate::markdown::parse(text).iter().enumerate() {
+                items.push(if let Block::Attachment { name, caption } = block {
+                    super::attachments::figure(state, detail, name, caption.as_deref(), pictures, cx)
+                } else if let Some(pills) = crate::markdown::only_pills(block) {
+                    pill_row(&note, &pills, sections, cx)
+                } else {
+                    self::block(None, false, index, block, &[], cx)
+                });
+                if depth < DEEPEST {
+                    for inner in crate::markdown::pills_in(block) {
+                        if sections.is_open(&note, &inner) {
+                            items.push(pill_box(state, detail, &inner, depth + 1, pictures, sections, cx));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let lines = detail.compacted.get(pill).map_or(0, |t| t.lines().count());
+    div()
+        .id(SharedString::from(format!("pill-open-{pill}")))
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .pl(px(14.))
+        .border_l_2()
+        .border_color(color(HAIRLINE))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(12.))
+                .text_color(color(MUTED))
+                .child(format!("Compacted · {}", plural(lines, "line", "lines")))
+                .child(div().flex_1())
+                .child(close)
+                .children(uncompact),
+        )
+        .children(items)
         .into_any_element()
 }
 
@@ -851,18 +777,7 @@ fn footer(state: &State) -> impl IntoElement {
         .selected_row()
         .map(|row| row.summary.path.clone())
         .unwrap_or_default();
-    // The markers around compacted text aren't words of the note.
-    let words = state.open_detail().map(|d| {
-        d.view
-            .body
-            .lines()
-            .filter(|line| {
-                let line = line.trim();
-                line != kb_core::compact::COMPACT_START && line != kb_core::compact::COMPACT_END
-            })
-            .map(|line| line.split_whitespace().count())
-            .sum::<usize>()
-    });
+    let words = state.open_detail().map(|d| d.view.body.split_whitespace().count());
     let library = state.library.as_ref();
     let branch = library.and_then(|l| l.branch.clone());
     let changed = library.map_or(0, |l| l.uncommitted);
@@ -1040,18 +955,20 @@ fn text(
             font.style = FontStyle::Italic;
         }
         let link = span.link.clone();
-        let file = matches!(link, Some(Link::File(_)));
+        let file = matches!(link, Some(Link::File(_) | Link::Pill(_)));
         let base = if muted { MUTED } else { TEXT };
         if span.style.badge {
             font.weight = FontWeight::BOLD;
         }
         let ink = match &link {
             Some(Link::File(_)) if span.style.badge => WHITE,
-            Some(Link::File(_)) => base,
+            Some(Link::File(_) | Link::Pill(_)) => base,
             Some(_) => LINK,
             None => base,
         };
-        let fill = if let Some(Link::File(name)) = &link {
+        let fill = if let Some(Link::Pill(_)) = &link {
+            Some(color(CODE_FILL).into())
+        } else if let Some(Link::File(name)) = &link {
             Some(
                 color(if span.style.badge {
                     super::attachments::badge_fill(kb_core::AttachmentKind::of(name))
@@ -1117,6 +1034,14 @@ fn text(
                 Target::Link(Link::Note(title)) => {
                     if let Some(workspace) = workspace.upgrade() {
                         workspace.update(cx, |this, cx| this.send(Action::Follow(title.clone()), cx));
+                    }
+                }
+                Target::Link(Link::Pill(pill)) => {
+                    if let Some(workspace) = workspace.upgrade() {
+                        workspace.update(cx, |this, cx| {
+                            toggle_pill(this, pill);
+                            cx.notify();
+                        });
                     }
                 }
                 Target::Thread(thread) => {

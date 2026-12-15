@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, header};
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, HeadlessAppContext, Window, point, px, size};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, HeadlessAppContext, Role, Window, point, px, size};
 use http_body_util::BodyExt;
 use image::{Rgba, RgbaImage};
 use kb_app::backend::{Backend, Reply};
@@ -166,6 +166,7 @@ impl Transport for Fetch {
 struct Screen<'a> {
     cx: &'a mut HeadlessAppContext,
     window: AnyWindowHandle,
+    workspace: Entity<Workspace>,
     prefix: &'static str,
 }
 
@@ -204,6 +205,12 @@ impl Screen<'_> {
                 act(window, cx);
             })
             .unwrap();
+    }
+
+    /// Sends an action to the app, as a button would.
+    fn send(&mut self, action: kb_app::model::Action) {
+        let workspace = self.workspace.clone();
+        self.cx.update(|cx| workspace.update(cx, |w, cx| w.send(action, cx)));
     }
 
     fn click(&mut self, id: &'static str) {
@@ -274,14 +281,22 @@ fn context() -> HeadlessAppContext {
     cx
 }
 
-fn open(cx: &mut HeadlessAppContext, backend: Arc<dyn Backend>, runtime: &tokio::runtime::Runtime) -> AnyWindowHandle {
+fn open(
+    cx: &mut HeadlessAppContext,
+    backend: Arc<dyn Backend>,
+    runtime: &tokio::runtime::Runtime,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     let handle = runtime.handle().clone();
-    cx.open_window(size(px(1280.), px(800.)), |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(backend, kb_app::spawn_on(&handle), window, cx));
-        cx.new(|cx| gpui_kit::base::Root::new(cx.new(|cx| ui::Shell::new(workspace, cx)), window, cx))
-    })
-    .expect("open an offscreen window")
-    .into()
+    let mut opened = None;
+    let window = cx
+        .open_window(size(px(1280.), px(800.)), |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(backend, kb_app::spawn_on(&handle), window, cx));
+            opened = Some(workspace.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(cx.new(|cx| ui::Shell::new(workspace, cx)), window, cx))
+        })
+        .expect("open an offscreen window")
+        .into();
+    (window, opened.expect("the workspace"))
 }
 
 /// The walk through the app that both runs take, shooting each screen.
@@ -295,19 +310,78 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     });
     screen.shoot(snapshots, "note");
 
-    // A heading's chevron compacts its section to one line, and the line
-    // opens it again.
+    // A heading's chevron compacts its section into a pill at the bottom
+    // of the note, and clicking the pill opens it in place.
     screen.click("compact-2");
-    screen.until("the compacted section", |window, _| {
-        window.try_find("compacted-1").is_some()
+    let mut pill = None;
+    screen.until("the pill", |window, _| {
+        pill = window
+            .find_all_by_role(Role::Button)
+            .into_iter()
+            .filter_map(|e| e.path().last().cloned())
+            .find(|id| format!("{id:?}").contains("\"pill-"));
+        pill.is_some()
     });
+    let pill = pill.unwrap();
     screen.shoot(snapshots, "note-compacted");
-    screen.click("compacted-1");
-    screen.until("the part to show", |window, _| window.try_find("compacted-1").is_none());
+    screen.act(|window, cx| window.click(pill.clone(), cx));
+    screen.until("the pill to open", |window, _| {
+        window
+            .try_find(pill.clone())
+            .is_some_and(|p| p.expanded() == Some(true))
+    });
     screen.shoot(snapshots, "note-compacted-open");
-    screen.click("uncompact-1");
-    screen.until("the section to open for good", |window, _| {
-        window.try_find("compaction-1").is_none()
+    screen.act(|window, cx| window.click(pill.clone(), cx));
+    screen.until("the pill to close", |window, _| {
+        window
+            .try_find(pill.clone())
+            .is_some_and(|p| p.expanded() == Some(false))
+    });
+    // Compacting the whole note takes that pill inside a new one; both open
+    // in place, one inside the other.
+    screen.click("compact-note");
+    let mut outer = None;
+    screen.until("the pill for everything", |window, _| {
+        outer = window
+            .find_all_by_role(Role::Button)
+            .into_iter()
+            .filter_map(|e| e.path().last().cloned())
+            .find(|id| format!("{id:?}").contains("\"pill-") && *id != pill);
+        outer.is_some() && window.try_find(pill.clone()).is_none()
+    });
+    let outer = outer.unwrap();
+    screen.act(|window, cx| window.click(outer.clone(), cx));
+    screen.until("the earlier pill inside", |window, _| {
+        window.try_find(pill.clone()).is_some()
+    });
+    // It's at the end of everything compacted, below the fold.
+    screen.act(|window, cx| {
+        window.scroll(
+            "note-scroll",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+            cx,
+        )
+    });
+    screen.until("the earlier pill in view", |window, _| {
+        window.try_find(pill.clone()).is_some_and(|p| p.visible())
+    });
+    screen.act(|window, cx| window.click(pill.clone(), cx));
+    screen.until("the earlier pill open", |window, _| {
+        window
+            .try_find(pill.clone())
+            .is_some_and(|p| p.expanded() == Some(true))
+    });
+    screen.shoot(snapshots, "note-compacted-nested");
+    // The note goes back to how it was before either compacting.
+    screen.send(kb_app::model::Action::Apply(kb_core::ops::Op::Restore {
+        note: "Sync engine design".into(),
+        at: "HEAD~2".into(),
+    }));
+    screen.until("the section back in the note", |window, _| {
+        window.try_find(pill.clone()).is_none()
+            && window
+                .try_find("compact-2")
+                .is_some_and(|c| c.label() == Some("Compact Commit flow"))
     });
 
     screen.click("copy-button");
@@ -634,10 +708,11 @@ fn screens_match_their_snapshots() {
         settle(&vault);
         let mut cx = context();
         let backend = Arc::new(LocalBackend::new(vault, Actor::Human("jeff".into())));
-        let window = open(&mut cx, backend, &runtime);
+        let (window, workspace) = open(&mut cx, backend, &runtime);
         let mut screen = Screen {
             cx: &mut cx,
             window,
+            workspace: workspace.clone(),
             prefix: "desktop",
         };
         walk(&mut screen, &mut snapshots, true);
@@ -652,6 +727,7 @@ fn screens_match_their_snapshots() {
         let mut screen = Screen {
             cx: &mut cx,
             window: welcome,
+            workspace,
             prefix: "desktop",
         };
         screen.shoot(&mut snapshots, "welcome");
@@ -677,10 +753,11 @@ fn screens_match_their_snapshots() {
         };
         let mut cx = context();
         let backend = Arc::new(RemoteBackend::new(Fetch { router }));
-        let window = open(&mut cx, backend, &runtime);
+        let (window, workspace) = open(&mut cx, backend, &runtime);
         let mut screen = Screen {
             cx: &mut cx,
             window,
+            workspace,
             prefix: "web",
         };
         walk(&mut screen, &mut snapshots, false);

@@ -51,7 +51,7 @@ pub enum Op {
         index: usize,
     },
     /// Compacts the section under a heading, or with none everything so
-    /// far, behind an optional summary.
+    /// far, into a pill that says the summary (or the heading).
     Compact {
         note: String,
         #[serde(default)]
@@ -59,7 +59,7 @@ pub enum Op {
         #[serde(default)]
         summary: Option<String>,
     },
-    /// Opens a compacted part again, by its number or its heading.
+    /// Puts a pill's text back where the pill is, by its id or its label.
     Uncompact {
         note: String,
         which: String,

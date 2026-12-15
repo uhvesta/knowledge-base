@@ -2091,56 +2091,103 @@ fn the_sidebars_plus_makes_a_note(cx: &mut TestAppContext) {
     app.until_open(cx, "Sidebar idea");
 }
 
+/// The id of the first pill in a note's file.
+fn first_pill(text: &str) -> String {
+    kb_core::compact::pills(text)
+        .first()
+        .map(|p| p.id.clone())
+        .unwrap_or_else(|| panic!("no pill in {text}"))
+}
+
 #[gpui_kit::test]
-fn a_headings_chevron_compacts_its_section_and_opens_it_again(cx: &mut TestAppContext) {
+fn a_headings_chevron_compacts_its_section_into_a_pill_that_opens_in_place(cx: &mut TestAppContext) {
     let app = open(cx);
     app.act(cx, |window, cx| window.click("compact-2", cx));
-    app.until_file(cx, "Sync engine design", "## Commit flow\n\n<!-- kb:compacted -->\n");
-    app.until(cx, "the compacted line", |window, _| {
-        window.try_find("compacted-1").is_some() && window.find("compact-2").expanded() == Some(false)
+    app.until_file(cx, "Sync engine design", "|Commit flow}}");
+    let text = app.file("Sync engine design");
+    assert!(!text.contains("## Commit flow"), "{text}");
+    assert!(text.trim_end().ends_with("|Commit flow}}"), "{text}");
+    let id = first_pill(&text);
+    app.until(cx, "the pill, closed", |window, _| {
+        window
+            .try_find(format!("pill-{id}"))
+            .is_some_and(|p| p.expanded() == Some(false))
+            && window
+                .try_find("compact-2")
+                .is_none_or(|c| c.label() != Some("Compact Commit flow"))
     });
-    // The line it leaves shows the part to read; the note keeps it
-    // compacted.
-    app.act(cx, |window, cx| window.click("compacted-1", cx));
-    app.until(cx, "the part to show", |window, _| {
-        window.try_find("compacted-1").is_none()
-            && window.find("compact-2").expanded() == Some(true)
-            && window.try_find("uncompact-1").is_some()
+    // Clicking the pill opens its text in place; the note keeps the pill.
+    app.act(cx, |window, cx| window.click(format!("pill-{id}"), cx));
+    app.until(cx, "the pill, open", |window, _| {
+        window.try_find(format!("pill-open-{id}")).is_some()
+            && window.find(format!("pill-{id}")).expanded() == Some(true)
     });
-    assert!(app.file("Sync engine design").contains("kb:compacted"));
-    // Its chevron hides it again, and so does Hide.
-    app.act(cx, |window, cx| window.click("compact-2", cx));
-    app.until(cx, "the part to close", |window, _| {
-        window.try_find("compacted-1").is_some()
+    assert!(app.file("Sync engine design").contains(&format!("{{{{compacted:{id}|")));
+    // Clicking it again closes it, and so does Close.
+    app.act(cx, |window, cx| window.click(format!("pill-{id}"), cx));
+    app.until(cx, "the pill to close", |window, _| {
+        window.try_find(format!("pill-open-{id}")).is_none()
     });
-    app.act(cx, |window, cx| window.click("compacted-1", cx));
-    app.act(cx, |window, cx| window.click("hide-compacted-1", cx));
-    app.until(cx, "the part to close", |window, _| {
-        window.try_find("compacted-1").is_some()
+    app.act(cx, |window, cx| window.click(format!("pill-{id}"), cx));
+    app.act(cx, |window, cx| window.click(format!("close-pill-{id}"), cx));
+    app.until(cx, "the pill to close", |window, _| {
+        window.try_find(format!("pill-open-{id}")).is_none()
     });
-    // Uncompact puts the text back in the note.
-    app.act(cx, |window, cx| window.click("compacted-1", cx));
-    app.act(cx, |window, cx| window.click("uncompact-1", cx));
-    app.until(cx, "the section to open for good", |window, _| {
-        window.try_find("compaction-1").is_none() && window.find("compact-2").expanded() == Some(true)
+    // Uncompact puts the text back where the pill was.
+    app.act(cx, |window, cx| window.click(format!("pill-{id}"), cx));
+    app.act(cx, |window, cx| window.click(format!("uncompact-{id}"), cx));
+    app.until(cx, "the note to have it back", |_, _| {
+        let text = app.file("Sync engine design");
+        text.contains("## Commit flow") && !text.contains("{{compacted:")
     });
-    app.until(cx, "the note to keep it open", |_, _| {
-        !app.file("Sync engine design").contains("compacted")
+    app.until(cx, "the pill gone", |window, _| {
+        window.try_find(format!("pill-{id}")).is_none()
     });
 }
 
 #[gpui_kit::test]
-fn compacting_the_note_hides_it_all_behind_its_summary_and_new_writing_follows(cx: &mut TestAppContext) {
+fn compacting_the_whole_note_puts_earlier_pills_inside_the_new_one(cx: &mut TestAppContext) {
     let app = open(cx);
-    app.act(cx, |window, cx| window.click("compact-note", cx));
-    app.until_file(cx, "Sync engine design", "<!-- kb:compacted -->");
-    app.until(cx, "the whole note compacted", |window, _| {
-        window.try_find("compacted-1").is_some() && window.try_find("compact-2").is_none()
-    });
-    // An agent's summary shows above it, and new writing below it.
+    // An agent compacts a section first, with a summary.
     app.vault()
-        .compact("Sync engine design", None, Some("Commits go through one queue."))
+        .compact(
+            "Sync engine design",
+            Some("Commit flow"),
+            Some("Commits go through one queue."),
+        )
         .unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    let inner = first_pill(&app.file("Sync engine design"));
+    app.until(cx, "the agent's pill", |window, _| {
+        window
+            .try_find(format!("pill-{inner}"))
+            .is_some_and(|p| p.label() == Some("Commits go through one queue."))
+    });
+    app.act(cx, |window, cx| window.click("compact-note", cx));
+    app.until(cx, "one pill for everything", |_, _| {
+        kb_core::compact::pills(&app.file("Sync engine design"))
+            .first()
+            .is_some_and(|p| p.id != inner)
+    });
+    let outer = first_pill(&app.file("Sync engine design"));
+    app.until(cx, "only the new pill", |window, _| {
+        window.try_find(format!("pill-{outer}")).is_some() && window.try_find(format!("pill-{inner}")).is_none()
+    });
+    // Opening the new pill shows the earlier one inside it, still closed,
+    // and that one opens inside it in turn.
+    app.act(cx, |window, cx| window.click(format!("pill-{outer}"), cx));
+    app.until(cx, "the inner pill", |window, _| {
+        window
+            .try_find(format!("pill-{inner}"))
+            .is_some_and(|p| p.expanded() == Some(false))
+    });
+    app.act(cx, |window, cx| window.click(format!("pill-{inner}"), cx));
+    app.until(cx, "the inner pill, open", |window, _| {
+        window.try_find(format!("pill-open-{inner}")).is_some()
+    });
+    // New writing goes in the note, the pill stays where it is.
     app.vault()
         .append("Sync engine design", "Next", "Try two queues.")
         .unwrap();
@@ -2148,18 +2195,8 @@ fn compacting_the_note_hides_it_all_behind_its_summary_and_new_writing_follows(c
         workspace.send(kb_app::model::Action::VaultChanged, cx)
     });
     app.until_file(cx, "Sync engine design", "Try two queues.");
-    app.until(cx, "the note still compacted", |window, _| {
-        window.try_find("compacted-1").is_some()
-    });
     let text = app.file("Sync engine design");
-    assert!(
-        text.contains("> **Compacted:** Commits go through one queue."),
-        "{text}"
-    );
-    assert!(
-        text.contains("<!-- kb:/compacted -->\n\n## Next\n\nTry two queues."),
-        "{text}"
-    );
+    assert!(text.contains("|Compacted}}\n\n## Next\n\nTry two queues."), "{text}");
 }
 
 #[gpui_kit::test]
@@ -2187,10 +2224,11 @@ fn a_bar_over_the_note_pins_the_heading_youre_scrolled_into(cx: &mut TestAppCont
             .try_find("pinned-heading")
             .is_some_and(|h| h.label().is_some_and(|l| l == "Commit flow"))
     });
-    // Its chevron compacts the section and scrolls back to the heading.
+    // Its chevron compacts the section into a pill.
     app.act(cx, |window, cx| window.click("pinned-compact", cx));
-    app.until_file(cx, "Sync engine design", "## Commit flow\n\n<!-- kb:compacted -->\n");
-    app.until(cx, "the heading back in view", |window, _| {
-        window.try_find("pinned-heading").is_none() && window.try_find("compacted-1").is_some()
+    app.until_file(cx, "Sync engine design", "|Commit flow}}");
+    let id = first_pill(&app.file("Sync engine design"));
+    app.until(cx, "the pill in place of the section", |window, _| {
+        window.try_find("pinned-heading").is_none() && window.try_find(format!("pill-{id}")).is_some()
     });
 }

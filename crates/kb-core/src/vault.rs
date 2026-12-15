@@ -1,6 +1,7 @@
 //! A vault: a folder of markdown notes, its `.kb/` folder and its git
 //! history. The files are the truth; everything else is computed from them.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -348,7 +349,9 @@ impl Vault {
         match note {
             Some(n) => {
                 let files = attachments_dir(&n.summary.id);
-                self.history.log_any(&[n.summary.path.as_str(), files.as_str()], limit)
+                let compacted = format!("{}/{}", compact::COMPACTED_DIR, n.summary.id);
+                self.history
+                    .log_any(&[n.summary.path.as_str(), files.as_str(), compacted.as_str()], limit)
             }
             None => self.history.log(None, limit),
         }
@@ -799,18 +802,18 @@ impl Vault {
         self.change_todos(query, "remove", Some(index), |note| note.remove_todo(index))
     }
 
-    /// Compacts part of a note the way a chat compacts its history: the
-    /// section under `heading`, or with no heading everything so far, goes
-    /// out of sight behind an optional summary. The text stays in the note,
-    /// and new writing goes after it. Compacting a compacted part again
-    /// changes its summary.
+    /// Compacts part of a note into a pill: the section under `heading`,
+    /// or with no heading everything so far, moves out of the note into a
+    /// file kept beside it, and a pill at the bottom of the note points to
+    /// it. The pill says `summary`, or the heading. Compacting everything
+    /// takes earlier pills along, so pills end up inside pills.
     pub fn compact(&self, query: &str, heading: Option<&str>, summary: Option<&str>) -> Result<Change, Error> {
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         self.check_open(&stored)?;
         let title = stored.summary.title.clone();
-        let body = compact::compact(stored.note.body(), heading, summary, &title).map_err(|error| match error {
+        let cut = compact::cut(stored.note.body(), heading, &title).map_err(|error| match error {
             CompactError::NoHeading(headings) if headings.is_empty() => Error::Invalid(format!(
                 "{title} has no headings. Leave the heading out to compact the whole note."
             )),
@@ -819,56 +822,156 @@ impl Vault {
                 heading.unwrap_or_default().trim(),
                 headings.join(", ")
             )),
-            CompactError::Empty => Error::Invalid(match heading {
+            CompactError::Empty | CompactError::NoPill(_) => Error::Invalid(match heading {
                 Some(heading) => format!("\"{}\" in {title} has nothing under it to compact.", heading.trim()),
                 None => format!("{title} has nothing to compact."),
             }),
-            CompactError::Inside(part) => Error::Invalid(format!(
-                "\"{}\" in {title} is inside compacted part {}. Uncompact that first.",
-                heading.unwrap_or_default().trim(),
-                part.name()
-            )),
-            CompactError::NoCompaction(_) => Error::Invalid(format!("{title} has nothing compacted.")),
         })?;
-        if body == stored.note.body() {
-            return Ok(Change::unchanged(stored));
+        let heap = self.compacted_of(&stored)?;
+        let id = loop {
+            let id = crate::clock::new_id().to_lowercase()[20..].to_string();
+            if !heap.contains_key(&id) && compact::find(stored.note.body(), &id).is_none() {
+                break id;
+            }
+        };
+        let label = summary
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| cut.heading.clone())
+            .unwrap_or_else(|| "Compacted".to_string());
+        stored
+            .note
+            .set_body(compact::place(&cut.body, &compact::token(&id, &label)));
+        let relative = compact::path(&stored.summary.id, &id);
+        if !self.dry_run {
+            self.write_aside(&relative, &cut.text)?;
         }
-        stored.note.set_body(body);
         let event = self.event(&stored, EventKind::Edited { title: title.clone() });
-        let message = match heading {
-            Some(heading) => format!("compact: {title} ({})", heading.trim()),
+        let message = match &cut.heading {
+            Some(heading) => format!("compact: {title} ({heading})"),
             None => format!("compact: {title}"),
         };
-        self.save(stored, None, vec![event], &message)
+        self.save_with(stored, None, vec![event], &message, vec![relative])
     }
 
-    /// Opens a compacted part again, named by its number or its heading:
-    /// its text goes back in place, and its summary goes.
+    /// Puts a pill's text back where the pill is, by its id or its label,
+    /// and drops the file that kept it. A pill inside another pill opens
+    /// back into that one's text.
     pub fn uncompact(&self, query: &str, which: &str) -> Result<Change, Error> {
         let _lock = self.lock()?;
         let mut stored = self.resolve(query)?;
         self.check_write(&stored)?;
         self.check_open(&stored)?;
         let title = stored.summary.title.clone();
-        let body = compact::uncompact(stored.note.body(), which).map_err(|error| match error {
-            CompactError::NoCompaction(parts) if parts.is_empty() => {
-                Error::Invalid(format!("{title} has nothing compacted."))
-            }
-            CompactError::NoCompaction(parts) => Error::Invalid(format!(
-                "{title} has no compacted part \"{}\". Its compacted parts: {}.",
-                which.trim(),
-                parts.iter().map(|part| part.name()).collect::<Vec<_>>().join(", ")
-            )),
-            _ => Error::Invalid(format!("{title} has nothing compacted.")),
+        let heap = self.compacted_of(&stored)?;
+        let (host, pill) = self.locate(&stored, &heap, which)?;
+        let content = heap.get(&pill.id).ok_or_else(|| {
+            Error::Invalid(format!(
+                "The text of {title}'s pill \"{}\" isn't in the vault any more.",
+                pill.label
+            ))
         })?;
-        stored.note.set_body(body);
+        let mut files = Vec::new();
+        match &host {
+            None => stored
+                .note
+                .set_body(compact::restore(stored.note.body(), &pill, content)),
+            Some(parent) => {
+                let relative = compact::path(&stored.summary.id, parent);
+                if !self.dry_run {
+                    self.write_aside(&relative, &compact::restore(&heap[parent], &pill, content))?;
+                }
+                files.push(relative);
+            }
+        }
+        let relative = compact::path(&stored.summary.id, &pill.id);
+        if !self.dry_run {
+            let full = self.root.join(&relative);
+            fs::remove_file(&full).map_err(|source| Error::Io { path: full, source })?;
+        }
+        files.push(relative);
         let event = self.event(&stored, EventKind::Edited { title: title.clone() });
-        self.save(
-            stored,
-            None,
-            vec![event],
-            &format!("uncompact: {title} ({})", which.trim()),
-        )
+        let message = format!("uncompact: {title} ({})", pill.label);
+        self.save_with(stored, None, vec![event], &message, files)
+    }
+
+    /// The text a pill points to, by its id or its label, one level down:
+    /// pills inside it stay pills.
+    pub fn expand(&self, query: &str, which: &str) -> Result<(compact::Pill, String), Error> {
+        let stored = self.resolve(query)?;
+        let heap = self.compacted_of(&stored)?;
+        let (_, pill) = self.locate(&stored, &heap, which)?;
+        let text = heap.get(&pill.id).cloned().ok_or_else(|| {
+            Error::Invalid(format!(
+                "The text of {}'s pill \"{}\" isn't in the vault any more.",
+                stored.summary.title, pill.label
+            ))
+        })?;
+        Ok((pill, text))
+    }
+
+    /// The text each of a note's pills points to, by pill id.
+    pub fn compacted_of(&self, stored: &StoredNote) -> Result<BTreeMap<String, String>, Error> {
+        let dir = self.root.join(compact::COMPACTED_DIR).join(&stored.summary.id);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(source) => return Err(Error::Io { path: dir, source }),
+        };
+        let mut out = BTreeMap::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".md") else { continue };
+            let path = entry.path();
+            let text = fs::read_to_string(&path).map_err(|source| Error::Io { path, source })?;
+            out.insert(id.to_string(), text);
+        }
+        Ok(out)
+    }
+
+    /// Finds a pill in a note, or inside one of its pills: where it is
+    /// (`None` for the note itself, or the id of the pill holding it) and
+    /// the pill.
+    fn locate(
+        &self,
+        stored: &StoredNote,
+        heap: &BTreeMap<String, String>,
+        which: &str,
+    ) -> Result<(Option<String>, compact::Pill), Error> {
+        if let Some(pill) = compact::find(stored.note.body(), which) {
+            return Ok((None, pill));
+        }
+        for (id, text) in heap {
+            if let Some(pill) = compact::find(text, which) {
+                return Ok((Some(id.clone()), pill));
+            }
+        }
+        let title = &stored.summary.title;
+        let all = compact::pills(stored.note.body());
+        Err(Error::Invalid(if all.is_empty() && heap.is_empty() {
+            format!("{title} has nothing compacted.")
+        } else {
+            format!(
+                "{title} has no pill \"{}\". Its pills: {}.",
+                which.trim(),
+                all.iter()
+                    .map(|p| format!("{} ({})", p.id, p.label))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }))
+    }
+
+    fn write_aside(&self, relative: &str, text: &str) -> Result<(), Error> {
+        let full = self.root.join(relative);
+        if let Some(dir) = full.parent() {
+            fs::create_dir_all(dir).map_err(|source| Error::Io {
+                path: dir.to_path_buf(),
+                source,
+            })?;
+        }
+        write(&full, &format!("{}\n", text.trim_matches('\n')))
     }
 
     fn change_todos(
@@ -1064,9 +1167,16 @@ impl Vault {
         let restored = summarize(&stored.summary.path, note)?;
         // The files it had then come back too, as they were; ones attached
         // since stay.
-        let folder = attachments_dir(&stored.summary.id);
+        let folders = [
+            attachments_dir(&stored.summary.id),
+            format!("{}/{}", compact::COMPACTED_DIR, stored.summary.id),
+        ];
         let mut files = Vec::new();
-        for (path, bytes) in self.history.files_under(&full_rev, &folder)? {
+        let then = folders
+            .iter()
+            .map(|folder| self.history.files_under(&full_rev, folder))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (path, bytes) in then.into_iter().flatten() {
             let full = self.root.join(&path);
             if fs::read(&full).ok().as_deref() == Some(bytes.as_slice()) {
                 continue;

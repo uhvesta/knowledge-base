@@ -50,13 +50,6 @@ pub(crate) enum Command {
         /// Show the note as it was at this commit.
         #[arg(long, value_name = "COMMIT")]
         at: Option<String>,
-        /// Include compacted parts in full. Without it each one shows as
-        /// its summary and a line that says how to read it.
-        #[arg(long, conflicts_with = "compacted")]
-        full: bool,
-        /// Print only one compacted part's text, by its number or heading.
-        #[arg(long, value_name = "NUMBER|HEADING")]
-        compacted: Option<String>,
     },
     /// List notes, optionally filtered. Archived notes show only with
     /// --status archived.
@@ -85,29 +78,37 @@ pub(crate) enum Command {
     Archive { note: String },
     /// Take a note out of the archive, back to the status it had before.
     Unarchive { note: String },
-    /// Compact part of a note, the way a chat compacts its history: the
-    /// section under a heading, or with no heading everything so far, goes
-    /// out of sight behind a summary, and new writing goes after it. The
-    /// text stays in the note: `kb show` prints the summary and a pointer,
-    /// `kb show --compacted N` reads it, and `kb uncompact` brings it back.
-    /// Compacting a compacted part again changes its summary.
+    /// Compact part of a note into a pill: the section under a heading,
+    /// or with no heading everything so far, moves out of the note and is
+    /// kept aside, and a pill like `{{compacted:a3f9c2|summary}}` at the
+    /// bottom of the note points to it. Move the pill anywhere in the note.
+    /// `kb expand` reads what's behind it, and `kb uncompact` puts it back.
     #[command(alias = "fold")]
     Compact {
         note: String,
         /// The heading whose section to compact. Leave it out to compact
-        /// everything in the note so far.
+        /// everything in the note so far, earlier pills included.
         heading: Option<String>,
-        /// What the compacted text held: decisions, numbers, open questions
-        /// and where to look. `-` reads it from stdin.
+        /// What the pill says: what the compacted text held, such as
+        /// decisions, numbers and open questions. `-` reads it from stdin.
+        /// Without it the pill says the heading.
         #[arg(long, short)]
         summary: Option<String>,
     },
-    /// Open a compacted part again, by its number or its heading.
+    /// Print the text behind a pill, by its id or its label. Pills inside
+    /// it stay closed: expand them one at a time.
+    #[command(alias = "open")]
+    Expand {
+        note: String,
+        #[arg(value_name = "PILL")]
+        pill: String,
+    },
+    /// Put a pill's text back where the pill is, by its id or its label.
     #[command(alias = "unfold")]
     Uncompact {
         note: String,
-        #[arg(value_name = "NUMBER|HEADING")]
-        which: String,
+        #[arg(value_name = "PILL")]
+        pill: String,
     },
     /// Add or remove tags.
     #[command(subcommand)]

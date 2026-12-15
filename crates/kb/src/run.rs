@@ -2,7 +2,6 @@
 
 use std::io::Read;
 
-use kb_core::Compaction;
 use kb_core::compact;
 use kb_core::{
     Actor, Change, Commit, Error, Filter, Graph, Handoff, NewNote, Place, Placement, Thread, ThreadState, TreeNode,
@@ -210,12 +209,7 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
             unreachable!("handled before opening a vault")
         }
         Command::New(args) => change(vault.create(new_note(args)?)?, json, "Created"),
-        Command::Show {
-            note,
-            at,
-            full,
-            compacted,
-        } => show(vault, note, at.as_deref(), *full, compacted.as_deref(), json)?,
+        Command::Show { note, at } => show(vault, note, at.as_deref(), json)?,
         Command::Ls { status, kind, tag } => {
             let notes = vault.list(&Filter {
                 status: *status,
@@ -270,7 +264,15 @@ fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliErr
                 "Compacted",
             )
         }
-        Command::Uncompact { note, which } => change(vault.uncompact(note, which)?, json, "Uncompacted"),
+        Command::Expand { note, pill } => {
+            let (pill, text) = vault.expand(note, pill)?;
+            if json {
+                output::json(&json!({ "pill": pill, "text": text }));
+            } else {
+                print!("{text}");
+            }
+        }
+        Command::Uncompact { note, pill } => change(vault.uncompact(note, pill)?, json, "Uncompacted"),
         Command::Todo(TodoCommand::Ls { note }) => {
             let stored = vault.resolve(note)?;
             let todos = stored.note.todos();
@@ -668,14 +670,7 @@ fn commits(commits: &[Commit], json: bool) {
     }
 }
 
-fn show(
-    vault: &Vault,
-    query: &str,
-    at: Option<&str>,
-    full: bool,
-    compacted: Option<&str>,
-    json: bool,
-) -> Result<(), CliError> {
+fn show(vault: &Vault, query: &str, at: Option<&str>, json: bool) -> Result<(), CliError> {
     if let Some(rev) = at {
         let stored = vault.resolve(query)?;
         let text = vault.note_at(&stored, rev)?.ok_or_else(|| Error::NotFound {
@@ -688,63 +683,34 @@ fn show(
         }
         return Ok(());
     }
-    let mut stored = vault.resolve(query)?;
-    let title = stored.summary.title.clone();
-    let parts = compact::compactions(stored.note.body());
-    if let Some(which) = compacted {
-        let part = compact::find(stored.note.body(), which).map_err(|_| {
-            Error::Invalid(if parts.is_empty() {
-                format!("{title} has nothing compacted.")
-            } else {
-                format!(
-                    "{title} has no compacted part \"{}\". Its compacted parts: {}.",
-                    which.trim(),
-                    parts.iter().map(Compaction::name).collect::<Vec<_>>().join(", ")
-                )
-            })
-        })?;
-        let text = part.text(stored.note.body()).to_string();
-        if json {
-            output::json(&json!({ "note": stored.summary, "compaction": part, "text": text }));
-        } else {
-            println!("{text}");
-        }
-        return Ok(());
-    }
-    let short = (!full).then(|| pointers(&title, stored.note.body()));
+    let stored = vault.resolve(query)?;
+    let pills = compact::pills(stored.note.body());
     if json {
-        let mut view = vault.view(query)?;
-        if let Some(short) = short {
-            view.body = short;
-        }
+        let view = vault.view(query)?;
         let files = vault.attachments(&view.note.id)?;
         let mut value = serde_json::to_value(&view).unwrap_or_default();
         if let Some(map) = value.as_object_mut() {
             map.insert("attachments".into(), serde_json::to_value(&files).unwrap_or_default());
-            map.insert("compactions".into(), json!(parts));
+            map.insert("pills".into(), json!(pills));
         }
         output::json(&value);
     } else {
-        if let Some(short) = short {
-            stored.note.set_body(short);
-        }
         print!("{}", stored.note.to_markdown());
+        // Pills stay closed. Say once how to open one, where it won't mix
+        // into the note's text.
+        if let Some(pill) = pills.first() {
+            eprintln!(
+                "[{} compacted: read what's behind a pill with `kb expand \"{}\" {}`.]",
+                match pills.len() {
+                    1 => "1 pill is".to_string(),
+                    n => format!("{n} pills are"),
+                },
+                stored.summary.title,
+                pill.id
+            );
+        }
     }
     Ok(())
-}
-
-/// A note's text with each compacted part's text down to one line that
-/// says what's there and how to read it.
-fn pointers(title: &str, body: &str) -> String {
-    compact::shorten(body, |part| {
-        format!(
-            "[compacted #{}: {} {} hidden. Read them with `kb show \"{title}\" --compacted {}`.]",
-            part.number,
-            part.lines,
-            if part.lines == 1 { "line" } else { "lines" },
-            part.number
-        )
-    })
 }
 
 fn print_graph(graph: &Graph) {

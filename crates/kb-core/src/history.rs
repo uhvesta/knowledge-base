@@ -306,11 +306,13 @@ impl History {
 #[cfg(feature = "git")]
 /// Keeps `.kb/` (the event and comment logs, which only grow) as `head`
 /// has it, so undoing a change never takes lines out of a log or trips on
-/// lines appended since. Attachments, which live in `.kb/` too, undo like
-/// notes, so undoing a removal brings the file back.
+/// lines appended since. Attachments and compacted text, which live in
+/// `.kb/` too, undo like notes, so undoing a removal brings the file back.
 fn keep_logs(index: &mut git2::Index, head: &git2::Commit<'_>) -> Result<(), Error> {
     let fail = Error::git("work out the undo");
-    let in_logs = |path: &[u8]| path.starts_with(b".kb/") && !path.starts_with(b".kb/attachments/");
+    let in_logs = |path: &[u8]| {
+        path.starts_with(b".kb/") && !path.starts_with(b".kb/attachments/") && !path.starts_with(b".kb/compacted/")
+    };
     let conflicted: Vec<Vec<u8>> = index
         .conflicts()
         .map_err(fail)?

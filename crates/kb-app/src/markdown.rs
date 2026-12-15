@@ -22,6 +22,9 @@ pub enum Link {
     /// A `[[name.ext]]`: a file attached to the note.
     File(String),
     Url(String),
+    /// A `{{compacted:id|label}}` pill: compacted text, kept aside, that
+    /// opens in place on a click.
+    Pill(String),
 }
 
 /// A run of text with one style.
@@ -337,7 +340,7 @@ impl Builder {
     }
 
     fn flush(&mut self) {
-        let spans = std::mem::take(&mut self.spans);
+        let spans = split_pills(std::mem::take(&mut self.spans));
         if spans.iter().all(|span| span.text.trim().is_empty()) {
             self.first = None;
             return;
@@ -559,6 +562,99 @@ fn whole_lines(body: &str, range: Range<usize>) -> Range<usize> {
     start..end.max(start)
 }
 
+/// Spans with each `{{compacted:id|label}}` in their text made a pill
+/// span of its own, which shows its label. The label may have been split
+/// into styled runs; the pill shows its plain words.
+fn split_pills(spans: Vec<Span>) -> Vec<Span> {
+    if !spans.iter().any(|s| s.text.contains("{{compacted:")) {
+        return spans;
+    }
+    let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+    // Code and links keep what they say, pill or not.
+    let mut kept = Vec::new();
+    let mut at = 0;
+    for span in &spans {
+        if span.style.code || span.link.is_some() {
+            kept.push(at..at + span.text.len());
+        }
+        at += span.text.len();
+    }
+    let pills: Vec<_> = kb_core::compact::pills(&text)
+        .into_iter()
+        .filter(|p| !kept.iter().any(|k| k.start < p.span.end && p.span.start < k.end))
+        .collect();
+    if pills.is_empty() {
+        return spans;
+    }
+    let mut out = Vec::with_capacity(spans.len() + 2 * pills.len());
+    // The spans' text between two bytes of the whole, with their styles.
+    let copy = |out: &mut Vec<Span>, from: usize, to: usize| {
+        let mut at = 0;
+        for span in &spans {
+            let (start, end) = (at, at + span.text.len());
+            at = end;
+            let (a, b) = (from.max(start), to.min(end));
+            if a < b {
+                out.push(Span {
+                    text: span.text[a - start..b - start].to_string(),
+                    ..span.clone()
+                });
+            }
+        }
+    };
+    let mut at = 0;
+    for pill in pills {
+        copy(&mut out, at, pill.span.start);
+        let label = if pill.label.is_empty() {
+            "Compacted".to_string()
+        } else {
+            pill.label
+        };
+        out.push(Span {
+            text: label,
+            style: Style::default(),
+            link: Some(Link::Pill(pill.id)),
+        });
+        at = pill.span.end;
+    }
+    copy(&mut out, at, text.len());
+    out
+}
+
+/// The pills of a paragraph made of nothing else, as (id, label): drawn
+/// as pills of their own rather than inside a line of text.
+pub fn only_pills(block: &Block) -> Option<Vec<(String, String)>> {
+    let Block::Paragraph(spans) = block else { return None };
+    let mut pills = Vec::new();
+    for span in spans {
+        match &span.link {
+            Some(Link::Pill(id)) => pills.push((id.clone(), span.text.clone())),
+            _ if span.text.trim().is_empty() => {}
+            _ => return None,
+        }
+    }
+    (!pills.is_empty()).then_some(pills)
+}
+
+/// The ids of the pills in a block, in order.
+pub fn pills_in(block: &Block) -> Vec<String> {
+    let spans = match block {
+        Block::Heading { spans, .. }
+        | Block::Paragraph(spans)
+        | Block::Quote(spans)
+        | Block::Item { spans, .. }
+        | Block::Task { spans, .. } => spans,
+        _ => return Vec::new(),
+    };
+    spans
+        .iter()
+        .filter_map(|span| match &span.link {
+            Some(Link::Pill(id)) => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The plain text of some spans.
 pub fn plain(spans: &[Span]) -> String {
     spans.iter().map(|span| span.text.as_str()).collect()
@@ -567,6 +663,18 @@ pub fn plain(spans: &[Span]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pill_reads_as_its_label_alone_or_inside_a_sentence() {
+        let blocks =
+            parse("{{compacted:a1b2|Run 1}}\n\nSee {{compacted:c3|old **runs**}} here.\n\n`{{compacted:x|y}}`\n");
+        assert_eq!(only_pills(&blocks[0]), Some(vec![("a1b2".into(), "Run 1".into())]));
+        assert_eq!(only_pills(&blocks[1]), None);
+        assert_eq!(pills_in(&blocks[1]), vec!["c3".to_string()]);
+        let Block::Paragraph(spans) = &blocks[1] else { panic!() };
+        assert_eq!(plain(spans), "See old runs here.");
+        assert!(pills_in(&blocks[2]).is_empty());
+    }
 
     /// The source of each block, as edited in place.
     fn sources(body: &str) -> Vec<&str> {

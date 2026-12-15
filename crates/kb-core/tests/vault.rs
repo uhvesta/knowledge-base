@@ -221,8 +221,8 @@ fn a_note_keeps_an_optional_todo_list() {
 }
 
 #[test]
-fn a_section_compacts_behind_a_summary_and_opens_again() {
-    let (_dir, vault) = vault();
+fn a_section_compacts_into_a_pill_and_comes_back() {
+    let (dir, vault) = vault();
     vault
         .create(NewNote {
             title: "Run".into(),
@@ -232,36 +232,62 @@ fn a_section_compacts_behind_a_summary_and_opens_again() {
         .unwrap();
     let change = vault.compact("Run", Some("results"), Some("Two rows.")).unwrap();
     assert!(change.commit.is_some());
-    let body = vault.read("run.md").unwrap().note.body().to_string();
-    let parts = kb_core::compact::compactions(&body);
-    assert_eq!(parts.len(), 1);
-    assert_eq!(parts[0].heading.as_deref(), Some("Results"));
-    assert_eq!(parts[0].summary.as_deref(), Some("Two rows."));
-    assert_eq!(parts[0].text(&body), "rows");
-    // The same summary again changes nothing.
-    assert!(
-        vault
-            .compact("Run", Some("Results"), Some("Two rows."))
-            .unwrap()
-            .commit
-            .is_none()
-    );
+    let stored = vault.read("run.md").unwrap();
+    let body = stored.note.body().to_string();
+    // The section is gone from the note, and a pill at the bottom points to it.
+    assert!(!body.contains("rows\n"), "{body}");
+    let pills = kb_core::compact::pills(&body);
+    assert_eq!(pills.len(), 1);
+    assert_eq!(pills[0].label, "Two rows.");
+    assert!(body.trim_end().ends_with("|Two rows.}}"), "{body}");
+    let file = dir
+        .path()
+        .join(kb_core::compact::path(&stored.summary.id, &pills[0].id));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "## Results\n\nrows\n");
+    // Reading it is asked for, one level at a time.
+    let (_, text) = vault.expand("Run", &pills[0].id).unwrap();
+    assert_eq!(text, "## Results\n\nrows\n");
+    assert_eq!(vault.expand("Run", "two rows").unwrap().1, text);
     let Err(Error::Invalid(message)) = vault.compact("Run", Some("Nope"), None) else {
         panic!("a missing heading compacts nothing");
     };
-    assert!(message.contains("Results, Next"), "{message}");
-    // New writing under the heading goes after the compacted text.
-    vault.append("Run", "Results", "new rows").unwrap();
+    assert!(message.contains("Next"), "{message}");
+    // Compacting the rest takes the first pill along inside the second.
+    vault.compact("Run", None, None).unwrap();
     let body = vault.read("run.md").unwrap().note.body().to_string();
-    assert!(body.contains("<!-- kb:/compacted -->\n\nnew rows"), "{body}");
-    vault.uncompact("Run", "1").unwrap();
+    let outer = kb_core::compact::pills(&body);
+    assert_eq!(outer.len(), 1);
+    assert_eq!(outer[0].label, "Compacted");
+    let (_, text) = vault.expand("Run", &outer[0].id).unwrap();
+    assert!(
+        text.contains("## Next\n\nmore") && text.contains(&pills[0].id),
+        "{text}"
+    );
+    // The inner pill opens from inside the outer one, and back in place.
+    vault.uncompact("Run", &pills[0].id).unwrap();
+    assert!(!file.exists());
+    let (_, text) = vault.expand("Run", &outer[0].id).unwrap();
+    assert!(text.contains("## Results\n\nrows"), "{text}");
+    vault.uncompact("Run", "compacted").unwrap();
     let body = vault.read("run.md").unwrap().note.body().to_string();
-    assert!(kb_core::compact::compactions(&body).is_empty());
-    assert!(body.contains("## Results\n\nrows\n\nnew rows\n"), "{body}");
-    let Err(Error::Invalid(message)) = vault.uncompact("Run", "1") else {
+    assert!(kb_core::compact::pills(&body).is_empty());
+    assert!(body.contains("## Next\n\nmore\n\n## Results\n\nrows\n"), "{body}");
+    let Err(Error::Invalid(message)) = vault.uncompact("Run", "x") else {
         panic!("nothing is compacted");
     };
     assert!(message.contains("nothing compacted"), "{message}");
+    // Each step is in the note's history.
+    let log = vault.log(Some(&vault.read("run.md").unwrap()), 10).unwrap();
+    assert_eq!(log.iter().filter(|c| c.summary.starts_with("uncompact")).count(), 2);
+    // Undoing the last one brings its pill and its kept-aside text back.
+    vault.undo().unwrap();
+    let stored = vault.read("run.md").unwrap();
+    assert_eq!(kb_core::compact::pills(stored.note.body()).len(), 1);
+    assert!(
+        dir.path()
+            .join(kb_core::compact::path(&stored.summary.id, &outer[0].id))
+            .exists()
+    );
 }
 
 #[test]

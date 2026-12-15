@@ -149,6 +149,9 @@ pub struct Detail {
     /// Its to-do list, in order.
     #[serde(default)]
     pub todos: Vec<crate::Todo>,
+    /// The text each of its pills points to, by pill id.
+    #[serde(default)]
+    pub compacted: BTreeMap<String, String>,
 }
 
 /// One commit of a note, with how many of its lines it changed.
@@ -286,6 +289,7 @@ pub fn detail(vault: &Vault, note: &str) -> Result<Detail, Error> {
         threads,
         source: stored.note.to_markdown(),
         attachments: vault.attachments_of(stored)?,
+        compacted: vault.compacted_of(stored)?,
         todos: stored.note.todos(),
     })
 }

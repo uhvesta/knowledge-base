@@ -29,7 +29,7 @@ pub mod skills;
 pub use actor::Actor;
 pub use attachments::{Attachment, Kind as AttachmentKind, LinkInfo, Place, Placement};
 pub use comments::{Comment, CommentEvent, CommentEventKind, Thread, ThreadState};
-pub use compact::{CompactError, Compaction};
+pub use compact::{CompactError, Pill};
 pub use error::Error;
 pub use events::{Event, EventKind};
 pub use graph::{BrokenLink, Edge, EdgeSource, Graph, TreeNode};
