@@ -616,6 +616,49 @@ fn undo_reverts_the_actors_last_change() {
 }
 
 #[test]
+fn undo_steps_back_through_changes_and_redo_puts_them_back() {
+    let (dir, _vault) = vault();
+    let person = Vault::open(dir.path(), cli()).unwrap();
+    new(&person, "Doc");
+    person.set_status("Doc", Status::Active, None).unwrap();
+    person.add_tags("Doc", &["one".to_string()]).unwrap();
+    let status = |v: &Vault| v.resolve("Doc").unwrap().summary.status;
+    let tags = |v: &Vault| v.resolve("Doc").unwrap().summary.tags;
+
+    // Each undo takes out the change before the last one undone.
+    let untag = person.undo().unwrap();
+    assert!(untag.summary.starts_with("undo: tag: Doc"), "{}", untag.summary);
+    assert!(tags(&person).is_empty());
+    let unstatus = person.undo().unwrap();
+    assert!(
+        unstatus.summary.starts_with("undo: status: Doc"),
+        "{}",
+        unstatus.summary
+    );
+    assert_eq!(status(&person), Status::Todo);
+
+    // Redo puts them back, newest undo first.
+    let restatus = person.redo(&unstatus.id).unwrap();
+    assert!(
+        restatus.summary.starts_with("redo: status: Doc"),
+        "{}",
+        restatus.summary
+    );
+    assert_eq!(status(&person), Status::Active);
+    person.redo(&untag.id).unwrap();
+    assert_eq!(tags(&person), vec!["one".to_string()]);
+    // An undo redone once can't be redone again, and only undos redo.
+    assert!(person.redo(&untag.id).is_err());
+    assert!(person.redo(&restatus.id).is_err());
+
+    // A redo is a change like any other: undo takes it out again.
+    let again = person.undo().unwrap();
+    assert!(again.summary.starts_with("undo: tag: Doc"), "{}", again.summary);
+    assert!(tags(&person).is_empty());
+    assert_eq!(status(&person), Status::Active);
+}
+
+#[test]
 fn revert_undoes_one_commit_and_keeps_later_ones() {
     let (dir, _vault) = vault();
     // Windows runners set this globally; an undo must still write the

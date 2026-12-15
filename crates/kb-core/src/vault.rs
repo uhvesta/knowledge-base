@@ -1847,42 +1847,77 @@ impl Vault {
         Ok(())
     }
 
-    /// Reverts this actor's most recent commit, as a new commit.
+    /// Reverts this actor's most recent change that isn't undone yet, as a
+    /// new commit. Undo commits are never undone this way: undoing twice
+    /// undoes the two changes before, and [`Vault::redo`] puts one back.
     pub fn undo(&self) -> Result<Commit, Error> {
         let _lock = self.lock()?;
         let mine = self.actor.to_string();
-        let last = self
-            .history
-            .log(None, 200)?
+        let log = self.history.log(None, 200)?;
+        let undone = self.history.reverted(200)?;
+        let last = log
             .into_iter()
-            .find(|c| c.actor.as_deref() == Some(mine.as_str()) && !c.summary.starts_with("undo:"))
-            .ok_or_else(|| Error::NotFound {
-                query: format!("a change made as {mine}"),
-            })?;
+            .find(|c| {
+                c.actor.as_deref() == Some(mine.as_str()) && !c.summary.starts_with("undo:") && !undone.contains(&c.id)
+            })
+            .ok_or_else(|| Error::Invalid(format!("there's no change made as {mine} left to undo.")))?;
         if self.dry_run {
             return Ok(last);
         }
-        self.history
-            .revert(&last.id, &format!("undo: {}", last.summary), &self.actor)?;
-        Ok(self.history.log(None, 1)?.remove(0))
+        self.revert_commit(&last)
+    }
+
+    /// Puts back a change that an undo took out, by reverting that undo
+    /// commit as a new commit.
+    pub fn redo(&self, undo: &str) -> Result<Commit, Error> {
+        let _lock = self.lock()?;
+        let commit = self.find_commit(undo)?;
+        if !commit.summary.starts_with("undo:") {
+            return Err(Error::Invalid(format!(
+                "{} isn't an undo, so there's nothing to redo.",
+                commit.short_id
+            )));
+        }
+        if self.history.reverted(200)?.contains(&commit.id) {
+            return Err(Error::Invalid("that change is already redone.".into()));
+        }
+        if self.dry_run {
+            return Ok(commit);
+        }
+        self.revert_commit(&commit)
     }
 
     /// Reverts one commit, whoever made it, as a new commit. Fails if
     /// later changes touch the same lines.
     pub fn revert(&self, rev: &str) -> Result<Commit, Error> {
         let _lock = self.lock()?;
-        let full = self.history.resolve(rev)?;
-        let commit = self
-            .history
-            .log(None, usize::MAX)?
-            .into_iter()
-            .find(|c| c.id == full)
-            .ok_or_else(|| Error::NotFound { query: rev.to_string() })?;
+        let commit = self.find_commit(rev)?;
         if self.dry_run {
             return Ok(commit);
         }
+        self.revert_commit(&commit)
+    }
+
+    fn find_commit(&self, rev: &str) -> Result<Commit, Error> {
+        let full = self.history.resolve(rev)?;
         self.history
-            .revert(&commit.id, &format!("undo: {}", commit.summary), &self.actor)?;
+            .log(None, usize::MAX)?
+            .into_iter()
+            .find(|c| c.id == full)
+            .ok_or_else(|| Error::NotFound { query: rev.to_string() })
+    }
+
+    /// Reverts `commit` as a new commit headed `undo: ` and what the
+    /// change was, with the line that names the commit it reverts.
+    /// Reverting an undo reads as `redo: ` the change, and undoing a redo as
+    /// undoing the change again.
+    fn revert_commit(&self, commit: &Commit) -> Result<Commit, Error> {
+        let (verb, what) = match commit.summary.strip_prefix("undo: ") {
+            Some(what) => ("redo", what),
+            None => ("undo", commit.summary.strip_prefix("redo: ").unwrap_or(&commit.summary)),
+        };
+        let message = format!("{verb}: {what}\n\n{}", crate::history::reverts_line(&commit.id));
+        self.history.revert(&commit.id, &message, &self.actor)?;
         Ok(self.history.log(None, 1)?.remove(0))
     }
 

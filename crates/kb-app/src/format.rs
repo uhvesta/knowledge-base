@@ -120,12 +120,13 @@ pub fn change(subject: &str, title: &str) -> String {
         "comment" => "Comment".into(),
         "attach" => format!("Attached {rest}"),
         "detach" => format!("Removed {rest}"),
-        "undo" => {
+        "undo" | "redo" => {
+            let done = if verb == "undo" { "Undid" } else { "Redid" };
             let undone = change(rest, title);
             let mut chars = undone.chars();
             match chars.next() {
-                Some(first) => format!("Undid {}{}", first.to_lowercase(), chars.as_str()),
-                None => "Undid a change".into(),
+                Some(first) => format!("{done} {}{}", first.to_lowercase(), chars.as_str()),
+                None => format!("{done} a change"),
             }
         }
         _ => subject.to_string(),
@@ -212,6 +213,10 @@ mod tests {
         assert_eq!(
             change("undo: status: Sync engine design -> active", title),
             "Undid status → active"
+        );
+        assert_eq!(
+            change("redo: status: Sync engine design -> active", title),
+            "Redid status → active"
         );
         assert_eq!(change("sync", title), "Edited outside the app");
         assert_eq!(change("something else", title), "something else");

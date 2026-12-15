@@ -103,6 +103,23 @@ impl Backend for RemoteBackend {
         })
     }
 
+    fn undo(&self, redo: Option<String>) -> Reply<kb_core::Commit> {
+        #[derive(serde::Deserialize)]
+        struct Undone {
+            commit: kb_core::Commit,
+        }
+        let op = match redo {
+            Some(at) => Op::Redo { at },
+            None => Op::Undo,
+        };
+        let body = serde_json::to_string(&op);
+        let transport = self.transport.clone();
+        Box::pin(async move {
+            let body = body.map_err(|e| format!("couldn't write the change: {e}"))?;
+            read::<Undone>(transport.post("/api/op".into(), body.into_bytes(), JSON).await?).map(|u| u.commit)
+        })
+    }
+
     fn attach(&self, note: String, name: String, bytes: Vec<u8>, place: Place) -> Reply<()> {
         let place = match place {
             Place::Embed => "embed",

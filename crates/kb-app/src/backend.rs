@@ -4,8 +4,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use kb_core::SearchHit;
 use kb_core::ops::Op;
+use kb_core::{Commit, SearchHit};
 
 /// A reply from the backend. Errors are messages for the person, written
 /// to say what failed and what to do.
@@ -18,6 +18,10 @@ pub trait Backend: Send + Sync + 'static {
     fn detail(&self, note: String) -> Reply<Detail>;
     fn search(&self, query: String) -> Reply<Vec<SearchHit>>;
     fn apply(&self, op: Op) -> Reply<()>;
+    /// Undoes this person's last change that isn't undone yet, or, given
+    /// the commit an undo made, redoes that change; either way, the commit
+    /// it made.
+    fn undo(&self, redo: Option<String>) -> Reply<Commit>;
     /// A note's commits, newest first, with what each changed.
     fn revisions(&self, note: String) -> Reply<Vec<Revision>>;
     /// A note at one of its commits, beside the version before it.

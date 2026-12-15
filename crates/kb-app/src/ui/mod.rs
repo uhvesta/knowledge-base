@@ -56,7 +56,10 @@ actions!(
         CopyMarkdown,
         CopyLink,
         CopyForAgent,
-        CompactSelection
+        CompactSelection,
+        CopySelection,
+        UndoChange,
+        RedoChange
     ]
 );
 actions!(
@@ -96,6 +99,8 @@ const SIDEBAR_TREE: &str = "SidebarTree";
 const SIDEBAR_FIELD: &str = "Sidebar > Input";
 /// The palette's search field, inside the palette.
 const PALETTE_FIELD: &str = "Palette > Input";
+/// Any text field or text area.
+const TEXT_FIELD: &str = "Input";
 
 /// The window's sizes, from the mockups.
 pub const TITLEBAR: f32 = 52.;
@@ -161,6 +166,12 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new("escape", ClosePalette, Some(PALETTE)),
         KeyBinding::new("escape", Dismiss, Some(WORKSPACE)),
         KeyBinding::new(primary!("shift-c"), CopyMarkdown, Some(WORKSPACE)),
+        // Copy, undo and redo. A text field has its own, which win inside
+        // it: these copy the text selected in the note, and undo or redo
+        // the last change to the vault made here.
+        KeyBinding::new(primary!("c"), CopySelection, Some(WORKSPACE)),
+        KeyBinding::new(primary!("z"), UndoChange, Some(WORKSPACE)),
+        KeyBinding::new(primary!("shift-z"), RedoChange, Some(WORKSPACE)),
         KeyBinding::new(primary!("alt-l"), CopyLink, Some(WORKSPACE)),
         KeyBinding::new(primary!("alt-c"), CopyForAgent, Some(WORKSPACE)),
         KeyBinding::new(primary!("shift-k"), CompactSelection, Some(WORKSPACE)),
@@ -175,6 +186,15 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new("left", TreeClose, Some(SIDEBAR_TREE)),
         KeyBinding::new("enter", TreeEnter, Some(SIDEBAR_TREE)),
         KeyBinding::new("escape", ClearFilter, Some(SIDEBAR_FIELD)),
+    ]);
+    // A text field copies, undoes and redoes its own text with the same
+    // keys, whatever the field binds itself (in the browser on a Mac it
+    // binds Ctrl), so they never reach the vault's undo while typing.
+    // Ctrl-Y, a field's redo away from a Mac, stays Show history outside one.
+    cx.bind_keys([
+        KeyBinding::new(primary!("c"), component::input::Copy, Some(TEXT_FIELD)),
+        KeyBinding::new(primary!("z"), component::input::Undo, Some(TEXT_FIELD)),
+        KeyBinding::new(primary!("shift-z"), component::input::Redo, Some(TEXT_FIELD)),
     ]);
 }
 
@@ -797,19 +817,34 @@ impl Workspace {
         self.send(Action::ToggleComments, cx);
     }
 
+    /// The text selected in the rendered note, as it reads there.
+    fn selected_text(&self, selection: &note::Selection) -> Option<String> {
+        self.parsed
+            .as_ref()
+            .and_then(|p| p.blocks.get(selection.block))
+            .and_then(note::block_spans)
+            .map(crate::markdown::plain)
+            .and_then(|text| text.get(selection.range()).map(str::to_string))
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Puts the text selected in the note on the clipboard. The selection
+    /// stays, as it does in any app.
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let text = self.selection.as_ref().and_then(|s| self.selected_text(s));
+        match text {
+            Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            None => cx.propagate(),
+        }
+    }
+
     /// Starts a comment on the text selected in the note: the panel opens
     /// with a field for it.
     pub fn comment_on_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = self.selection.take() else {
             return;
         };
-        let quote = self
-            .parsed
-            .as_ref()
-            .and_then(|p| p.blocks.get(selection.block))
-            .and_then(note::block_spans)
-            .map(crate::markdown::plain)
-            .and_then(|text| text.get(selection.range()).map(str::to_string));
+        let quote = self.selected_text(&selection);
         let Some(quote) = quote else {
             cx.notify();
             return;
@@ -1265,6 +1300,9 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &CopyLink, _, cx| this.copy(copy::Copy::Link, cx)))
             .on_action(cx.listener(|this, _: &CopyForAgent, _, cx| this.copy(copy::Copy::Agent, cx)))
             .on_action(cx.listener(|this, _: &CompactSelection, window, cx| this.compact_selection(window, cx)))
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &UndoChange, _, cx| this.send(Action::UndoChange, cx)))
+            .on_action(cx.listener(|this, _: &RedoChange, _, cx| this.send(Action::RedoChange, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 // Escape closes whichever small menu is open, or the block
                 // being edited, and otherwise lets the key go on to

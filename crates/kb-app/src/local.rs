@@ -72,6 +72,13 @@ impl Backend for LocalBackend {
         self.run(move |vault| apply(vault, op).map(|_| ()))
     }
 
+    fn undo(&self, redo: Option<String>) -> Reply<kb_core::Commit> {
+        self.run(move |vault| match redo {
+            Some(undo) => vault.redo(&undo),
+            None => vault.undo(),
+        })
+    }
+
     fn revisions(&self, note: String) -> Reply<Vec<Revision>> {
         self.run(move |vault| screens::revisions(vault, &note))
     }
