@@ -1,7 +1,9 @@
 //! The sidebar: a filter and a new note button, the library, the statuses,
 //! and the notes as a tree. Each section folds away, the arrow keys move
 //! through the tree, and the filter narrows it to the notes whose titles
-//! have its words.
+//! have its words. Dragging a note onto another puts it under that note,
+//! and dragging it onto the Notes heading or the space below the tree puts
+//! it at the top level.
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,6 +26,79 @@ use crate::theme::*;
 const INDENT: f32 = 16.;
 /// The fill of the row the keyboard is on, when it isn't the open note.
 const CURSOR: u32 = 0xDCE8F8;
+
+/// A note being dragged in the tree.
+#[derive(Clone)]
+pub struct TreeDrag {
+    id: String,
+    title: String,
+    parent: Option<String>,
+}
+
+impl TreeDrag {
+    /// Whether dropping it on the row of `target`, whose ancestors are
+    /// `above`, would move it: not onto itself, not under one of its own
+    /// children, and not where it already is.
+    fn fits_under(&self, target: &str, above: &[String]) -> bool {
+        target != self.id && self.parent.as_deref() != Some(target) && !above.contains(&self.id)
+    }
+}
+
+/// The row under the pointer while a note is dragged.
+struct TreeGhost {
+    title: String,
+}
+
+impl Render for TreeGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(220.))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .bg(color(WHITE))
+            .border_1()
+            .border_color(color(CONTROL))
+            .font_family(sans())
+            .text_size(px(13.))
+            .text_color(color(TEXT))
+            .opacity(0.92)
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .shadow(vec![BoxShadow {
+                color: shadow(0.16),
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(16.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .child(self.title.clone())
+    }
+}
+
+/// Where a dragged note goes to the top level: the Notes heading and the
+/// space under the tree.
+fn top_level_drop<E: InteractiveElement + Styled>(el: E, cx: &mut Context<SidebarView>) -> E {
+    el.drag_over::<TreeDrag>(|style, dragged, _, _| {
+        if dragged.parent.is_some() {
+            style.bg(color(CURSOR))
+        } else {
+            style
+        }
+    })
+    .on_drop(cx.listener(|this, dragged: &TreeDrag, _, cx| {
+        if dragged.parent.is_some() {
+            this.send(
+                Action::MoveNote {
+                    note: dragged.id.clone(),
+                    parent: None,
+                },
+                cx,
+            );
+        }
+    }))
+}
 
 /// The sidebar as a view of its own, drawn again only when the state
 /// changes: a key typed in the note's source or a field draws the workspace
@@ -139,7 +214,19 @@ impl Render for SidebarView {
                         .pb(px(12.))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
-                        .children(rows),
+                        .children(rows)
+                        .when(!filtering, |d| {
+                            d.child(top_level_drop(
+                                div()
+                                    .id("tree-end")
+                                    .test_support()
+                                    .aria_label("Top level")
+                                    .flex_1()
+                                    .min_h(px(28.))
+                                    .rounded(px(6.)),
+                                cx,
+                            ))
+                        }),
                 )
                 .into_any_element()
         })
@@ -255,6 +342,13 @@ fn header(section: Section, folded: bool, first: bool, cx: &mut Context<SidebarV
         .text_color(color(MUTED))
         .hover(|s| s.text_color(color(SOFT)))
         .on_click(cx.listener(move |this, _, _, cx| this.send(Action::FoldSection(section), cx)))
+        .map(|d| {
+            if section == Section::Notes {
+                top_level_drop(d, cx)
+            } else {
+                d
+            }
+        })
         .child(
             svg()
                 .path(icon(if folded { "chevron-right" } else { "chevron-down" }))
@@ -391,11 +485,15 @@ fn rows(state: &State, tree_focus: &FocusHandle, cx: &mut Context<SidebarView>) 
                 .into_any_element(),
         );
     }
+    // The ids above each row, so a drop can't put a note under its own child.
+    let mut above: Vec<String> = Vec::new();
     for item in &tree {
         if cursor == Some(item.id()) {
             cursor_at = Some(rows.len());
         }
-        rows.push(note_row(item, selected, cursor, tree_focus, cx));
+        above.truncate(item.level - 1);
+        rows.push(note_row(item, &above, selected, cursor, tree_focus, cx));
+        above.push(item.id().to_string());
     }
     (rows, cursor_at)
 }
@@ -406,6 +504,7 @@ fn descendants(node: &TreeNode) -> usize {
 
 fn note_row(
     item: &TreeRow,
+    above: &[String],
     selected: Option<&str>,
     cursor: Option<&str>,
     tree_focus: &FocusHandle,
@@ -461,6 +560,44 @@ fn note_row(
     .pl(px(indent))
     .gap(px(5.))
     .on_click(select)
+    .on_drag(
+        TreeDrag {
+            id: id.clone(),
+            title: note.title.clone(),
+            parent: item.parent.map(str::to_string),
+        },
+        |dragged, _, _, cx| {
+            cx.new(|_| TreeGhost {
+                title: dragged.title.clone(),
+            })
+        },
+    )
+    .drag_over::<TreeDrag>({
+        let id = id.clone();
+        let above = above.to_vec();
+        move |style, dragged, _, _| {
+            if dragged.fits_under(&id, &above) {
+                style.bg(color(CURSOR)).text_color(color(TEXT))
+            } else {
+                style
+            }
+        }
+    })
+    .on_drop({
+        let id = id.clone();
+        let above = above.to_vec();
+        cx.listener(move |this, dragged: &TreeDrag, _, cx| {
+            if dragged.fits_under(&id, &above) {
+                this.send(
+                    Action::MoveNote {
+                        note: dragged.id.clone(),
+                        parent: Some(id.clone()),
+                    },
+                    cx,
+                );
+            }
+        })
+    })
     .when(!item.matched && !chosen, |d| d.text_color(color(MUTED)))
     .child(chevron)
     .child(

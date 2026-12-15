@@ -566,6 +566,14 @@ pub enum Action {
     ShowScope(Scope),
     ShowNote,
     SetStatus(String, Status),
+    /// Puts a note under another, or at the top level with `None`: a note
+    /// dragged onto a row of the sidebar's tree. A note can't go under
+    /// itself or one of its own children, and dropping it where it already
+    /// is changes nothing.
+    MoveNote {
+        note: String,
+        parent: Option<String>,
+    },
     /// Ticks or unticks the task on a body line (0-based).
     ToggleTask(String, usize),
     /// A block of the open note edited in place: the markdown at `range`
@@ -975,6 +983,18 @@ fn descendants(tree: &[TreeNode], id: &str) -> Vec<String> {
         all(&node.children, &mut out);
     }
     out
+}
+
+/// Whether `note` can go under `parent` (the top level for `None`): not
+/// under itself or anything under it, and not where it already is.
+pub fn can_move_under(library: &Library, note: &str, parent: Option<&str>) -> bool {
+    if library.parents.get(note).map(String::as_str) == parent {
+        return false;
+    }
+    match parent {
+        None => true,
+        Some(parent) => parent != note && !descendants(&library.tree, note).iter().any(|d| d == parent),
+    }
 }
 
 /// The palette's rows while it picks a note for the open one.
@@ -1722,6 +1742,18 @@ impl Reducer for App {
             Action::ShowNote => {
                 state.route = Route::Note;
                 Effect::none()
+            }
+            Action::MoveNote { note, parent } => {
+                let Some(library) = &state.library else {
+                    return Effect::none();
+                };
+                if !can_move_under(library, &note, parent.as_deref()) {
+                    return Effect::none();
+                }
+                if let Some(parent) = &parent {
+                    state.expanded.insert(parent.clone());
+                }
+                self.reduce(state, Action::Apply(Op::Move { note, parent }))
             }
             Action::SetStatus(id, status) => {
                 // Shown at once; the reload after the write confirms it.

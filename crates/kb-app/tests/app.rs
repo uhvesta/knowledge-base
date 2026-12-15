@@ -417,6 +417,46 @@ fn the_board_moves_a_card_to_another_status(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn dragging_a_note_in_the_sidebar_puts_it_under_another(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let note = app.id("Read the Logseq DB post");
+    let sync = app.id("Sync engine design");
+    let row = SharedString::from(format!("note-{note}"));
+    app.act(cx, |window, cx| {
+        window.drag_to(row.clone(), SharedString::from(format!("note-{sync}")), cx)
+    });
+    app.until(cx, "the move to be saved", |_, _| {
+        app.vault()
+            .resolve("Read the Logseq DB post")
+            .unwrap()
+            .note
+            .parent()
+            .as_deref()
+            == Some("Sync engine design")
+    });
+    // It shows under its new parent, which opened to show it.
+    app.until(cx, "the row under Sync engine design", |window, _| {
+        window.try_find(row.clone()).is_some()
+    });
+    // Dropping a note on one of its own children changes nothing.
+    let projects = SharedString::from(format!("note-{}", app.id("Projects")));
+    app.act(cx, |window, cx| {
+        window.drag_to(projects, SharedString::from(format!("note-{sync}")), cx)
+    });
+    // The Notes heading, like the space under the tree, is the top level.
+    app.act(cx, |window, cx| window.drag_to(row.clone(), "section-notes", cx));
+    app.until(cx, "the move to the top level", |_, _| {
+        app.vault()
+            .resolve("Read the Logseq DB post")
+            .unwrap()
+            .note
+            .parent()
+            .is_none()
+    });
+    assert_eq!(app.vault().resolve("Projects").unwrap().note.parent(), None);
+}
+
+#[gpui_kit::test]
 fn the_table_lists_the_same_notes(cx: &mut TestAppContext) {
     let app = open(cx);
     app.act(cx, |window, cx| window.click("scope-all", cx));

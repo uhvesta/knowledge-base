@@ -767,3 +767,52 @@ fn the_web_app_doesnt_offer_to_install_skills() {
             .all(|item| item.label != "Install agent skills")
     );
 }
+
+#[test]
+fn moving_a_note_under_another_saves_it_and_shows_where_it_went() {
+    let (dir, mut store) = store();
+    let note = id(&store, "Read the Logseq DB post");
+    let projects = id(&store, "Projects");
+    let sync = id(&store, "Sync engine design");
+    // Not under one of its own children, and not where it already is:
+    // nothing changes and nothing is written.
+    store.send(
+        Action::MoveNote {
+            note: projects.clone(),
+            parent: Some(sync.clone()),
+        },
+        |_| {},
+    );
+    store.send(
+        Action::MoveNote {
+            note: sync.clone(),
+            parent: Some(id(&store, "Knowledge base app")),
+        },
+        |_| {},
+    );
+    store.send(
+        Action::MoveNote {
+            note: note.clone(),
+            parent: Some(sync.clone()),
+        },
+        |state| {
+            state.expanded.insert(sync.clone());
+        },
+    );
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    let moved = vault(&dir).resolve(&note).unwrap();
+    assert_eq!(moved.note.parent().as_deref(), Some("Sync engine design"));
+    assert_eq!(vault(&dir).resolve(&projects).unwrap().note.parent(), None);
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+
+    // Back to the top level.
+    store.send(
+        Action::MoveNote {
+            note: note.clone(),
+            parent: None,
+        },
+        |_| {},
+    );
+    store.receive_matching("Applied", |a| matches!(a, Action::Applied(Ok(()))), |_| {});
+    assert_eq!(vault(&dir).resolve(&note).unwrap().note.parent(), None);
+}
