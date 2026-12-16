@@ -146,6 +146,18 @@ claude plugin marketplace add uhvesta/knowledge-base && claude plugin install kb
 
 With `--project`, the skills go where each agent reads a repository's skills: `.claude/skills`, `.agents/skills` (Codex and Antigravity) and `.github/skills` (Copilot). The skills' text is in `skills/`.
 
+## Agents over MCP
+
+`kb mcp` serves the vault to agents over the Model Context Protocol, on stdin and stdout. The `kb` plugin turns it on for Claude Code, and any other agent can run it as a stdio server:
+
+```json
+{ "mcpServers": { "kb": { "command": "kb", "args": ["mcp"] } } }
+```
+
+Its tools: `tree` (the items with their status, due date and how many under each are done), `read`, `list`, `search`, `expand` (the text behind a pill), `history`, `create`, `update` (status, due, tags, parent, fields, body, appended text, links), `todo`, `compact`, `attach` (a link or a file), `delete`, and `op` for any other write the web API takes.
+
+Agents don't ask before they edit. Each change is saved at once as its own commit under `agent:<name>`, named after the agent (or `--agent`), so it shows in History, where you can undo it. `kb mcp` works on a vault in a folder on the computer it runs on; for a vault on another computer, run it there, over SSH if you like (`ssh devbox kb mcp`).
+
 ## The web app
 
 ```sh

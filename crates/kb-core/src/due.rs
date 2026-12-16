@@ -2,7 +2,8 @@
 //! `YYYY-MM-DD`.
 
 use jiff::ToSpan;
-use jiff::civil::{Date, Weekday};
+pub use jiff::civil::Date;
+use jiff::civil::Weekday;
 
 /// The frontmatter field a due date is kept in.
 pub const DUE_FIELD: &str = "due";

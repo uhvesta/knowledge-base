@@ -8,7 +8,13 @@
   "homepage": "https://github.com/uhvesta/knowledge-base",
   "repository": "https://github.com/uhvesta/knowledge-base",
   "license": "Apache-2.0",
-  "keywords": ["notes", "knowledge-base", "markdown", "handoff", "status"],
+  "keywords": [
+    "notes",
+    "knowledge-base",
+    "markdown",
+    "handoff",
+    "status"
+  ],
   "skills": [
     "./skills/kb",
     "./skills/kb-push",
@@ -19,5 +25,13 @@
     "./skills/kb-child",
     "./skills/kb-handoff",
     "./skills/kb-compact"
-  ]
+  ],
+  "mcpServers": {
+    "kb": {
+      "command": "kb",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
 }

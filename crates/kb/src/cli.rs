@@ -336,6 +336,10 @@ pub(crate) enum Command {
     /// --background) keeps it running after you close the terminal; `kb
     /// serve status`, `logs` and `stop` look after it.
     Serve(ServeCmd),
+    /// Serve the vault to agents over the Model Context Protocol, on stdin
+    /// and stdout. Agents read the tree and change it with tools, and each
+    /// change is a commit under their name that History can undo.
+    Mcp,
     /// Hooks for coding agents, which the kb plugin sets up.
     #[command(subcommand)]
     Hook(HookCommand),

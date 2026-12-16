@@ -309,6 +309,7 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
             let vault = open_folder(&cli, actor, "kb serve")?;
             crate::serve::command(vault.root(), serve, json)?;
         }
+        Command::Mcp => crate::mcp::command(&cli)?,
         Command::Vaults { command } => vaults(command.as_ref().unwrap_or(&VaultsCommand::Ls), json)?,
         Command::Config { key, value } => config(key.as_deref(), value.as_deref(), json)?,
         Command::Plugin { state } => plugin(*state, cli.dry_run, json)?,
@@ -330,6 +331,7 @@ pub(crate) fn on_the_vault(command: &Command) -> bool {
             | Command::Skill(_)
             | Command::InstallSkills(_)
             | Command::Serve(_)
+            | Command::Mcp
             | Command::Hook(_)
             | Command::Vaults { .. }
             | Command::Config { .. }
@@ -805,6 +807,7 @@ pub(crate) fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result
         | Command::Skill(_)
         | Command::InstallSkills(_)
         | Command::Serve(_)
+        | Command::Mcp
         | Command::Hook(_)
         | Command::Vaults { .. }
         | Command::Config { .. }
