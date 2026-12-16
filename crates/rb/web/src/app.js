@@ -823,6 +823,11 @@ function card(c) {
 
 function composer(item) {
   const area = el("textarea", { placeholder: item.reply ? "Reply" : "Comment on this line", "aria-label": "Comment" });
+  // What's typed survives a redraw, such as an agent's commit arriving.
+  area.value = composing?.text || "";
+  area.addEventListener("input", () => {
+    if (composing) composing.text = area.value;
+  });
   const send = async () => {
     const text = area.value.trim();
     if (!text) return;

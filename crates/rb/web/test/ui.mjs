@@ -165,7 +165,8 @@ try {
     await page.screenshot({ path: join(out, "00-reply-missed.png") });
     throw err;
   }
-  await page.type(".rb-compose textarea", "Good call. Keep it configurable.");
+  await page.waitForFunction(() => document.activeElement?.matches(".rb-compose textarea"));
+  await page.keyboard.type("Good call. Keep it configurable.");
   await page.keyboard.down("Control");
   await page.keyboard.press("Enter");
   await page.keyboard.up("Control");
@@ -180,7 +181,8 @@ try {
   await page.mouse.click(box.x + 40, box.y + box.height / 2);
   await page.keyboard.press("c");
   await page.waitForSelector(".rb-compose textarea");
-  await page.type(".rb-compose textarea", "Should this be public?");
+  await page.waitForFunction(() => document.activeElement?.matches(".rb-compose textarea"));
+  await page.keyboard.type("Should this be public?");
   await page.click(".rb-compose button.go");
   await page.waitForFunction(() => document.querySelectorAll(".rb-card:not(.rb-compose)").length === 2 && !document.querySelector(".rb-compose"));
   const mine = JSON.parse(run("comments", "--json")).comments.find((c) => c.body === "Should this be public?");
