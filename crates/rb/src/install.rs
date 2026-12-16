@@ -1,5 +1,5 @@
-//! `rb install`: puts rb's editor plugins and its MCP server where the
-//! editors and agents on this computer look for them, the way
+//! `rb install`: puts rb's editor plugins, and its MCP server or its skill,
+//! where the editors and agents on this computer look for them, the way
 //! `kb install-skills` does for kb. Over SSH, run it on the remote
 //! computer: that's where VS Code's server and Neovim run.
 
@@ -15,7 +15,7 @@ use crate::Error;
 pub const EXTENSION: &str = "uhvesta.review-base";
 
 /// VS Code and the editors built on it, by their command line's name.
-const CODES: &[&str] = &["code", "code-insiders", "cursor", "codium", "windsurf"];
+const CODES: &[&str] = &["code", "code-insiders", "cursor", "codium", "windsurf", "antigravity"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -24,8 +24,10 @@ pub enum Part {
     Vscode,
     /// The Neovim plugin, as a package Neovim loads by itself.
     Nvim,
-    /// rb's MCP server, for Claude Code and Codex.
+    /// rb's MCP server, for Claude Code, Codex, Copilot and Antigravity.
     Mcp,
+    /// rb's skill, which teaches those agents the rb CLI instead.
+    Skills,
 }
 
 /// What one step did, for the person and for --json.
@@ -52,7 +54,16 @@ fn did(ok: bool) -> Outcome {
 pub struct Options {
     pub editors: Vec<String>,
     pub vsix: Option<PathBuf>,
+    /// How agents use rb. Named, it's kept for later installs, and the
+    /// other way is taken out.
+    pub mode: Option<agent_setup::Mode>,
 }
+
+/// The skill agents get in skills mode.
+const SKILL: &str = include_str!("../skill/SKILL.md");
+
+/// What agents get when nobody has picked: the MCP server, as before modes.
+const DEFAULT_MODE: agent_setup::Mode = agent_setup::Mode::Mcp;
 
 /// The Neovim plugin, carried in rb so it always matches it.
 const NVIM: &[(&str, &str)] = &[
@@ -76,21 +87,42 @@ const NVIM: &[(&str, &str)] = &[
 ];
 
 /// With no parts named, everything this computer has an editor or agent
-/// for.
+/// for, with agents set up the way `--mode` (or the last one) says.
 pub fn install(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> {
     let all = parts.is_empty();
-    let parts: Vec<Part> = if all {
-        vec![Part::Vscode, Part::Nvim, Part::Mcp]
+    let mut parts: Vec<Part> = if all {
+        vec![Part::Vscode, Part::Nvim]
     } else {
         parts.to_vec()
     };
+    parts.retain(|p| !matches!(p, Part::Mcp | Part::Skills) || options.mode.is_none());
+    // A mode settles the agents' parts, and takes the other way out.
+    // With no mode picked, ever, nothing is taken out.
+    let picked = options
+        .mode
+        .or_else(|| all.then(|| agent_setup::remembered("rb")).flatten());
+    let mode = picked.or(all.then_some(DEFAULT_MODE));
+    let mut remove = Vec::new();
+    if let Some(mode) = mode {
+        for (part, on) in [(Part::Mcp, mode.mcp()), (Part::Skills, mode.skills())] {
+            if on {
+                parts.push(part);
+            } else if picked.is_some() {
+                remove.push(part);
+            }
+        }
+    }
+    if let Some(mode) = options.mode {
+        agent_setup::remember("rb", mode);
+    }
     let mut steps = Vec::new();
     // One part failing doesn't stop the others.
     for part in parts {
         let done = match part {
             Part::Vscode => vscode(options, all),
             Part::Nvim => nvim(all).map(|step| vec![step]),
-            Part::Mcp => mcp(all),
+            Part::Mcp => Ok(mcp(all)),
+            Part::Skills => Ok(skills(all)),
         };
         match done {
             Ok(done) => steps.extend(done),
@@ -101,12 +133,40 @@ pub fn install(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> {
             }),
         }
     }
+    for part in remove {
+        steps.extend(take_out(part));
+    }
     Ok(steps)
+}
+
+/// The agents' steps as rb's.
+fn agents(part: Part, steps: Vec<agent_setup::Step>) -> Vec<Step> {
+    steps
+        .into_iter()
+        .map(|s| Step {
+            part,
+            outcome: match s.outcome {
+                agent_setup::Outcome::Done => Outcome::Done,
+                agent_setup::Outcome::Skipped => Outcome::Skipped,
+                agent_setup::Outcome::Failed => Outcome::Failed,
+            },
+            what: s.what,
+        })
+        .collect()
+}
+
+/// rb's MCP server or skill out of every agent that has it.
+fn take_out(part: Part) -> Vec<Step> {
+    match part {
+        Part::Mcp => agents(part, agent_setup::remove_mcp("rb")),
+        Part::Skills => agents(part, agent_setup::remove_skill("rb")),
+        Part::Vscode | Part::Nvim => Vec::new(),
+    }
 }
 
 pub fn uninstall(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> {
     let parts: Vec<Part> = if parts.is_empty() {
-        vec![Part::Vscode, Part::Nvim, Part::Mcp]
+        vec![Part::Vscode, Part::Nvim, Part::Mcp, Part::Skills]
     } else {
         parts.to_vec()
     };
@@ -144,27 +204,7 @@ pub fn uninstall(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> 
                     },
                 });
             }
-            Part::Mcp => {
-                for agent in ["claude", "codex"] {
-                    if found(agent) {
-                        let args: &[&str] = if agent == "claude" {
-                            &["mcp", "remove", "--scope", "user", "rb"]
-                        } else {
-                            &["mcp", "remove", "rb"]
-                        };
-                        let ok = quiet(agent, args);
-                        steps.push(Step {
-                            part,
-                            outcome: if ok { Outcome::Done } else { Outcome::Skipped },
-                            what: if ok {
-                                format!("Removed rb's MCP server from {agent}.")
-                            } else {
-                                format!("{agent} didn't have rb's MCP server.")
-                            },
-                        });
-                    }
-                }
-            }
+            Part::Mcp | Part::Skills => steps.extend(take_out(part)),
         }
     }
     Ok(steps)
@@ -316,50 +356,29 @@ fn nvim_pack() -> Result<PathBuf, Error> {
         .to_path_buf())
 }
 
-fn mcp(all: bool) -> Result<Vec<Step>, Error> {
-    // The name on PATH outlives an upgrade; a Homebrew Cellar path doesn't.
-    let rb = if found("rb") {
-        "rb".to_string()
-    } else {
-        std::env::current_exe().map_or("rb".into(), |p| p.to_string_lossy().to_string())
-    };
-    let mut steps = Vec::new();
-    if found("claude") {
-        let _ = quiet("claude", &["mcp", "remove", "--scope", "user", "rb"]);
-        let ok = quiet("claude", &["mcp", "add", "--scope", "user", "rb", "--", &rb, "mcp"]);
-        steps.push(Step {
-            part: Part::Mcp,
-            outcome: did(ok),
-            what: if ok {
-                "Added rb's MCP server to Claude Code, for every project.".into()
-            } else {
-                format!("Claude Code didn't take it. Run: claude mcp add --scope user rb -- {rb} mcp")
-            },
-        });
-    }
-    if found("codex") {
-        let _ = quiet("codex", &["mcp", "remove", "rb"]);
-        let ok = quiet("codex", &["mcp", "add", "rb", "--", &rb, "mcp"]);
-        steps.push(Step {
-            part: Part::Mcp,
-            outcome: did(ok),
-            what: if ok {
-                "Added rb's MCP server to Codex.".into()
-            } else {
-                format!("Codex didn't take it. Run: codex mcp add rb -- {rb} mcp")
-            },
-        });
-    }
+fn mcp(all: bool) -> Vec<Step> {
+    let server = agent_setup::Server::of("rb", &["mcp"]);
+    let mut steps = agents(Part::Mcp, agent_setup::add_mcp(&server));
     if steps.is_empty() || !all {
         steps.push(Step {
             part: Part::Mcp,
             outcome: Outcome::Skipped,
-            what: format!(
-                "For any other agent, add this to its MCP settings: {{ \"mcpServers\": {{ \"rb\": {{ \"command\": \"{rb}\", \"args\": [\"mcp\"] }} }} }}"
-            ),
+            what: format!("For any other agent, add this to its MCP settings: {}", server.json()),
         });
     }
-    Ok(steps)
+    steps
+}
+
+fn skills(all: bool) -> Vec<Step> {
+    let mut steps = agents(Part::Skills, agent_setup::add_skill("rb", SKILL));
+    if steps.is_empty() && all {
+        steps.push(Step {
+            part: Part::Skills,
+            outcome: Outcome::Skipped,
+            what: "No agents here for rb's skill.".into(),
+        });
+    }
+    steps
 }
 
 /// The editors to install in: those named, or every one found.

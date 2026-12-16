@@ -845,6 +845,48 @@ impl Vault {
         self.change_todos(query, "remove", Some(index), |note| note.remove_todo(index))
     }
 
+    /// Squashes the ticked items of a note's to-do list into one pill at
+    /// the top of the list, taking in the pill earlier ones went into, so
+    /// the list keeps its open items and new ones go on after them.
+    pub fn compact_todos(&self, query: &str) -> Result<Change, Error> {
+        self.settings.check_todos()?;
+        let _lock = self.lock()?;
+        let mut stored = self.resolve(query)?;
+        self.check_write(&stored)?;
+        self.check_open(&stored)?;
+        let title = stored.summary.title.clone();
+        let heap = self.compacted_of(&stored)?;
+        let id = loop {
+            let id = crate::clock::new_id().to_lowercase()[20..].to_string();
+            if !heap.contains_key(&id) && !stored.note.body().contains(&id) {
+                break id;
+            }
+        };
+        let cut = compact::cut_done_todos(stored.note.body(), &id, |pill| heap.get(pill).cloned())
+            .map_err(|_| Error::Invalid(format!("{title} has no finished to-dos to compact.")))?;
+        stored.note.set_body(cut.body);
+        let relative = compact::path(&stored.summary.id, &id);
+        let mut files = vec![relative.clone()];
+        if !self.dry_run {
+            self.write_aside(&relative, &cut.text)?;
+        }
+        for old in &cut.merged {
+            let old = compact::path(&stored.summary.id, old);
+            if !self.dry_run {
+                let full = self.root.join(&old);
+                match fs::remove_file(&full) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(source) => return Err(Error::Io { path: full, source }),
+                }
+            }
+            files.push(old);
+        }
+        let event = self.event(&stored, EventKind::Edited { title: title.clone() });
+        let message = format!("compact: {title} ({})", cut.label);
+        self.save_with(stored, None, vec![event], &message, files)
+    }
+
     /// Compacts part of a note into a pill: the section under `heading`,
     /// or with no heading everything so far, moves out of the note into a
     /// file kept beside it, and a pill at the bottom of the note points to

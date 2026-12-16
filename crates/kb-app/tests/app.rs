@@ -626,6 +626,27 @@ fn the_inspectors_sections_fold_and_the_todo_list_ticks(cx: &mut TestAppContext)
     assert_eq!(app.act(cx, |window, _| texts(window)), texts_before);
     app.act(cx, |window, cx| window.click("todo-0", cx));
     app.until_file(cx, "Sync engine design", "- [x] Write the migration");
+
+    // Finished to-dos squash into one pill at the top of the list, which
+    // the card shows, and opens in place.
+    app.act(cx, |window, cx| window.click("compact-todos", cx));
+    app.until_file(cx, "Sync engine design", "|1 done to-do}}");
+    let pill = app.act(cx, |_, cx| {
+        app.workspace
+            .read(cx)
+            .read(|s| s.open_detail().map(|d| d.todo_pills.clone()))
+            .unwrap_or_default()
+    });
+    assert_eq!(pill.len(), 1, "{pill:?}");
+    let close = format!("close-pill-{}", pill[0].id);
+    let pill = format!("pill-{}", pill[0].id);
+    app.until(cx, "the pill in the to-do card", |window, _| {
+        window.try_find(SharedString::from(pill.clone())).is_some() && window.try_find("todo-0").is_none()
+    });
+    app.act(cx, |window, cx| window.click(SharedString::from(pill.clone()), cx));
+    app.until(cx, "the done to-dos to show", |window, _| {
+        window.try_find(SharedString::from(close.clone())).is_some() && window.try_find("compact-todos").is_none()
+    });
 }
 
 #[gpui_kit::test]

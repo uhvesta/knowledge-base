@@ -49,7 +49,7 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | Set or clear a due date (optional) | `kb due <note> <YYYY-MM-DD\|today\|tomorrow\|fri\|+3d> --agent <name>`, `kb due <note> --clear --agent <name>`; `kb new --due`; `kb ls --due --json` lists notes by due date |
 | Archive, or bring back | `kb archive <note> --agent <name>`, `kb unarchive <note> --agent <name>`; `kb ls --status archived --json` lists them. Every note under a note has to be archived before it can be |
 | Compact part of a note, or open it again | `kb compact <note> --text "<exact text>" --summary "..." --agent <name>` or `--lines A-B` for a run of text in place, with neither for everything so far, `kb uncompact <note> <pill> --agent <name>`; `kb expand <note> <pill>` reads what's behind a pill (use the kb-compact skill, which asks what to compact first) |
-| A note's to-do list | `kb todo ls <note> --json`, `kb todo add <note> "<text>"`, `kb todo done <note> <n>`, `kb todo undo <note> <n>`, `kb todo rm <note> <n>` (with `--agent <name>`; items count from 1) |
+| A note's to-do list | `kb todo ls <note> --json`, `kb todo add <note> "<text>"`, `kb todo done <note> <n>`, `kb todo undo <note> <n>`, `kb todo rm <note> <n>`, `kb todo compact <note>` to squash the finished ones into one pill at the top of the list, only when the user asks (with `--agent <name>`; items count from 1) |
 | Add tags | `kb tag add <note> <tag> [<tag> ...] --agent <name>` |
 | Link two notes (an edge in the graph) | `kb link <a> <b> [--label "<text>"] --agent <name>` (writes `- [[b]]` or `- label:: [[b]]` under `## Links` in a's text) |
 | Put a note under a parent (the sidebar tree) | `kb move <note> --parent <note> --agent <name>` (`--parent none` for the top level) |

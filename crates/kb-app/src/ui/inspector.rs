@@ -713,6 +713,7 @@ pub(super) fn todos(
     detail: &Detail,
     read_only: bool,
     input: Option<&Entity<InputState>>,
+    pills: Vec<AnyElement>,
     cx: &mut Context<Workspace>,
 ) -> Option<Div> {
     // To-do lists switched off for every vault: the panel goes, and the
@@ -721,7 +722,7 @@ pub(super) fn todos(
         return None;
     }
     let items = &detail.todos;
-    if items.is_empty() && (read_only || input.is_none()) {
+    if items.is_empty() && pills.is_empty() && (read_only || input.is_none()) {
         return None;
     }
     let note = detail.view.note.id.clone();
@@ -731,98 +732,95 @@ pub(super) fn todos(
     } else {
         format!("To-do · {done} of {}", items.len())
     };
-    let mut body: Vec<AnyElement> = items
-        .iter()
-        .enumerate()
-        .map(|(n, item)| {
-            let tick = (!read_only).then(|| {
-                let note = note.clone();
-                let done = !item.done;
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.send(
-                        Action::Apply(kb_core::ops::Op::SetTodo {
-                            note: note.clone(),
-                            index: n,
-                            done,
-                        }),
-                        cx,
-                    )
-                })
-            });
-            let remove = (!read_only).then(|| {
-                let note = note.clone();
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.send(
-                        Action::Apply(kb_core::ops::Op::RemoveTodo {
-                            note: note.clone(),
-                            index: n,
-                        }),
-                        cx,
-                    )
-                })
-            });
-            div()
-                .flex()
-                .items_start()
-                .gap(px(8.))
-                .group("todo")
-                .child(
+    let mut body: Vec<AnyElement> = pills;
+    body.extend(items.iter().enumerate().map(|(n, item)| {
+        let tick = (!read_only).then(|| {
+            let note = note.clone();
+            let done = !item.done;
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.send(
+                    Action::Apply(kb_core::ops::Op::SetTodo {
+                        note: note.clone(),
+                        index: n,
+                        done,
+                    }),
+                    cx,
+                )
+            })
+        });
+        let remove = (!read_only).then(|| {
+            let note = note.clone();
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.send(
+                    Action::Apply(kb_core::ops::Op::RemoveTodo {
+                        note: note.clone(),
+                        index: n,
+                    }),
+                    cx,
+                )
+            })
+        });
+        div()
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .group("todo")
+            .child(
+                div()
+                    .id(SharedString::from(format!("todo-{n}")))
+                    .test_support()
+                    .role(Role::CheckBox)
+                    .aria_label(item.text.clone())
+                    .aria_toggled(if item.done { Toggled::True } else { Toggled::False })
+                    .mt(px(2.))
+                    .size(px(14.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.5))
+                    .when(item.done, |d| d.bg(color(ACCENT)))
+                    .when(!item.done, |d| {
+                        d.bg(color(WHITE)).border_1().border_color(color(0xB0B0B5))
+                    })
+                    .when_some(tick, |d, tick| d.cursor_pointer().on_click(tick))
+                    .when(item.done, |d| {
+                        d.child(svg().path(icon("check")).size(px(10.)).text_color(color(WHITE)))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.5))
+                    .line_height(relative(1.4))
+                    .when(item.done, |d| d.text_color(color(MUTED)).line_through())
+                    .child(item.text.clone()),
+            )
+            .when_some(remove, |d, remove| {
+                d.child(
                     div()
-                        .id(SharedString::from(format!("todo-{n}")))
+                        .id(SharedString::from(format!("remove-todo-{n}")))
                         .test_support()
-                        .role(Role::CheckBox)
-                        .aria_label(item.text.clone())
-                        .aria_toggled(if item.done { Toggled::True } else { Toggled::False })
-                        .mt(px(2.))
-                        .size(px(14.))
+                        .role(Role::Button)
+                        .aria_label(format!("Remove to-do: {}", item.text))
                         .flex_none()
+                        .size(px(16.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(3.5))
-                        .when(item.done, |d| d.bg(color(ACCENT)))
-                        .when(!item.done, |d| {
-                            d.bg(color(WHITE)).border_1().border_color(color(0xB0B0B5))
-                        })
-                        .when_some(tick, |d, tick| d.cursor_pointer().on_click(tick))
-                        .when(item.done, |d| {
-                            d.child(svg().path(icon("check")).size(px(10.)).text_color(color(WHITE)))
-                        }),
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .opacity(0.)
+                        .group_hover("todo", |s| s.opacity(1.))
+                        .hover(|s| s.bg(color(PRESSED)))
+                        .on_click(remove)
+                        .child(svg().path(icon("close")).size(px(9.)).text_color(color(MUTED))),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(12.5))
-                        .line_height(relative(1.4))
-                        .when(item.done, |d| d.text_color(color(MUTED)).line_through())
-                        .child(item.text.clone()),
-                )
-                .when_some(remove, |d, remove| {
-                    d.child(
-                        div()
-                            .id(SharedString::from(format!("remove-todo-{n}")))
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label(format!("Remove to-do: {}", item.text))
-                            .flex_none()
-                            .size(px(16.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .opacity(0.)
-                            .group_hover("todo", |s| s.opacity(1.))
-                            .hover(|s| s.bg(color(PRESSED)))
-                            .on_click(remove)
-                            .child(svg().path(icon("close")).size(px(9.)).text_color(color(MUTED))),
-                    )
-                })
-                .into_any_element()
-        })
-        .collect();
+            })
+            .into_any_element()
+    }));
     if let Some(input) = input {
         body.push(
             div()
@@ -832,16 +830,26 @@ pub(super) fn todos(
                 .into_any_element(),
         );
     }
-    let actions = if read_only || input.is_some() {
-        Vec::new()
-    } else {
-        vec![action(
+    let mut actions = Vec::new();
+    // Finished items squash into the pill at the top of the list, also
+    // while a new one is being typed.
+    if !read_only && done > 0 {
+        let note = note.clone();
+        actions.push(action(
+            "compact-todos",
+            "Compact done",
+            move |this, _, cx| this.send(Action::Apply(kb_core::ops::Op::CompactTodos { note: note.clone() }), cx),
+            cx,
+        ));
+    }
+    if !read_only && input.is_none() {
+        actions.push(action(
             "add-todo",
             "Add…",
             |this, window, cx| this.start_todo(window, cx),
             cx,
-        )]
-    };
+        ));
+    }
     Some(
         panel(state, Panel::Todo, title, 6., actions, body, cx)
             .px(px(14.))

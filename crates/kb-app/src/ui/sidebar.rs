@@ -637,6 +637,7 @@ fn note_row(
     let chosen = selected == Some(id.as_str());
     let on_cursor = cursor == Some(id.as_str());
     let has_children = item.has_children();
+    let beside_count = item.level == 1 && has_children;
     let indent = 4. + INDENT * (item.level - 1) as f32;
     let note = &item.node.note;
     let chevron: AnyElement = if has_children {
@@ -728,7 +729,9 @@ fn note_row(
     // the arrow's left on one with notes under it, so the row's title stays
     // where its siblings' are. A top-level arrow has the sidebar's margin
     // to its left.
-    .when_some(agent, |d, (edits, label)| {
+    // A top-level note with notes under it shows its edits beside the
+    // count, at the row's right end, not off the fold arrow.
+    .when_some(agent.clone().filter(|_| !beside_count), |d, (edits, label)| {
         let left = if has_children {
             (indent - 17.).max(-11.)
         } else {
@@ -755,8 +758,25 @@ fn note_row(
             .child(dot(note.status, 6.)),
     )
     .child(div().ml(px(2.)).min_w_0().child(label(note.title.clone())))
-    .when(item.level == 1 && has_children, |d| {
-        d.child(count_label(descendants(item.node), chosen))
+    .when(beside_count, |d| {
+        d.child(
+            div()
+                .ml_auto()
+                .pl(px(8.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .when_some(agent, |d, (edits, label)| {
+                    d.child(agent_badge(format!("agent-change-{id}"), edits, label, chosen))
+                })
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(color(if chosen { ON_SELECTION } else { MUTED }))
+                        .child(count(descendants(item.node))),
+                ),
+        )
     })
     .into_any_element()
 }

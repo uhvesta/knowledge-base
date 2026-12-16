@@ -27,6 +27,8 @@ brew install --cask uhvesta/tap/knowledge-base   # the desktop app, on macOS
 kb install-skills                                # kb's plugin and skills for your coding agents
 ```
 
+Agents use kb one of two ways: skills that teach them the `kb` CLI (the default), or kb's MCP server. `kb install-skills --mode mcp` swaps the plugin for the MCP server, `--mode skills` swaps back, and `--mode both` sets up both. The mode is kept, so later installs stay the same.
+
 review-base, `rb`, for pull requests in VS Code and Neovim:
 
 ```sh
@@ -34,7 +36,9 @@ brew install uhvesta/tap/rb
 rb install        # the VS Code extension, the Neovim plugin and rb's MCP server, for whichever are here
 ```
 
-`rb install vscode`, `rb install nvim` and `rb install mcp` do one each, and `rb uninstall` takes them out.
+`rb install vscode`, `rb install nvim`, `rb install mcp` and `rb install skills` do one each, and `rb uninstall` takes them out. rb's MCP server is the default for agents; `rb install --mode skills` gives them a skill that teaches the `rb` CLI instead and takes the MCP server out, and `--mode both` sets up both. The mode is kept for later installs.
+
+Both installers reach the agents they find: Claude Code, Codex, Copilot (the CLI, and Copilot's chat in VS Code through VS Code's `mcp.json`) and Antigravity (`~/.gemini/config/mcp_config.json`, which its editor and CLI share).
 
 Without Homebrew, this installs `rb` in `~/.local/bin` (checked against the release's checksums) and runs `rb install`. It works on a remote computer over SSH too:
 
@@ -48,7 +52,7 @@ Only the VS Code extension, with no `rb` yet:
 curl -fsSLo /tmp/review-base.vsix https://github.com/uhvesta/knowledge-base/releases/latest/download/review-base.vsix && code --install-extension /tmp/review-base.vsix
 ```
 
-Both MCP servers by hand, for Claude Code and Codex. kb's Claude Code plugin turns kb's on, and `rb install mcp` adds rb's:
+Both MCP servers by hand, for Claude Code and Codex. `kb install-skills --mode mcp` and `rb install mcp` add them for you:
 
 ```sh
 claude mcp add --scope user kb -- kb mcp
@@ -88,7 +92,7 @@ A vault is a folder of markdown files in a git repository, with a `.kb/` folder 
 - **Status** is one of `todo`, `active`, `shelved`, `blocked`, `done` or `archived`. Shelved means neat but not urgent: worth keeping, and nobody is working on it now. Paused work goes back to `todo`. An archived note is put away: it leaves the tree, the board, the graph, search and `kb ls`, shows only in the app's Archive, and can't be changed until `kb unarchive` brings it back to the status it had. A note is archived only after every note under it is archived, so nothing is left under a hidden parent. Notes from older versions that say `inbox` read as `todo`.
 - **Links** are free edges between notes, drawn in the graph, and they live in the markdown as Obsidian keeps them: any `[[wikilink]]` or markdown link to a note in the body is a link. `kb link` (and the app's Add link…) writes a line under the note's `## Links` heading, `- [[Spike]]`, or with a label, `- blocked by:: [[Spike]]`. Vaults made before 0.2.9 kept links in a frontmatter `links:` list; those still count, and `kb move-links` moves them into the text.
 - **Compacting:** like compacting a chat. Any run of text in a note, a few words inside a sentence, a few lines or a whole part, moves out of the note and is kept aside in the vault, and a pill such as `{{compacted:a3f9c2|Run 1: B was 12% faster}}` takes its place right where the text was. Compacting everything so far puts the pill at the bottom of the note instead, so new writing starts below it. Move a pill anywhere, even into a sentence. Compacting takes the pills inside along, so pills nest. `kb show` never opens a pill: agents run `kb expand <note> <pill>` on purpose, one level at a time. `kb compact <note> --text "<exact text>"` (with `--occurrence N` when it's there more than once) or `--lines A-B` compacts a run of text in place, `kb compact <note> --summary "..."` with neither compacts everything so far, and `kb uncompact <note> <pill>` puts the text back exactly where the pill is.
-- **To-dos:** any note can carry an optional checklist, kept as `- [ ]` lines under its `## Todo` heading. `kb todo add`, `done`, `undo` and `rm` change it, and the app ticks it from the inspector.
+- **To-dos:** any note can carry an optional checklist, kept as `- [ ]` lines under its `## Todo` heading. `kb todo add`, `done`, `undo` and `rm` change it, and the app ticks it from the inspector. `kb todo compact` squashes the finished ones into one pill, such as `{{compacted:a3f9c2|4 done to-dos}}`, at the top of the list; later to-dos go after it, and compacting again folds the old pill into the new one.
 - **The tree** comes from each note's one `parent:` field, and is separate from folders on disk. A parent that would make a loop is refused.
 - **History:** every change is a git commit with an `Actor:` trailer (`cli:<machine>`, or `agent:<name> via cli:<machine>`) and a line in `.kb/events/`.
 - **Comments** are threads on a quoted passage, kept in `.kb/comments/`. A thread can also sit on lines of code in an attached diff, with the file, the side (old or new) and the lines (`kb comments add <note> --file src/sync.rs --line 10-12 --body …`).
@@ -103,6 +107,7 @@ kb new "Sync engine design" --type project --tag sync
 kb link "Sync conflict" "Spike" --label "blocked by"   # - blocked by:: [[Spike]] under ## Links
 kb todo add "Sync conflict" "Write the merge test"
 kb todo done "Sync conflict" 1
+kb todo compact "Sync conflict"      # finished to-dos into one pill at the top of the list
 kb compact "Sync conflict" --lines 12-30 --summary "Run 1: B was 12% faster; superseded by Run 3."
 kb compact "Sync conflict" --text "tried three cache layouts first" --summary "Cache layouts tried"
 kb expand "Sync conflict" "B was 12% faster; superseded by Run 3."
@@ -297,7 +302,7 @@ The window has the library and the note tree on the left, the note in the middle
 - **Compacting:** **Compact** at the top of the note compacts everything so far into a pill at the bottom of the note. To compact any text where it is, select it: in Rendered, press **Compact** beside **Comment** over the selection; in Source or Source preview, press Cmd-Shift-K (Ctrl-Shift-K elsewhere) or run **Compact selection** from the palette. The selection becomes a pill right where it was. Click it to open its text in place, and again to close it; pills inside it open the same way. **Uncompact** in an open pill puts the text back in the note. To move a pill, move its `{{compacted:…}}` line in Source or Source preview.
 - **Due dates** show under the status in the inspector: **Add due date** (or **Set due date…** in the palette) lets you type a day, like `fri`, `tomorrow`, `+3d` or `2027-01-15`, or pick one, and **Clear** takes it away. A late date shows in red until the note is done.
 - **To-do lists** can be switched off for every vault on this computer from the palette (**Turn off to-do lists**), or with `kb config todos off`. The inspector and the board then hide them; the lists stay in the notes.
-- **The inspector** on the right folds: click a section's name (Attachments, Status, Type and tags, To-do, Parent, Links, Backlinks, History) to fold it away, and the app remembers. **To-do** is the note's optional checklist: **Add…** adds an item, a click ticks one. **Links** lists every note this one links to; the ones under its Links heading can be removed there, and the ones in its sentences go when you edit the sentence.
+- **The inspector** on the right folds: click a section's name (Attachments, Status, Type and tags, To-do, Parent, Links, Backlinks, History) to fold it away, and the app remembers. **To-do** is the note's optional checklist: **Add…** adds an item, a click ticks one, and **Compact done** squashes the ticked ones into one pill at the top of the list, which opens in place like any pill. **Links** lists every note this one links to; the ones under its Links heading can be removed there, and the ones in its sentences go when you edit the sentence.
 - **⌘B** (or `⌘\`): hide or show the sidebar, and **⌘I** the inspector. Drag the sidebar's edge to widen it, or double click the edge to put it back; the app keeps its width, which sections are folded and what's hidden for next time.
 - **The sidebar**: type in its filter to narrow the tree to the notes whose titles have those words, and press Enter for the first match. The arrow keys move through the tree, Left and Right fold a note's children or go to its parent or first child, and Enter opens the note. Click Library, Status or Notes to fold the section away, and **+** to make a note.
 

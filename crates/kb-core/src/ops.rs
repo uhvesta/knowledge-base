@@ -59,6 +59,10 @@ pub enum Op {
         note: String,
         index: usize,
     },
+    /// Squashes a note's ticked to-dos into one pill at the top of its list.
+    CompactTodos {
+        note: String,
+    },
     /// Changes a setting in the global store, for every vault on this
     /// computer: `todos` `on` or `off`.
     Setting {
@@ -308,6 +312,7 @@ pub fn apply(vault: &Vault, op: Op) -> Result<Value, Error> {
         Op::AddTodo { note, text } => change(vault.add_todo(&note, &text)?),
         Op::SetTodo { note, index, done } => change(vault.set_todo(&note, index, done)?),
         Op::RemoveTodo { note, index } => change(vault.remove_todo(&note, index)?),
+        Op::CompactTodos { note } => change(vault.compact_todos(&note)?),
         Op::Setting { key, value } => setting(&key, &value)?,
         Op::Unarchive { note } => change(vault.unarchive(&note)?),
         Op::Compact {

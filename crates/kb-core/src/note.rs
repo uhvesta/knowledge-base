@@ -23,6 +23,19 @@ pub struct Todo {
     pub done: bool,
 }
 
+/// The to-do item a line holds: `- [ ] text`, or ticked `- [x] text`.
+pub fn todo_item(line: &str) -> Option<Todo> {
+    let item = line.trim_start().strip_prefix(['-', '*', '+'])?.trim_start();
+    let (done, text) = match item.strip_prefix("[ ]") {
+        Some(rest) => (false, rest),
+        None => (true, item.strip_prefix("[x]").or_else(|| item.strip_prefix("[X]"))?),
+    };
+    Some(Todo {
+        text: text.trim().to_string(),
+        done,
+    })
+}
+
 /// Where the section under `## heading` is in `lines`: the heading's line
 /// and the line after the section's last, before the next `#` or `##`
 /// heading.
@@ -413,21 +426,18 @@ impl Note {
         lines[start + 1..end]
             .iter()
             .enumerate()
-            .filter_map(|(i, line)| {
-                let item = line.trim_start().strip_prefix(['-', '*', '+'])?.trim_start();
-                let (done, text) = match item.strip_prefix("[ ]") {
-                    Some(rest) => (false, rest),
-                    None => (true, item.strip_prefix("[x]").or_else(|| item.strip_prefix("[X]"))?),
-                };
-                Some((
-                    start + 1 + i,
-                    Todo {
-                        text: text.trim().to_string(),
-                        done,
-                    },
-                ))
-            })
+            .filter_map(|(i, line)| Some((start + 1 + i, todo_item(line)?)))
             .collect()
+    }
+
+    /// The pills in the to-do list, such as the one its finished items
+    /// were compacted into.
+    pub fn todo_pills(&self) -> Vec<crate::compact::Pill> {
+        let lines: Vec<&str> = self.body.lines().collect();
+        let Some((start, end)) = section(&lines, TODO_HEADING) else {
+            return Vec::new();
+        };
+        crate::compact::pills(&lines[start + 1..end].join("\n"))
     }
 
     /// Adds an item to the end of the to-do list, starting the list if the

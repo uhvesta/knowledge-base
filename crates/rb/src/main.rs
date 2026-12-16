@@ -153,6 +153,11 @@ enum Command {
         /// Install this .vsix instead of downloading the one that matches rb.
         #[arg(long, value_name = "FILE")]
         vsix: Option<PathBuf>,
+        /// How agents use rb: mcp (its MCP server), skills (a skill that
+        /// teaches them the rb CLI, with no MCP server) or both. The other
+        /// way is taken out, and later installs keep it. mcp by default.
+        #[arg(long, value_name = "MODE")]
+        mode: Option<agent_setup::Mode>,
     },
     /// Take out what `rb install` set up.
     Uninstall {
@@ -177,10 +182,16 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Error> {
     match &cli.command {
         Command::Mcp => return mcp::serve(),
-        Command::Install { parts, editors, vsix } => {
+        Command::Install {
+            parts,
+            editors,
+            vsix,
+            mode,
+        } => {
             let options = install::Options {
                 editors: editors.clone(),
                 vsix: vsix.clone(),
+                mode: *mode,
             };
             return report(cli.json, install::install(parts, &options)?);
         }
@@ -188,6 +199,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             let options = install::Options {
                 editors: editors.clone(),
                 vsix: None,
+                mode: None,
             };
             return report(cli.json, install::uninstall(parts, &options)?);
         }

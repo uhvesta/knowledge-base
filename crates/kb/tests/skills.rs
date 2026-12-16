@@ -326,3 +326,57 @@ fn fnv(text: &str) -> String {
     }
     format!("{h:016x}")
 }
+
+#[cfg(unix)]
+#[test]
+fn mcp_mode_swaps_the_plugin_for_kbs_mcp_server_and_skills_mode_swaps_back() {
+    let home = tempfile::tempdir().unwrap();
+    let (bin, log) = fake_agents(home.path());
+    for dir in [".gemini/config", ".claude"] {
+        std::fs::create_dir_all(home.path().join(dir)).unwrap();
+    }
+    let read = |file: &str| -> Value {
+        std::fs::read_to_string(home.path().join(file))
+            .map(|t| serde_json::from_str(&t).unwrap())
+            .unwrap_or(Value::Null)
+    };
+    let claude_plugin = home.path().join(".claude/plugins/kb/.claude-plugin/plugin.json");
+    let antigravity_plugin = home.path().join(".gemini/config/plugins/kb/plugin.json");
+
+    // Skills by default, and nothing about MCP touched.
+    let (code, steps) = kb_with(home.path(), &bin, &["install-skills"]);
+    assert_eq!(code, 0, "{steps}");
+    assert!(steps.is_array(), "{steps}");
+    assert!(claude_plugin.is_file() && antigravity_plugin.is_file());
+    assert!(!std::fs::read_to_string(&log).unwrap().contains(" mcp "));
+
+    let (code, out) = kb_with(home.path(), &bin, &["install-skills", "--mode", "mcp"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["mode"], "mcp", "{out}");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(calls.contains("claude mcp add --scope user kb -- "), "{calls}");
+    assert_eq!(read(".copilot/mcp-config.json")["mcpServers"]["kb"]["args"][0], "mcp");
+    assert_eq!(
+        read(".gemini/config/mcp_config.json")["mcpServers"]["kb"]["args"][0],
+        "mcp"
+    );
+    assert!(!claude_plugin.exists() && !antigravity_plugin.exists(), "{out}");
+
+    // Kept for the next install.
+    let (_, out) = kb_with(home.path(), &bin, &["install-skills"]);
+    assert_eq!(out["mode"], "mcp", "{out}");
+    assert!(!claude_plugin.exists());
+
+    let (code, out) = kb_with(home.path(), &bin, &["install-skills", "--mode", "skills"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(claude_plugin.is_file() && antigravity_plugin.is_file());
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(calls.contains("claude mcp remove --scope user kb"), "{calls}");
+    assert!(read(".copilot/mcp-config.json")["mcpServers"]["kb"].is_null());
+    assert!(read(".gemini/config/mcp_config.json")["mcpServers"]["kb"].is_null());
+
+    let (code, out) = kb_with(home.path(), &bin, &["install-skills", "--mode", "both"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(claude_plugin.is_file());
+    assert!(!read(".copilot/mcp-config.json")["mcpServers"]["kb"].is_null());
+}

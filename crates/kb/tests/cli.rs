@@ -669,6 +669,46 @@ fn a_note_keeps_a_todo_list_and_links_in_its_text() {
 }
 
 #[test]
+fn finished_to_dos_compact_into_one_pill_and_later_ones_follow_it() {
+    let dir = vault();
+    ok(dir.path(), &["new", "Plan", "--json"]);
+    for item in ["write the spec", "ship it", "tell the team"] {
+        ok(dir.path(), &["todo", "add", "Plan", item, "--json"]);
+    }
+    ok(dir.path(), &["todo", "done", "Plan", "1", "--json"]);
+    ok(dir.path(), &["todo", "done", "Plan", "3", "--json"]);
+    ok(dir.path(), &["todo", "compact", "Plan", "--json"]);
+    let text = std::fs::read_to_string(dir.path().join("plan.md")).unwrap();
+    assert!(
+        !text.contains("write the spec") && !text.contains("tell the team"),
+        "{text}"
+    );
+    assert!(text.contains("|2 done to-dos}}\n- [ ] ship it\n"), "{text}");
+
+    // A later to-do goes after the pill, and compacting again folds the
+    // old pill into one new one.
+    ok(dir.path(), &["todo", "add", "Plan", "write the post", "--json"]);
+    ok(dir.path(), &["todo", "done", "Plan", "1", "--json"]);
+    ok(dir.path(), &["todo", "compact", "Plan", "--json"]);
+    let text = std::fs::read_to_string(dir.path().join("plan.md")).unwrap();
+    assert_eq!(text.matches("{{compacted:").count(), 1, "{text}");
+    assert!(text.contains("|3 done to-dos}}\n- [ ] write the post\n"), "{text}");
+    let todos = ok(dir.path(), &["todo", "ls", "Plan", "--json"]);
+    assert_eq!(todos.as_array().unwrap().len(), 1, "{todos}");
+    let shown = ok(dir.path(), &["show", "Plan", "--json"]);
+    let id = shown["pills"][0]["id"].as_str().unwrap().to_string();
+    let opened = ok(dir.path(), &["expand", "Plan", &id, "--json"]);
+    let opened = opened.to_string();
+    for item in ["write the spec", "tell the team", "ship it"] {
+        assert!(opened.contains(item), "{opened}");
+    }
+
+    // Nothing finished: nothing to compact.
+    let none = kb_in(dir.path(), &["todo", "compact", "Plan"], None);
+    assert_ne!(none.code, 0);
+}
+
+#[test]
 fn text_compacts_into_a_pill_that_an_agent_opens_on_purpose() {
     let dir = vault();
     ok(dir.path(), &["new", "Run", "--json"]);

@@ -12,6 +12,7 @@ name = "rb"
 path = "src/main.rs"
 
 [dependencies]
+agent-setup.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

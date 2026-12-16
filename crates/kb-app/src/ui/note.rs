@@ -125,24 +125,44 @@ pub fn view(
             // doesn't show again where it is. With to-do lists switched
             // off it's ordinary text, drawn where it sits.
             let todos_on = state.library.as_ref().is_none_or(|l| l.settings.todos);
-            let todo_card = super::inspector::todos(state, detail, state.read_only(), todo_input, cx);
+            // The pill the finished to-dos went into heads the list, and
+            // opens in it.
+            let mut todo_pills: Vec<AnyElement> = Vec::new();
+            if todos_on && !detail.todo_pills.is_empty() {
+                let pills: Vec<(String, String)> = detail
+                    .todo_pills
+                    .iter()
+                    .map(|p| (p.id.clone(), p.label.clone()))
+                    .collect();
+                todo_pills.push(pill_row(&id, &pills, sections, cx));
+                for (pill, _) in &pills {
+                    if sections.is_open(&id, pill) {
+                        todo_pills.push(pill_box(state, detail, pill, 0, pictures, sections, cx));
+                    }
+                }
+            }
+            let todo_card = super::inspector::todos(state, detail, state.read_only(), todo_input, todo_pills, cx);
             let hidden = if todos_on { todo_section(&blocks) } else { 0..0 };
-            let start_todo =
-                (todos_on && !state.read_only() && detail.todos.is_empty() && todo_input.is_none()).then(|| {
-                    div()
-                        .id("add-todo")
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Add to-do")
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_color(color(LINK))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.start_todo(window, cx)))
-                        .child(svg().path(icon("plus")).size(px(10.)).text_color(color(LINK)))
-                        .child("To-do")
-                });
+            let start_todo = (todos_on
+                && !state.read_only()
+                && detail.todos.is_empty()
+                && detail.todo_pills.is_empty()
+                && todo_input.is_none())
+            .then(|| {
+                div()
+                    .id("add-todo")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Add to-do")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_color(color(LINK))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.start_todo(window, cx)))
+                    .child(svg().path(icon("plus")).size(px(10.)).text_color(color(LINK)))
+                    .child("To-do")
+            });
             // The level of the heading folded shut that the blocks are
             // under, while they are.
             let mut folded_under: Option<u8> = None;

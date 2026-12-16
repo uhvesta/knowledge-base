@@ -87,6 +87,7 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     manifests = [
         "//:Cargo.toml",
+        "//crates/agent-setup:Cargo.toml",
         "//crates/kb:Cargo.toml",
         "//crates/kb-app:Cargo.toml",
         "//crates/kb-core:Cargo.toml",

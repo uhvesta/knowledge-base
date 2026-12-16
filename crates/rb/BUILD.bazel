@@ -9,11 +9,14 @@ rust_binary(
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
     # The Neovim plugin, which `rb install nvim` writes out.
-    compile_data = ["//editors/nvim:plugin"],
+    compile_data = [
+        "skill/SKILL.md",
+        "//editors/nvim:plugin",
+    ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     version = VERSION,
     visibility = ["//visibility:public"],
-    deps = all_crate_deps(normal = True),
+    deps = all_crate_deps(normal = True) + ["//crates/agent-setup"],
 )
 
 rust_test(
@@ -31,7 +34,10 @@ rust_test_suite(
     size = "medium",
     srcs = glob(["tests/*.rs"]),
     aliases = aliases(),
-    compile_data = ["//editors/nvim:plugin"],
+    compile_data = [
+        "skill/SKILL.md",
+        "//editors/nvim:plugin",
+    ],
     data = [":rb"],
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
     rustc_env = {"CARGO_BIN_EXE_rb": "$(rootpath :rb)"},

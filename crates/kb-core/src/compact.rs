@@ -253,6 +253,96 @@ pub fn cut_span(body: &str, span: Range<usize>, id: &str, summary: Option<&str>)
     })
 }
 
+/// What a to-do list's pill of finished items says.
+pub fn done_todos_label(count: usize) -> String {
+    match count {
+        1 => "1 done to-do".to_string(),
+        n => format!("{n} done to-dos"),
+    }
+}
+
+/// Whether a pill is one that finished to-dos were compacted into.
+pub fn is_done_todos(label: &str) -> bool {
+    label
+        .split_once(' ')
+        .is_some_and(|(n, rest)| n.parse::<usize>().is_ok() && matches!(rest, "done to-do" | "done to-dos"))
+}
+
+/// What compacting a to-do list's finished items comes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoneTodos {
+    /// The body with the finished items gone and one pill at the top of
+    /// the list in their place.
+    pub body: String,
+    /// What the pill points to: every finished item, earlier ones first.
+    pub text: String,
+    /// What the pill says.
+    pub label: String,
+    /// Earlier pills of finished items that this one takes in, by id.
+    pub merged: Vec<String>,
+}
+
+/// Squashes the ticked items of a body's `## Todo` list into the pill `id`
+/// at the top of the list, with the items of any earlier such pill
+/// (`earlier` gives a pill's text by id) first, so the list keeps one.
+/// Open items stay as they are, and new ones go on after them.
+pub fn cut_done_todos(
+    body: &str,
+    id: &str,
+    earlier: impl Fn(&str) -> Option<String>,
+) -> Result<DoneTodos, CompactError> {
+    use crate::note::{TODO_HEADING, section, todo_item};
+    let lines: Vec<&str> = body.lines().collect();
+    let (start, end) = section(&lines, TODO_HEADING).ok_or(CompactError::Empty)?;
+    let mut done = Vec::new();
+    let mut merged = Vec::new();
+    let mut kept = Vec::new();
+    for &line in &lines[start + 1..end] {
+        if todo_item(line).is_some_and(|t| t.done) {
+            done.push(line.trim_end());
+            continue;
+        }
+        let only = pills(line);
+        if only.len() == 1 && is_done_todos(&only[0].label) && line.trim() == &line[only[0].span.clone()] {
+            merged.push(only[0].id.clone());
+            continue;
+        }
+        kept.push(line);
+    }
+    if done.is_empty() {
+        return Err(CompactError::Empty);
+    }
+    let mut parts: Vec<String> = merged
+        .iter()
+        .filter_map(|id| earlier(id))
+        .map(|text| text.trim_matches('\n').to_string())
+        .filter(|text| !text.is_empty())
+        .collect();
+    parts.push(done.join("\n"));
+    let text = parts.join("\n");
+    let count = text.lines().filter(|l| todo_item(l).is_some_and(|t| t.done)).count();
+    let label = done_todos_label(count);
+    let pill = token(id, &label);
+    // The heading, a blank line, the pill, then the open items right under
+    // it, so the list reads as one list.
+    let open: Vec<&str> = kept.into_iter().skip_while(|l| l.trim().is_empty()).collect();
+    let mut out: Vec<&str> = lines[..=start].to_vec();
+    out.push("");
+    out.push(&pill);
+    let gap = open.last().is_none_or(|l| !l.trim().is_empty()) && end < lines.len();
+    out.extend(open);
+    if gap {
+        out.push("");
+    }
+    out.extend(&lines[end..]);
+    Ok(DoneTodos {
+        body: out.join("\n") + "\n",
+        text,
+        label,
+        merged,
+    })
+}
+
 /// How many words of a compacted text its pill says when no summary does.
 const LABEL_WORDS: usize = 6;
 
@@ -576,5 +666,39 @@ mod tests {
     fn pills_in_code_are_text_and_labels_stay_one_line() {
         assert!(pills("```\n{{compacted:a1|x}}\n```\n").is_empty());
         assert_eq!(token("a1", "two\nlines }} here"), "{{compacted:a1|two lines } } here}}");
+    }
+
+    #[test]
+    fn finished_to_dos_squash_into_one_pill_at_the_top_of_the_list() {
+        let body = "Intro\n\n## Todo\n- [x] Draft\n- [ ] Review\n- [X] Send\n\n## Notes\nMore\n";
+        let cut = cut_done_todos(body, "p1", |_| None).unwrap();
+        assert_eq!(
+            cut.body,
+            "Intro\n\n## Todo\n\n{{compacted:p1|2 done to-dos}}\n- [ ] Review\n\n## Notes\nMore\n"
+        );
+        assert_eq!(cut.text, "- [x] Draft\n- [X] Send");
+        assert!(cut.merged.is_empty());
+
+        // Later ones join the same pill, earlier items first.
+        let later = "Intro\n\n## Todo\n{{compacted:p1|2 done to-dos}}\n- [x] Review\n\n## Notes\nMore\n- [x] Ship\n";
+        let again = cut_done_todos(later, "p2", |id| (id == "p1").then(|| cut.text.clone())).unwrap();
+        assert_eq!(again.merged, ["p1"]);
+        assert_eq!(again.text, "- [x] Draft\n- [X] Send\n- [x] Review");
+        assert_eq!(again.label, "3 done to-dos");
+        assert!(
+            again
+                .body
+                .contains("## Todo\n\n{{compacted:p2|3 done to-dos}}\n\n## Notes"),
+            "{}",
+            again.body
+        );
+        assert!(again.body.ends_with("- [x] Ship\n"), "outside the list stays");
+
+        assert_eq!(
+            cut_done_todos("## Todo\n- [ ] Open\n", "p", |_| None),
+            Err(CompactError::Empty)
+        );
+        assert_eq!(cut_done_todos("No list\n", "p", |_| None), Err(CompactError::Empty));
+        assert!(is_done_todos("1 done to-do") && !is_done_todos("Done things"));
     }
 }

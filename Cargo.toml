@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kb-core", "crates/kb-server", "crates/kb", "crates/kb-app", "crates/kb-web", "crates/rb"]
+members = ["crates/kb-core", "crates/kb-server", "crates/kb", "crates/kb-app", "crates/kb-web", "crates/rb", "crates/agent-setup"]
 
 [workspace.package]
 version = "0.2.1"
@@ -15,6 +15,7 @@ repository = "https://github.com/uhvesta/knowledge-base"
 kb-core = { path = "crates/kb-core", package = "knowledge-base-core", default-features = false }
 kb-server = { path = "crates/kb-server", package = "knowledge-base-server" }
 kb-app = { path = "crates/kb-app", package = "knowledge-base-app" }
+agent-setup = { path = "crates/agent-setup" }
 axum = "0.8"
 notify = "9"
 rusqlite = { version = "0.44", features = ["bundled"] }

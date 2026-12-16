@@ -304,7 +304,7 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
             }
         }
         Command::Skill(command) => skill(command, cli.dry_run, json)?,
-        Command::InstallSkills(args) => print_steps(&install_skills(args, cli.dry_run)?, json),
+        Command::InstallSkills(args) => install_skills(args, cli.dry_run, json)?,
         Command::Serve(serve) => {
             let vault = open_folder(&cli, actor, "kb serve")?;
             crate::serve::command(vault.root(), serve, json)?;
@@ -499,6 +499,9 @@ pub(crate) fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result
             json,
             "Removed a to-do from",
         ),
+        Command::Todo(TodoCommand::Compact { note }) => {
+            change(vault.compact_todos(note)?, json, "Compacted the finished to-dos of")
+        }
         Command::Tag(TagCommand::Add { note, tags }) => change(vault.add_tags(note, tags)?, json, "Updated"),
         Command::Tag(TagCommand::Rm { note, tags }) => change(vault.remove_tags(note, tags)?, json, "Updated"),
         Command::Link { from, to, label } => change(vault.link(from, to, label.as_deref())?, json, "Linked"),
@@ -1105,7 +1108,7 @@ fn print_thread(thread: &Thread, json: bool) {
 
 fn skill(command: &SkillCommand, dry_run: bool, json: bool) -> Result<(), CliError> {
     let steps = match command {
-        SkillCommand::Install(args) => install_skills(args, dry_run)?,
+        SkillCommand::Install(args) => return install_skills(args, dry_run, json),
         SkillCommand::Uninstall { agents, project } => {
             kb_core::skills::uninstall(&skills::agents(agents), project.as_deref(), dry_run)?
         }
@@ -1127,14 +1130,59 @@ fn skill(command: &SkillCommand, dry_run: bool, json: bool) -> Result<(), CliErr
     Ok(())
 }
 
-fn install_skills(args: &InstallSkillsArgs, dry_run: bool) -> Result<Vec<Step>, CliError> {
+/// Sets kb up in the agents the way the mode says: the plugin and its
+/// skills, kb's MCP server, or both, taking the other way out.
+fn install_skills(args: &InstallSkillsArgs, dry_run: bool, json: bool) -> Result<(), CliError> {
+    use agent_setup::{Mode, Outcome};
+    // With no mode picked, ever, an MCP server someone added by hand stays.
+    let picked = args.mode.or_else(|| agent_setup::remembered("kb"));
+    let mode = picked.unwrap_or(Mode::Skills);
     let agents = skills::agents(&args.agents);
-    Ok(kb_core::skills::install(
-        &agents,
-        args.project.as_deref(),
-        args.force,
-        dry_run,
-    )?)
+    let steps = if mode.skills() {
+        kb_core::skills::install(&agents, args.project.as_deref(), args.force, dry_run)?
+    } else {
+        kb_core::skills::uninstall(&agents, args.project.as_deref(), dry_run)?
+            .into_iter()
+            .filter(|s| s.outcome == skills::Outcome::Removed)
+            .collect()
+    };
+    let mut mcp = Vec::new();
+    if !dry_run {
+        if mode.mcp() {
+            mcp = agent_setup::add_mcp(&agent_setup::Server::of("kb", &["mcp"]));
+        } else if picked.is_some() {
+            // Only what was there to take out is news.
+            mcp = agent_setup::remove_mcp("kb");
+            mcp.retain(|s| s.outcome != Outcome::Skipped);
+        }
+        if let Some(mode) = args.mode {
+            agent_setup::remember("kb", mode);
+        }
+    }
+    if json {
+        if mode == Mode::Skills && mcp.is_empty() {
+            output::json(&steps);
+        } else {
+            output::json(&json!({ "mode": mode, "steps": steps, "mcp": mcp }));
+        }
+    } else {
+        print_steps(&steps, false);
+        for step in &mcp {
+            let mark = match step.outcome {
+                Outcome::Done => "✓",
+                Outcome::Skipped => "-",
+                Outcome::Failed => "✗",
+            };
+            output::line(format_args!("{mark} {}", step.what));
+        }
+        if mode.mcp() && mcp.is_empty() && !dry_run {
+            output::line(format_args!(
+                "No agents here took kb's MCP server. For any other agent, add this to its MCP settings: {}",
+                agent_setup::Server::of("kb", &["mcp"]).json()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn print_steps(steps: &[Step], json: bool) {

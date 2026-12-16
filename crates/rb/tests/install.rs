@@ -48,6 +48,8 @@ impl Machine {
             .env("RB_HOME", self.root.join("rb"))
             .env("PATH", self.root.join("bin"))
             .env("RB_RELEASES", "http://127.0.0.1:9/nowhere")
+            .env("XDG_CONFIG_HOME", self.root.join("config"))
+            .env("AGENT_SETUP_VSCODE_CONFIG", self.root.join("vscode"))
             .args(args)
             .output()
             .unwrap();
@@ -55,6 +57,12 @@ impl Machine {
             out.status.success(),
             String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr),
         )
+    }
+
+    fn json(&self, file: &str) -> Value {
+        std::fs::read_to_string(self.root.join(file))
+            .map(|text| serde_json::from_str(&text).unwrap())
+            .unwrap_or(Value::Null)
     }
 
     fn plugin(&self) -> PathBuf {
@@ -112,8 +120,13 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
             ("vscode".into(), "done".into()),
             ("nvim".into(), "skipped".into()),
             ("mcp".into(), "done".into()),
+            ("mcp".into(), "done".into()),
         ]
     );
+    // Copilot in VS Code reads its MCP servers from VS Code's mcp.json.
+    let vscode = machine.json("vscode/Code/User/mcp.json");
+    assert_eq!(vscode["servers"]["rb"]["type"], "stdio", "{vscode}");
+    assert_eq!(vscode["servers"]["rb"]["args"][0], "mcp", "{vscode}");
     assert_eq!(
         machine.log("code"),
         format!("--install-extension {} --force\n", vsix.display())
@@ -165,6 +178,7 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
             ("vscode".into(), "failed".into()),
             ("nvim".into(), "skipped".into()),
             ("mcp".into(), "done".into()),
+            ("mcp".into(), "done".into()),
         ]
     );
 
@@ -176,7 +190,78 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
             .contains("--uninstall-extension uhvesta.review-base\n")
     );
     assert!(machine.log("claude").ends_with("mcp remove --scope user rb\n"));
+    assert!(machine.json("vscode/Code/User/mcp.json")["servers"]["rb"].is_null());
     assert!(!machine.plugin().exists());
+}
+
+#[test]
+fn rb_install_reaches_copilot_and_antigravity_and_switches_between_mcp_and_skills() {
+    let machine = Machine::new();
+    machine.fake("agy");
+    std::fs::create_dir_all(machine.root.join("home/.copilot")).unwrap();
+    std::fs::write(
+        machine.root.join("home/.copilot/mcp-config.json"),
+        r#"{"mcpServers":{"other":{"type":"local","command":"x","args":[]}}}"#,
+    )
+    .unwrap();
+    let vsix = machine.root.join("review-base.vsix");
+    std::fs::write(&vsix, "not really a vsix").unwrap();
+    let vsix = vsix.to_str().unwrap();
+    let copilot = "home/.copilot/mcp-config.json";
+    let antigravity = "home/.gemini/config/mcp_config.json";
+    let skills = [
+        "home/.claude/skills/rb/SKILL.md",
+        "home/.copilot/skills/rb/SKILL.md",
+        "home/.gemini/config/skills/rb/SKILL.md",
+    ];
+
+    // MCP by default, in every agent here, beside what's there already.
+    let (ok, out) = machine.rb(&["install", "--vsix", vsix]);
+    assert!(ok, "{out}");
+    assert!(out.contains("Copilot CLI") && out.contains("Antigravity"), "{out}");
+    let json = machine.json(copilot);
+    assert_eq!(json["mcpServers"]["rb"]["type"], "local", "{json}");
+    assert_eq!(json["mcpServers"]["rb"]["args"][0], "mcp", "{json}");
+    assert_eq!(json["mcpServers"]["other"]["command"], "x", "{json}");
+    assert_eq!(machine.json(antigravity)["mcpServers"]["rb"]["args"][0], "mcp");
+    assert!(skills.iter().all(|f| !machine.root.join(f).exists()));
+
+    // Skills mode: the skill goes in, every MCP entry comes out, and later
+    // installs keep to it.
+    let (ok, out) = machine.rb(&["install", "--mode", "skills", "--vsix", vsix]);
+    assert!(ok, "{out}");
+    for file in skills {
+        let text = std::fs::read_to_string(machine.root.join(file)).unwrap();
+        assert!(text.starts_with("---\nname: rb\n"), "{file}");
+    }
+    assert!(machine.json(copilot)["mcpServers"]["rb"].is_null());
+    assert_eq!(machine.json(copilot)["mcpServers"]["other"]["command"], "x");
+    assert!(machine.json(antigravity)["mcpServers"]["rb"].is_null());
+    assert!(machine.json("vscode/Code/User/mcp.json")["servers"]["rb"].is_null());
+    assert!(machine.log("claude").ends_with("mcp remove --scope user rb\n"));
+    let adds = machine.log("claude").matches("mcp add").count();
+    let (ok, out) = machine.rb(&["install", "--vsix", vsix]);
+    assert!(ok, "{out}");
+    assert_eq!(machine.log("claude").matches("mcp add").count(), adds);
+    assert!(machine.json(copilot)["mcpServers"]["rb"].is_null());
+
+    // MCP mode takes the skill out again; both has both.
+    let (ok, out) = machine.rb(&["install", "--mode", "mcp", "--vsix", vsix]);
+    assert!(ok, "{out}");
+    assert!(skills.iter().all(|f| !machine.root.join(f).exists()));
+    assert!(!machine.json(copilot)["mcpServers"]["rb"].is_null());
+    let (ok, out) = machine.rb(&["install", "--mode", "both", "--vsix", vsix]);
+    assert!(ok, "{out}");
+    assert!(skills.iter().all(|f| machine.root.join(f).exists()));
+    assert!(!machine.json(antigravity)["mcpServers"]["rb"].is_null());
+
+    let (ok, out) = machine.rb(&["uninstall"]);
+    assert!(ok, "{out}");
+    assert!(skills.iter().all(|f| !machine.root.join(f).exists()));
+    assert!(machine.json(copilot)["mcpServers"]["rb"].is_null());
+    assert!(machine.json(antigravity)["mcpServers"]["rb"].is_null());
+    let (ok, out) = machine.rb(&["install", "--mode", "nope"]);
+    assert!(!ok && out.contains("skills, mcp or both"), "{out}");
 }
 
 #[test]

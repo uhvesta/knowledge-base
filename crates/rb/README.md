@@ -24,10 +24,16 @@ rb install
 ```
 
 `rb install` sets up what this computer has: the VS Code extension in each
-VS Code it finds (also Insiders, Cursor, VSCodium and Windsurf), the Neovim
-plugin, and rb's MCP server in Claude Code and Codex. Name parts to do only
-those: `rb install vscode`, `rb install nvim`, `rb install mcp`;
-`--editor cursor` picks the editor. The extension it installs is the one
+VS Code it finds (also Insiders, Cursor, VSCodium, Windsurf and
+Antigravity), the Neovim plugin, and rb's MCP server in Claude Code, Codex,
+Copilot CLI, Copilot in VS Code and Antigravity. Name parts to do only
+those: `rb install vscode`, `rb install nvim`, `rb install mcp`,
+`rb install skills`; `--editor cursor` picks the editor.
+
+Agents can use rb through its MCP server (the default) or through a skill
+that teaches them the `rb` CLI. `rb install --mode skills` puts the skill in
+and takes the MCP server out, `--mode mcp` does the reverse, and
+`--mode both` sets up both. rb keeps the mode for later installs. The extension it installs is the one
 from rb's own release, so after `brew upgrade uhvesta/tap/rb`, run
 `rb install` again. `rb uninstall` takes it all out.
 

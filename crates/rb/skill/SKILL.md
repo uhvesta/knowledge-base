@@ -1,0 +1,46 @@
+---
+name: rb
+description: >-
+  Review pull requests and local branches with review-base (rb): check a pull
+  request out in its own folder, list the files it changed that nobody has
+  marked as seen, read a file as it was at the base, and mark files as seen.
+  Use when the user asks to review, check out or look at a pull request, or
+  to see what a branch changed.
+---
+
+# review-base (rb)
+
+`rb` checks each pull request out in its own folder (a worktree of one shared
+clone) and keeps track of which changed files have been looked at. The user's
+editor colours the same files, so marking a file as seen clears it for them
+too. Work only through the `rb` CLI, and pass `--json` to read its output.
+
+## Commands
+
+```sh
+rb --json pr 12                         # in a checkout of the repository
+rb --json pr owner/repo#12              # anywhere; or the pull request's address
+rb --json local                         # the repository you're in, against its default branch
+rb --json local --base release/1.2
+rb --json status                        # changed files not yet seen, in the review you're in
+rb --json status --all                  # every changed file
+rb base path/to/file                    # the file as it was at the base, to diff against
+rb --json clear path/to/file            # mark files (or a folder) as seen
+rb --json clear --undo path/to/file
+rb --json ls                            # every review
+rb path 12                              # a review's folder
+rb rm 12                                # remove a checkout
+```
+
+`rb pr` prints the folder: `cd` there to read and run the code. Deleted files
+are written back read-only so they can still be read; git ignores them.
+
+## Reviewing
+
+1. Check the pull request out with `rb pr`, then `rb status` for what's left.
+2. For each file, read it and `rb base <file>` to see what it was, and note
+   what you find for the user.
+3. Mark only the files you actually reviewed with `rb clear`. Don't clear
+   files the user hasn't asked you to review; they use the marks too.
+
+`rb --help` and `rb <command> --help` list every command and flag.

@@ -223,6 +223,9 @@ pub struct Detail {
     /// Its to-do list, in order.
     #[serde(default)]
     pub todos: Vec<crate::Todo>,
+    /// The pills in its to-do list, such as its finished items compacted.
+    #[serde(default)]
+    pub todo_pills: Vec<crate::Pill>,
     /// The text each of its pills points to, by pill id.
     #[serde(default)]
     pub compacted: BTreeMap<String, String>,
@@ -374,6 +377,11 @@ pub fn detail(vault: &Vault, note: &str) -> Result<Detail, Error> {
         compacted: vault.compacted_of(stored)?,
         todos: if vault.settings().todos {
             stored.note.todos()
+        } else {
+            Vec::new()
+        },
+        todo_pills: if vault.settings().todos {
+            stored.note.todo_pills()
         } else {
             Vec::new()
         },

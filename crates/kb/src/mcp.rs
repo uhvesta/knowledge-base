@@ -328,9 +328,12 @@ pub(crate) fn run_tool(vault: &Vault, name: &str, args: &Value) -> Result<Value,
             if let Some(i) = index(args, "remove")? {
                 last = Some(vault.remove_todo(&note, i)?);
             }
+            if args.get("compact_done").and_then(Value::as_bool) == Some(true) {
+                last = Some(vault.compact_todos(&note)?);
+            }
             match last {
                 Some(change) => changed(change),
-                None => return Err(bad("Give add, tick, untick or remove.")),
+                None => return Err(bad("Give add, tick, untick, remove or compact_done.")),
             }
         }
         "delete" => changed(vault.delete(&string(args, "note")?)?),
@@ -561,10 +564,11 @@ pub(crate) fn tools() -> Value {
         {
             "name": "todo",
             "title": "Change a to-do list",
-            "description": "Adds, ticks, unticks or removes an item on a note's to-do list. Items count from 0 in the order `read` shows them.",
+            "description": "Adds, ticks, unticks or removes an item on a note's to-do list. Items count from 0 in the order `read` shows them. `compact_done` squashes the ticked items into one pill at the top of the list (with any earlier one), after removing and ticking.",
             "inputSchema": { "type": "object", "properties": {
                 "note": note, "add": { "type": "string" }, "tick": { "type": "integer", "minimum": 0 },
-                "untick": { "type": "integer", "minimum": 0 }, "remove": { "type": "integer", "minimum": 0 }
+                "untick": { "type": "integer", "minimum": 0 }, "remove": { "type": "integer", "minimum": 0 },
+                "compact_done": { "type": "boolean" }
             }, "required": ["note"] },
             "annotations": edit,
         },

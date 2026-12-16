@@ -391,6 +391,29 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     }
     screen.shoot(snapshots, "sidebar-agent-changes");
     screen.act(|window, cx| window.hover("note-title", cx));
+
+    // A folded top-level note counts its notes' changes beside its own
+    // count of notes.
+    let mut projects = None;
+    screen.until("the Projects row", |window, _| {
+        let row = window
+            .find_all_by_role(Role::TreeItem)
+            .into_iter()
+            .find(|row| row.label() == Some("Projects"));
+        projects = row.and_then(|row| {
+            let id = format!("{:?}", row.path().last()?);
+            Some(id.split("note-").nth(1)?.split('"').next()?.to_string())
+        });
+        projects.is_some()
+    });
+    let projects = projects.unwrap();
+    let toggle = format!("toggle-{projects}");
+    let badge = format!("agent-change-{projects}");
+    screen.act(|window, cx| window.click(toggle.clone(), cx));
+    screen.until("the folded count", |window, _| window.try_find(badge.clone()).is_some());
+    screen.shoot(snapshots, "sidebar-agent-changes-folded");
+    screen.act(|window, cx| window.click(toggle.clone(), cx));
+    screen.until("the notes again", |window, _| window.try_find(badge.clone()).is_none());
     screen.click("section-status");
     screen.until("the statuses again", |window, _| {
         window.try_find("scope-todo").is_some()
@@ -888,6 +911,13 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
         screen.click("todo-0");
         screen.until("the tick", |window, _| window.find("todo-0").checked() == Some(true));
         screen.shoot(snapshots, "todo-top");
+
+        // Finished ones squash into one pill at the top of the list.
+        screen.click("compact-todos");
+        screen.until("the pill", |window, _| {
+            window.try_find("compact-todos").is_none() && window.try_find("todo-1").is_none()
+        });
+        screen.shoot(snapshots, "todo-compacted");
     }
 }
 
