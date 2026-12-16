@@ -194,15 +194,27 @@ impl Backend for LocalBackend {
 
     fn keep_layout(&self, layout: Layout) -> Reply<()> {
         let path = self.layout_file();
+        // Writes run on other threads and may start out of order, so each
+        // takes a number now, and one that finds a newer layout written
+        // first leaves it.
+        static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let number = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let text = serde_json::to_vec_pretty(&layout).map_err(|e| e.to_string())?;
                 if let Some(folder) = path.parent() {
                     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
                 }
-                // One write at a time: they share the partial file.
-                static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-                let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+                // One write at a time: they share the partial file. It
+                // holds the number of the last layout written to each file.
+                static WRITING: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, u64>>> =
+                    std::sync::Mutex::new(None);
+                let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+                let written = writing.get_or_insert_default().entry(path.clone()).or_default();
+                if *written > number {
+                    return Ok(());
+                }
+                *written = number;
                 // Written beside and moved over, so a reader never sees half.
                 let partial = path.with_extension("json.partial");
                 std::fs::write(&partial, text).map_err(|e| e.to_string())?;
