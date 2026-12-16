@@ -152,16 +152,16 @@ try {
       window.addEventListener(type, (e) => window.__events.push(type + " " + name(e.target)), true);
     }
   });
-  const box = await reply.boundingBox();
+  const replyBox = await reply.boundingBox();
   const at = await page.evaluate((x, y) => {
     const t = document.elementFromPoint(x, y);
     return t ? t.tagName + "." + t.className + " '" + t.textContent.slice(0, 20) + "'" : "nothing";
-  }, box.x + box.width / 2, box.y + box.height / 2);
+  }, replyBox.x + replyBox.width / 2, replyBox.y + replyBox.height / 2);
   await reply.click();
   try {
     await page.waitForSelector(".rb-compose textarea", { timeout: 5000 });
   } catch (err) {
-    console.error("Reply at", box, "is under", at, "and the click went:", await page.evaluate(() => window.__events));
+    console.error("Reply at", replyBox, "is under", at, "and the click went:", await page.evaluate(() => window.__events));
     await page.screenshot({ path: join(out, "00-reply-missed.png") });
     throw err;
   }
