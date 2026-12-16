@@ -29,30 +29,46 @@ pub struct NoteRow {
     #[serde(default)]
     pub todo: Option<TodoCount>,
     /// Its latest change, when an agent made it in the last
-    /// [`AGENT_CHANGE_DAY`].
+    /// [`AGENT_CHANGE_WINDOW`], with each of the agents' changes since
+    /// anyone else last changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_change: Option<AgentChange>,
 }
 
-/// How long the sidebar marks a note an agent changed.
-pub const AGENT_CHANGE_DAY: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
+/// How far back the sidebar counts agents' changes to a note.
+pub const AGENT_CHANGE_WINDOW: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
 
-/// An agent's change to a note: who and when.
+/// An agent's change to a note: who and when, and when each change by
+/// agents was made since anyone else changed it, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentChange {
     /// The agent, as commits name it: `agent:claude-code`.
     pub by: String,
     pub at: Timestamp,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<Timestamp>,
 }
 
-/// The notes, by id, whose latest change since `since` an agent made.
+impl AgentChange {
+    /// How many of the agents' changes came after `seen`, at least one.
+    pub fn since(&self, seen: Option<Timestamp>) -> usize {
+        self.edits
+            .iter()
+            .filter(|at| seen.is_none_or(|seen| **at > seen))
+            .count()
+            .max(1)
+    }
+}
+
+/// The notes, by id, whose latest change since `since` an agent made,
+/// with every change agents made after anyone else's last one.
 /// Comments aren't changes to the note: they don't count.
 fn agent_changes(vault: &Vault, since: Timestamp) -> BTreeMap<String, AgentChange> {
     // Without its event log a vault still lists its notes, just unmarked.
     let events = crate::events::EventLog::new(vault.root())
         .since(since)
         .unwrap_or_default();
-    let mut latest: BTreeMap<String, &crate::Event> = BTreeMap::new();
+    let mut runs: BTreeMap<String, Option<AgentChange>> = BTreeMap::new();
     // Oldest first, so the last one wins, even at the same time.
     for event in &events {
         let comment = matches!(
@@ -62,20 +78,25 @@ fn agent_changes(vault: &Vault, since: Timestamp) -> BTreeMap<String, AgentChang
                 | crate::EventKind::CommentResolved { .. }
                 | crate::EventKind::CommentReopened { .. }
         );
-        if !comment {
-            latest.insert(event.note.clone(), event);
+        if comment {
+            continue;
+        }
+        let run = runs.entry(event.note.clone()).or_default();
+        if matches!(event.actor, crate::Actor::Agent { .. }) {
+            let change = run.get_or_insert_with(|| AgentChange {
+                by: String::new(),
+                at: event.at,
+                edits: Vec::new(),
+            });
+            change.by = event.actor.author_name();
+            change.at = event.at;
+            change.edits.push(event.at);
+        } else {
+            *run = None;
         }
     }
-    latest
-        .into_iter()
-        .filter(|(_, event)| matches!(event.actor, crate::Actor::Agent { .. }))
-        .map(|(note, event)| {
-            let change = AgentChange {
-                by: event.actor.author_name(),
-                at: event.at,
-            };
-            (note, change)
-        })
+    runs.into_iter()
+        .filter_map(|(note, change)| Some((note, change?)))
         .collect()
 }
 
@@ -267,7 +288,7 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
     // come from this one read.
     let stored_notes = vault.notes()?;
     let graph = crate::Graph::build(&stored_notes);
-    let mut agent_changes = agent_changes(vault, crate::clock::now() - AGENT_CHANGE_DAY);
+    let mut agent_changes = agent_changes(vault, crate::clock::now() - AGENT_CHANGE_WINDOW);
     let todos = vault.settings().todos;
     let notes = stored_notes
         .into_iter()

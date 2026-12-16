@@ -309,8 +309,8 @@ fn open(
 }
 
 /// Agents' changes at each age the sidebar marks differently. Every change
-/// the fixture made happened at the frozen "now", so its log is moved two
-/// days back, out of the sidebar's day, and changes from earlier today go
+/// the fixture made happened at the frozen "now", so its log is moved eight
+/// days back, out of the sidebar's week, and changes from earlier today go
 /// after it: just now, 25 minutes and 5 hours ago, and one an agent made
 /// that jeff changed again since. The log is committed, as the CLI would
 /// have left it.
@@ -328,11 +328,12 @@ fn age_agent_changes(root: &Path) {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     for event in &mut events {
-        event.at = now - jiff::SignedDuration::from_hours(48);
+        event.at = now - jiff::SignedDuration::from_hours(8 * 24);
     }
     for (title, mins, who) in [
         ("Sync engine design", 2, &agent),
         ("Conflict resolution spike", 4, &agent),
+        ("kb CLI", 40, &agent),
         ("kb CLI", 25, &agent),
         ("tca-rs", 5 * 60, &agent),
         ("Event log", 50, &agent),
@@ -364,8 +365,9 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     });
     screen.shoot(snapshots, "note");
 
-    // The notes agents changed today, with the Status section folded so
-    // every one of them is in view, and the oldest's tooltip.
+    // The notes agents changed this week, each with how many changes since
+    // you looked, the Status section folded so every one is in view, and
+    // the oldest's tooltip.
     screen.click("section-status");
     let mut mark = None;
     screen.until("the marks", |window, _| {
@@ -376,7 +378,7 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
         mark = row.and_then(|row| {
             let id = format!("{:?}", row.path().last()?);
             let id = id.split("note-").nth(1)?.split('"').next()?.to_string();
-            Some(format!("status-dot-{id}"))
+            Some(format!("agent-change-{id}"))
         });
         mark.is_some()
     });
@@ -650,6 +652,14 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
     screen.click("layout-table");
     screen.until("the table", |window, _| window.try_find("board-table").is_some());
     screen.shoot(snapshots, "table");
+
+    // The same notes as their tree, with each branch's progress and the
+    // agents' changes counted beside the fold arrows.
+    screen.click("layout-outline");
+    screen.until("the outline", |window, _| window.try_find("outline").is_some());
+    screen.shoot(snapshots, "outline");
+    screen.click("layout-board");
+    screen.until("the board again", |window, _| window.try_find("outline").is_none());
 
     // A note with files attached: a diff, a screenshot and a log.
     screen.click("search");

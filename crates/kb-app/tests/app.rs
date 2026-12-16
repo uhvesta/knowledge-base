@@ -2201,13 +2201,14 @@ fn the_sidebar_marks_the_notes_an_agent_changed_last(cx: &mut TestAppContext) {
             .try_find(format!("agent-change-{id}"))
             .and_then(|e| e.label().map(str::to_string))
     };
-    // The fixture's agent changed the design and the resolver last; the
-    // design is open, so only the resolver is marked. Nobody but jeff
+    // The fixture's agent changed the design and the resolver last, the
+    // resolver four times since jeff did; the design is open, so only the
+    // resolver is marked. Nobody but jeff
     // touched the primer.
     app.act(cx, |window, _| {
         assert_eq!(
             mark(window, &resolver).as_deref(),
-            Some("Changed by Claude Code just now")
+            Some("4 changes by Claude Code, the last just now")
         );
         assert_eq!(mark(window, &sync), None);
         assert_eq!(mark(window, &primer), None);
@@ -2238,6 +2239,14 @@ fn the_sidebar_marks_the_notes_an_agent_changed_last(cx: &mut TestAppContext) {
         workspace.send(kb_app::model::Action::VaultChanged, cx)
     });
     app.until(cx, "the primer's mark", |window, _| mark(window, &primer).is_some());
+    // Each change since you looked counts.
+    agent.add_tags("Git primer", &["soon".into()]).unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    app.until(cx, "the count", |window, _| {
+        mark(window, &primer).as_deref() == Some("2 changes by Claude Code, the last just now")
+    });
     app.vault().add_tags("Git primer", &["now".into()]).unwrap();
     app.workspace.update(cx, |workspace, cx| {
         workspace.send(kb_app::model::Action::VaultChanged, cx)
@@ -3102,4 +3111,81 @@ fn going_back_to_an_edit_shows_in_the_source(cx: &mut TestAppContext) {
             .is_some_and(|t| t.contains("## Commit flow"))
     });
     assert_eq!(edit_tree(&app, cx), Some((2, 0)));
+}
+
+#[gpui_kit::test]
+fn the_outline_shows_the_tree_with_progress_and_adds_items_in_place(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, cx| window.click("scope-all", cx));
+    app.act(cx, |window, cx| window.click("layout-outline", cx));
+    let row = |title: &str| SharedString::from(format!("item-{}", app.id(title)));
+    let (kba, sync, comments) = (
+        app.id("Knowledge base app"),
+        app.id("Sync engine design"),
+        app.id("Inline comments"),
+    );
+    app.until(cx, "the outline", |window, _| {
+        window.try_find(row("Sync engine design")).is_some()
+    });
+    let progress = |window: &Window| {
+        window
+            .find(format!("item-progress-{kba}"))
+            .label()
+            .map(str::to_string)
+            .unwrap()
+    };
+    let before = app.act(cx, |window, _| {
+        // A child sits further in than its parent.
+        let parent = window.find(row("Knowledge base app")).bounds();
+        let child = window.find(row("Sync engine design")).bounds();
+        assert!(child.top() > parent.top());
+        progress(window)
+    });
+
+    // Folding takes the items under it away, and says how many there are.
+    app.act(cx, |window, cx| window.click(format!("item-toggle-{kba}"), cx));
+    app.until(cx, "the fold", |window, _| {
+        window.try_find(row("Sync engine design")).is_none()
+    });
+    app.act(cx, |window, cx| window.click(format!("item-toggle-{kba}"), cx));
+    app.until(cx, "the unfold", |window, _| {
+        window.try_find(row("Sync engine design")).is_some()
+    });
+
+    // The circle ticks an item done, and its parent's progress moves.
+    app.act(cx, |window, cx| window.click(format!("item-done-{comments}"), cx));
+    app.until(cx, "the status", |_, _| {
+        app.vault().resolve("Inline comments").unwrap().summary.status == kb_core::Status::Done
+    });
+    app.until(cx, "the progress", |window, _| progress(window) != before);
+
+    // The plus on a row opens a field under it; Enter adds and keeps it
+    // open for the next.
+    app.act(cx, |window, cx| window.hover(row("Sync engine design"), cx));
+    app.act(cx, |window, cx| window.click(format!("item-add-{sync}"), cx));
+    app.until(cx, "the field", |window, _| window.try_find("item-input").is_some());
+    app.act(cx, |window, cx| {
+        window.input("Write the outline tests", cx);
+        window.press("enter", cx);
+    });
+    app.until(cx, "the new item", |_, _| {
+        let vault = app.vault();
+        let Ok(new) = vault.resolve("Write the outline tests") else {
+            return false;
+        };
+        vault.graph().unwrap().parents.get(&new.summary.id) == Some(&sync)
+    });
+    app.until(cx, "its row", |window, _| {
+        window.try_find(row("Write the outline tests")).is_some()
+    });
+    app.act(cx, |window, _| {
+        assert!(window.try_find("item-input").is_some());
+        let parent = window.find(row("Sync engine design")).bounds();
+        let child = window.find(row("Write the outline tests")).bounds();
+        assert!(child.left() >= parent.left() && child.top() > parent.top());
+    });
+    // The outline stays what the board shows next time.
+    app.until(cx, "the layout", |_, cx| {
+        app.workspace.read(cx).read(|s| s.layout().outline)
+    });
 }

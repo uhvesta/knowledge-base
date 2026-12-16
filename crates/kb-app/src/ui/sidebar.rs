@@ -6,12 +6,10 @@
 //! it at the top level.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use jiff::{SignedDuration, Timestamp};
 use kb_core::screens::AgentChange;
 use kb_core::{Status, TreeNode};
 
@@ -51,7 +49,7 @@ impl TreeDrag {
 
 /// What the mark on a row says under the pointer: which agent changed
 /// the note, and how long ago.
-struct AgentTip {
+pub(super) struct AgentTip {
     text: String,
 }
 
@@ -151,8 +149,6 @@ pub struct SidebarView {
     scroll: ScrollHandle,
     /// The keyboard moved: the next draw scrolls its row into view.
     follow: bool,
-    /// Draws the sidebar again when an agent's mark on a note next fades.
-    fade: Option<Task<()>>,
     _subscription: Subscription,
 }
 
@@ -179,7 +175,6 @@ impl SidebarView {
             tree: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             follow: false,
-            fade: None,
             _subscription,
         }
     }
@@ -209,14 +204,7 @@ impl Render for SidebarView {
         let follow = std::mem::take(&mut self.follow);
         let store = self.store.clone();
         store.with_state(|state| {
-            let now = kb_core::clock::now();
-            self.fade = next_fade(state, now).map(|wait| {
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(wait).await;
-                    this.update(cx, |_, cx| cx.notify()).ok();
-                })
-            });
-            let (rows, cursor_at) = rows(state, now, &self.tree, cx);
+            let (rows, cursor_at) = rows(state, &self.tree, cx);
             if follow && let Some(at) = cursor_at {
                 self.scroll.scroll_to_item(at);
             }
@@ -466,79 +454,75 @@ fn dot(status: Status, size: f32) -> Div {
         .bg(color(crate::theme::status(status).dot))
 }
 
-/// How strongly a note is marked as changed by an agent `age` ago: fully
-/// for the first ten minutes, then less for the rest of the hour, faintly
-/// for the rest of the day, and then not at all.
-pub fn agent_mark(age: SignedDuration) -> Option<f32> {
-    AGENT_MARKS
-        .iter()
-        .find(|(until, _)| age < *until)
-        .map(|(_, strength)| *strength)
-}
-
-/// How long each strength of [`agent_mark`] lasts, from the change.
-const AGENT_MARKS: [(SignedDuration, f32); 3] = [
-    (SignedDuration::from_mins(10), 1.),
-    (SignedDuration::from_hours(1), 0.55),
-    (kb_core::screens::AGENT_CHANGE_DAY, 0.3),
-];
-
-/// The notes agents changed last, by id.
-fn agent_changes(state: &State) -> HashMap<&str, &AgentChange> {
+/// How many changes agents made since you looked, by note id.
+pub(super) fn agent_changes(state: &State) -> HashMap<&str, (&AgentChange, usize)> {
     state
         .library
         .iter()
         .flat_map(|library| &library.notes)
-        .filter_map(|note| Some((note.summary.id.as_str(), state.agent_mark(note)?)))
+        .filter_map(|note| {
+            let change = state.agent_mark(note)?;
+            Some((note.summary.id.as_str(), (change, state.agent_edits(note))))
+        })
         .collect()
 }
 
-/// How long until the next agent's mark fades a step, if any is showing.
-fn next_fade(state: &State, now: Timestamp) -> Option<Duration> {
-    agent_changes(state)
-        .values()
-        .filter_map(|change| {
-            let age = now.duration_since(change.at);
-            let (until, _) = AGENT_MARKS.iter().find(|(until, _)| age < *until)?;
-            Duration::try_from(*until - age).ok()
-        })
-        .min()
-}
-
-/// "Changed by Claude Code 12 min ago".
-fn agent_change_label(change: &AgentChange, now: &jiff::Zoned) -> String {
+/// "Changed by Claude Code 12 min ago", or with more than one change,
+/// "3 changes by Claude Code, the last 12 min ago".
+pub(super) fn agent_change_label(change: &AgentChange, edits: usize, now: &jiff::Zoned) -> String {
     let name = kb_core::screens::actor_name(&change.by);
     let name = name.strip_suffix(" via cli").unwrap_or(&name);
-    format!("Changed by {name} {}", crate::format::ago(change.at, now))
+    let ago = crate::format::ago(change.at, now);
+    if edits > 1 {
+        format!("{edits} changes by {name}, the last {ago}")
+    } else {
+        format!("Changed by {name} {ago}")
+    }
 }
 
-/// The mark on a note's status dot that an agent changed it: a red dot off
-/// the status dot's upper right, in a ring of the row's own fill so it
-/// stands apart from a red status dot. It sits over the row rather than in
-/// it, so a note's row is laid out the same with it or without.
-fn agent_pip(id: &str, change: &AgentChange, strength: f32, row_fill: u32) -> impl IntoElement {
+/// The changes agents made under a folded note, which its row counts.
+pub(super) fn hidden_edits(node: &TreeNode, changes: &HashMap<&str, (&AgentChange, usize)>) -> usize {
+    node.children
+        .iter()
+        .map(|child| changes.get(child.note.id.as_str()).map_or(0, |(_, n)| *n) + hidden_edits(child, changes))
+        .sum()
+}
+
+/// The red count beside a row's fold arrow: how many changes agents made
+/// to the note, and under it while it's folded, since you last looked.
+pub(super) fn agent_badge(key: String, edits: usize, label: String, chosen: bool) -> impl IntoElement {
+    let tip = label.clone();
     div()
-        .id(SharedString::from(format!("agent-change-{id}")))
+        .id(SharedString::from(key))
         .test_support()
-        .aria_label(agent_change_label(change, &crate::format::now()))
-        .absolute()
-        .top(px(-5.))
-        .right(px(-5.))
-        .size(px(8.))
+        .aria_label(label)
+        .flex_none()
+        .h(px(15.))
+        .min_w(px(15.))
+        .px(px(4.))
+        .flex()
+        .items_center()
+        .justify_center()
         .rounded_full()
-        .border(px(1.5))
-        .border_color(color(row_fill))
-        .bg(Hsla::from(color(AGENT_CHANGE)).opacity(strength))
+        .when(chosen, |d| d.border_1().border_color(color(WHITE)))
+        .bg(color(AGENT_CHANGE))
+        .text_color(color(WHITE))
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(if edits > 99 {
+            "99+".to_string()
+        } else {
+            edits.to_string()
+        })
+        .tooltip(move |_, cx| {
+            let text = tip.clone();
+            cx.new(|_| AgentTip { text }).into()
+        })
 }
 
 /// Every row the sidebar shows, top to bottom, and where the keyboard's
 /// row is among them.
-fn rows(
-    state: &State,
-    now: Timestamp,
-    tree_focus: &FocusHandle,
-    cx: &mut Context<SidebarView>,
-) -> (Vec<AnyElement>, Option<usize>) {
+fn rows(state: &State, tree_focus: &FocusHandle, cx: &mut Context<SidebarView>) -> (Vec<AnyElement>, Option<usize>) {
     let board = state.route == Route::Board;
     let filtering = !state.filter.trim().is_empty();
     let mut rows: Vec<AnyElement> = Vec::new();
@@ -606,6 +590,7 @@ fn rows(
         );
     }
     let agent_changes = agent_changes(state);
+    let now_zoned = crate::format::now();
     // The ids above each row, so a drop can't put a note under its own child.
     let mut above: Vec<String> = Vec::new();
     for item in &tree {
@@ -613,9 +598,19 @@ fn rows(
             cursor_at = Some(rows.len());
         }
         above.truncate(item.level - 1);
-        let agent = agent_changes.get(item.id()).and_then(|change| {
-            let strength = agent_mark(now.duration_since(change.at))?;
-            Some((*change, strength))
+        let own = agent_changes.get(item.id()).copied();
+        let hidden = if item.open {
+            0
+        } else {
+            hidden_edits(item.node, &agent_changes)
+        };
+        let edits = own.map_or(0, |(_, n)| n) + hidden;
+        let agent = (edits > 0).then(|| {
+            let label = match own {
+                Some((change, n)) if hidden == 0 => agent_change_label(change, n, &now_zoned),
+                _ => format!("{edits} changes by agents in here since you looked"),
+            };
+            (edits, label)
         });
         rows.push(note_row(item, &above, selected, cursor, agent, tree_focus, cx));
         above.push(item.id().to_string());
@@ -627,27 +622,20 @@ fn descendants(node: &TreeNode) -> usize {
     node.children.iter().map(|c| 1 + descendants(c)).sum()
 }
 
-/// A note's row in the tree. `agent` is the agent's change to mark on it,
-/// if it's the note's latest, and how strongly.
+/// A note's row in the tree. `agent` is how many changes agents made to it,
+/// or under it while it's folded, since you looked, and what that says.
 fn note_row(
     item: &TreeRow,
     above: &[String],
     selected: Option<&str>,
     cursor: Option<&str>,
-    agent: Option<(&AgentChange, f32)>,
+    agent: Option<(usize, String)>,
     tree_focus: &FocusHandle,
     cx: &mut Context<SidebarView>,
 ) -> AnyElement {
     let id = item.id().to_string();
     let chosen = selected == Some(id.as_str());
     let on_cursor = cursor == Some(id.as_str());
-    let row_fill = if chosen {
-        SELECTION
-    } else if on_cursor {
-        CURSOR
-    } else {
-        SIDEBAR
-    };
     let has_children = item.has_children();
     let indent = 4. + INDENT * (item.level - 1) as f32;
     let note = &item.node.note;
@@ -736,6 +724,24 @@ fn note_row(
     })
     .when(!item.matched && !chosen, |d| d.text_color(color(MUTED)))
     .child(chevron)
+    // In the fold arrow's place on a note with nothing under it, and off
+    // the arrow's left on one with notes under it, so the row's title stays
+    // where its siblings' are. A top-level arrow has the sidebar's margin
+    // to its left.
+    .when_some(agent, |d, (edits, label)| {
+        let left = if has_children {
+            (indent - 17.).max(-11.)
+        } else {
+            indent + 0.5
+        };
+        d.relative()
+            .child(div().absolute().top(px(6.5)).left(px(left)).child(agent_badge(
+                format!("agent-change-{id}"),
+                edits,
+                label,
+                chosen,
+            )))
+    })
     .child(
         div()
             .id(SharedString::from(format!("status-dot-{id}")))
@@ -746,36 +752,11 @@ fn note_row(
             .p(px(1.))
             .rounded(px(4.))
             .when(chosen, |d| d.bg(color(WHITE)))
-            .child(dot(note.status, 6.))
-            .when_some(agent, |d, (change, strength)| {
-                let tip = change.clone();
-                d.child(agent_pip(&id, change, strength, row_fill))
-                    .tooltip(move |_, cx| {
-                        let text = agent_change_label(&tip, &crate::format::now());
-                        cx.new(|_| AgentTip { text }).into()
-                    })
-            }),
+            .child(dot(note.status, 6.)),
     )
     .child(div().ml(px(2.)).min_w_0().child(label(note.title.clone())))
     .when(item.level == 1 && has_children, |d| {
         d.child(count_label(descendants(item.node), chosen))
     })
     .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{SignedDuration, agent_mark};
-
-    #[test]
-    fn an_agents_mark_fades_over_a_day() {
-        let mark = |mins: i64| agent_mark(SignedDuration::from_mins(mins));
-        assert_eq!(mark(0), Some(1.));
-        assert_eq!(mark(9), Some(1.));
-        assert_eq!(mark(10), Some(0.55));
-        assert_eq!(mark(59), Some(0.55));
-        assert_eq!(mark(60), Some(0.3));
-        assert_eq!(mark(23 * 60 + 59), Some(0.3));
-        assert_eq!(mark(24 * 60), None);
-    }
 }

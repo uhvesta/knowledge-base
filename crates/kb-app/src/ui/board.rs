@@ -68,7 +68,7 @@ fn subtitle(scope: &Scope) -> String {
 
 /// Two buttons in a track, one of them pressed, as the board and table
 /// switch and the sort switch draw.
-fn segmented<const N: usize>(
+pub(super) fn segmented<const N: usize>(
     options: [(&'static str, &'static str, bool, Action); N],
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
@@ -127,7 +127,7 @@ fn meta(note: &NoteRow, now: &jiff::Zoned) -> String {
 
 /// When the note is due, as a card or a row says it, and whether it's
 /// late: done notes are never late.
-fn due_label(note: &NoteRow, now: &jiff::Zoned) -> Option<(String, bool)> {
+pub(super) fn due_label(note: &NoteRow, now: &jiff::Zoned) -> Option<(String, bool)> {
     let due = note.summary.due?;
     let today = now.date();
     let late = due < today && !matches!(note.summary.status, Status::Done | Status::Archived);
@@ -467,7 +467,7 @@ fn created(day: &str) -> String {
         .unwrap_or_else(|_| day.to_string())
 }
 
-pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
+pub fn view(state: &State, adding: Option<&super::outline::Adding>, cx: &mut Context<Workspace>) -> impl IntoElement {
     let now = format::now();
     let mut notes: Vec<&NoteRow> = state
         .library
@@ -480,13 +480,15 @@ pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
         _ => SHOWN.to_vec(),
     };
     let mut columns: Vec<AnyElement> = Vec::new();
-    if !state.table {
+    if !state.table && !state.outline {
         for status in statuses {
             let column_notes: Vec<&NoteRow> = notes.iter().copied().filter(|n| n.summary.status == status).collect();
             columns.push(column(status, &column_notes, &now, cx).into_any_element());
         }
     }
-    let body: AnyElement = if state.table {
+    let body: AnyElement = if state.outline {
+        super::outline::view(state, adding, cx).into_any_element()
+    } else if state.table {
         table(&notes, &now, cx).into_any_element()
     } else {
         div()
@@ -530,31 +532,48 @@ pub fn view(state: &State, cx: &mut Context<Workspace>) -> impl IntoElement {
                     div()
                         .text_size(px(12.))
                         .text_color(color(MUTED))
-                        .child(subtitle(&state.scope)),
+                        .child(if state.outline {
+                            super::outline::scope_note(&state.scope).to_string()
+                        } else {
+                            subtitle(&state.scope)
+                        }),
                 )
                 .child(div().flex_1())
+                .when(!state.outline, |d| {
+                    d.child(segmented(
+                        [
+                            (
+                                "sort-updated",
+                                "Last updated",
+                                state.sort == Sort::Updated,
+                                Action::SetSort(Sort::Updated),
+                            ),
+                            (
+                                "sort-created",
+                                "Created",
+                                state.sort == Sort::Created,
+                                Action::SetSort(Sort::Created),
+                            ),
+                            ("sort-due", "Due", state.sort == Sort::Due, Action::SetSort(Sort::Due)),
+                        ],
+                        cx,
+                    ))
+                })
                 .child(segmented(
                     [
+                        ("layout-outline", "Outline", state.outline, Action::SetOutline(true)),
                         (
-                            "sort-updated",
-                            "Last updated",
-                            state.sort == Sort::Updated,
-                            Action::SetSort(Sort::Updated),
+                            "layout-board",
+                            "Board",
+                            !state.outline && !state.table,
+                            Action::SetTable(false),
                         ),
                         (
-                            "sort-created",
-                            "Created",
-                            state.sort == Sort::Created,
-                            Action::SetSort(Sort::Created),
+                            "layout-table",
+                            "Table",
+                            !state.outline && state.table,
+                            Action::SetTable(true),
                         ),
-                        ("sort-due", "Due", state.sort == Sort::Due, Action::SetSort(Sort::Due)),
-                    ],
-                    cx,
-                ))
-                .child(segmented(
-                    [
-                        ("layout-board", "Board", !state.table, Action::SetTable(false)),
-                        ("layout-table", "Table", state.table, Action::SetTable(true)),
                     ],
                     cx,
                 )),

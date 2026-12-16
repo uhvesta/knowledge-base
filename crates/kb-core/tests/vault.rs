@@ -979,6 +979,7 @@ fn the_library_marks_the_notes_an_agent_changed_last() {
     }
     let agent = Vault::open(dir.path(), agent()).unwrap();
     agent.write_body("Theirs", "Changed.").unwrap();
+    agent.add_tags("Theirs", &["later".into()]).unwrap();
     agent.write_body("Taken back", "Changed.").unwrap();
     vault.write_body("Taken back", "Changed back.").unwrap();
     // Comments aren't changes to the note, either way.
@@ -989,6 +990,10 @@ fn the_library_marks_the_notes_an_agent_changed_last() {
     let change = |title: &str| library.by_title(title).unwrap().agent_change.clone();
     let theirs = change("Theirs").expect("the agent's change");
     assert_eq!(theirs.by, "agent:claude-code");
+    // Both of the agent's changes since jeff's count.
+    assert_eq!(theirs.edits.len(), 2);
+    assert_eq!(theirs.since(None), 2);
+    assert_eq!(theirs.since(Some(theirs.edits[0])), 1);
     assert!(kb_core::clock::now().duration_since(theirs.at) < jiff::SignedDuration::from_mins(1));
     assert_eq!(change("Mine"), None);
     assert_eq!(change("Taken back"), None);

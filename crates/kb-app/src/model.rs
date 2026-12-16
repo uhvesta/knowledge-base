@@ -329,6 +329,11 @@ pub struct State {
     pub load_failed: bool,
     /// The board shows as a table.
     pub table: bool,
+    /// The board shows as an outline: the tree, with how far along each
+    /// branch is. It wins over `table`.
+    pub outline: bool,
+    /// Items folded in the outline, by note id.
+    pub outline_folded: BTreeSet<String>,
     /// How the board and the table order notes.
     pub sort: Sort,
     /// A note being made, by title, to open once it's read.
@@ -485,6 +490,8 @@ pub struct Layout {
     pub sidebar_width: f32,
     pub folded: BTreeSet<Section>,
     pub table: bool,
+    pub outline: bool,
+    pub outline_folded: BTreeSet<String>,
     pub sort: Sort,
     pub panel_folded: BTreeSet<Panel>,
     pub seen: BTreeMap<String, jiff::Timestamp>,
@@ -544,6 +551,8 @@ impl Default for Layout {
             sidebar_width: SIDEBAR_WIDTH,
             folded: BTreeSet::new(),
             table: false,
+            outline: false,
+            outline_folded: BTreeSet::new(),
             sort: Sort::Updated,
             panel_folded: BTreeSet::new(),
             seen: BTreeMap::new(),
@@ -660,6 +669,8 @@ impl Default for State {
             can_install_skills: false,
             load_failed: false,
             table: false,
+            outline: false,
+            outline_folded: BTreeSet::new(),
             sort: Sort::Updated,
             opening: None,
             history: None,
@@ -709,6 +720,8 @@ impl State {
             sidebar_width: self.sidebar_width,
             folded: self.folded.clone(),
             table: self.table,
+            outline: self.outline,
+            outline_folded: self.outline_folded.clone(),
             sort: self.sort,
             panel_folded: self.panel_folded.clone(),
             seen: self.seen.clone(),
@@ -726,6 +739,8 @@ impl State {
         };
         self.folded = layout.folded;
         self.table = layout.table;
+        self.outline = layout.outline;
+        self.outline_folded = layout.outline_folded;
         self.sort = layout.sort;
         self.panel_folded = layout.panel_folded;
         self.seen = layout.seen;
@@ -739,6 +754,13 @@ impl State {
         let id = &note.summary.id;
         let seen = self.selected.as_ref() == Some(id) || self.seen.get(id).is_some_and(|at| *at >= change.at);
         (!seen).then_some(change)
+    }
+
+    /// How many changes agents made to a note since you last opened it, or
+    /// 0 when it has none to show.
+    pub fn agent_edits(&self, note: &NoteRow) -> usize {
+        self.agent_mark(note)
+            .map_or(0, |change| change.since(self.seen.get(&note.summary.id).copied()))
     }
 
     /// Notes that the open note's agent change is seen, and forgets notes
@@ -918,6 +940,10 @@ pub enum Action {
     PickNote(Pick),
     ClosePalette,
     SetTable(bool),
+    /// Shows the board as the outline, or not.
+    SetOutline(bool),
+    /// Folds or unfolds an item in the outline, by note id.
+    FoldItem(String),
     /// Orders the board and the table by when notes changed or were made.
     SetSort(Sort),
     PaletteQuery(String),
@@ -2567,6 +2593,17 @@ impl Reducer for App {
             }
             Action::SetTable(table) => {
                 state.table = table;
+                state.outline = false;
+                self.keep(state)
+            }
+            Action::SetOutline(outline) => {
+                state.outline = outline;
+                self.keep(state)
+            }
+            Action::FoldItem(id) => {
+                if !state.outline_folded.remove(&id) {
+                    state.outline_folded.insert(id);
+                }
                 self.keep(state)
             }
             Action::SetSort(sort) => {

@@ -16,6 +16,7 @@ mod graph;
 mod history;
 mod inspector;
 mod note;
+mod outline;
 mod palette;
 mod review;
 mod sidebar;
@@ -358,6 +359,9 @@ pub struct Workspace {
     tag_subscription: Option<Subscription>,
     /// The inspector's field for a new to-do, while it's open.
     todo_input: Option<Entity<InputState>>,
+    /// The outline's row for a new item, and the note it goes under.
+    item_input: Option<(Entity<InputState>, Option<String>)>,
+    item_subscription: Option<Subscription>,
     todo_subscription: Option<Subscription>,
     /// The title bar was pressed somewhere other than a control, so moving
     /// the pointer moves the window.
@@ -459,6 +463,8 @@ impl Workspace {
             tag_input: None,
             tag_subscription: None,
             todo_input: None,
+            item_input: None,
+            item_subscription: None,
             todo_subscription: None,
             titlebar_press: false,
             watch: None,
@@ -545,6 +551,66 @@ impl Workspace {
         self.todo_subscription = Some(subscription);
         self.todo_input = Some(input);
         cx.notify();
+    }
+
+    /// Opens a row in the outline to type a new item in, under `parent` or
+    /// at the top. Enter adds it and leaves the row open for the next one.
+    pub fn start_item(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("New item"));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        if let Some(parent) = &parent {
+            // Show where it goes.
+            if self.read(|s| s.outline_folded.contains(parent)) {
+                self.send(Action::FoldItem(parent.clone()), cx);
+            }
+        }
+        let under = parent.clone();
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        let title = input.read(cx).value().trim().to_string();
+                        if title.is_empty() {
+                            this.end_item(window, cx);
+                            return;
+                        }
+                        let status = this.read(|s| match s.scope {
+                            crate::model::Scope::Status(status) if status != kb_core::Status::Archived => Some(status),
+                            _ => None,
+                        });
+                        this.send(
+                            Action::Apply(kb_core::ops::Op::Create {
+                                title,
+                                kind: None,
+                                status,
+                                tags: Vec::new(),
+                                folder: None,
+                                parent: under.clone(),
+                                body: None,
+                                links: Vec::new(),
+                                due: None,
+                            }),
+                            cx,
+                        );
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    InputEvent::Blur => this.end_item(window, cx),
+                    _ => {}
+                },
+            );
+        self.item_subscription = Some(subscription);
+        self.item_input = Some((input, parent));
+        cx.notify();
+    }
+
+    fn end_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.item_input.take().is_some() {
+            self.item_subscription = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
     }
 
     fn end_todo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1346,7 +1412,13 @@ impl Workspace {
             (Route::History, Some(history)) => {
                 history::view(state, history, self.shown.as_ref(), cx).into_any_element()
             }
-            (Route::Board, _) => board::view(state, cx).into_any_element(),
+            (Route::Board, _) => {
+                let adding = self.item_input.as_ref().map(|(input, parent)| outline::Adding {
+                    input,
+                    parent: parent.as_deref(),
+                });
+                board::view(state, adding.as_ref(), cx).into_any_element()
+            }
             (Route::Diff, _) if state.review.is_some() => match &state.review {
                 Some(open) => review::view(state, open, self.review.as_ref(), cx).into_any_element(),
                 None => div().into_any_element(),
