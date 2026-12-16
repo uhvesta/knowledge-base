@@ -153,9 +153,21 @@ try {
   assert.equal(listed.comments[0].replies[0].body, "Good call. Keep it configurable.");
   assert.equal(listed.comments[0].replies[0].author, "Ada");
 
+  // c comments on the line the cursor is on.
+  const lines = await page.$$(".monaco-diff-editor .editor.modified .view-line");
+  await lines[2].click();
+  await page.keyboard.press("c");
+  await page.waitForSelector(".rb-compose textarea");
+  await page.type(".rb-compose textarea", "Should this be public?");
+  await page.click(".rb-compose button.go");
+  await page.waitForFunction(() => document.querySelectorAll(".rb-card:not(.rb-compose)").length === 2 && !document.querySelector(".rb-compose"));
+  const mine = JSON.parse(run("comments", "--json")).comments.find((c) => c.body === "Should this be public?");
+  assert.equal(mine.author, "Ada");
+  assert.equal(mine.path, "src/server.rs");
+
   // An agent's comment made while the page is open shows up by itself.
   run("comment", "src/server.rs:22", "--as", "Claude Code", "This panics on an empty token; the caller should get a 401 instead.");
-  await page.waitForFunction(() => document.querySelectorAll(".rb-card:not(.rb-compose)").length === 2, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelectorAll(".rb-card:not(.rb-compose)").length === 3, { timeout: 15000 });
   await shot("a-new-comment-arrives-live");
 
   await page.click('[data-mode="split"]');

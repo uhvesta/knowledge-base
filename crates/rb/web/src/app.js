@@ -674,7 +674,6 @@ function currentEditor() {
 const zones = []; // [editor, id]
 function clearZones() {
   for (const [editor, id] of zones.splice(0)) editor.changeViewZones((z) => z.removeZone(id));
-  composing = null;
 }
 
 let composing = null; // { side, line }
