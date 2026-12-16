@@ -631,6 +631,13 @@ fn the_inspectors_sections_fold_and_the_todo_list_ticks(cx: &mut TestAppContext)
     // the card shows, and opens in place.
     app.act(cx, |window, cx| window.click("compact-todos", cx));
     app.until_file(cx, "Sync engine design", "|1 done to-do}}");
+    // The file is written before the app reads it back, so wait for that.
+    let workspace = app.workspace.clone();
+    app.until(cx, "the pill in the note's state", |_, cx| {
+        workspace
+            .read(cx)
+            .read(|s| s.open_detail().is_some_and(|d| !d.todo_pills.is_empty()))
+    });
     let pill = app.act(cx, |_, cx| {
         app.workspace
             .read(cx)
