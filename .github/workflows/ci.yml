@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, claude/bazel-tests]
+    # Work branches get the same checks before they reach main; only main
+    # releases.
+    branches: [main, "claude/**"]
   pull_request:
 
 env:
