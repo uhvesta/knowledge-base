@@ -130,7 +130,6 @@ pub fn view(
     detail: &Detail,
     status_menu: bool,
     tag_input: Option<&Entity<InputState>>,
-    todo_input: Option<&Entity<InputState>>,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let read_only = state.read_only();
@@ -420,7 +419,6 @@ pub fn view(
         links,
         cx,
     );
-    let todo_section = todos(state, detail, read_only, todo_input, cx);
     let due_row = due(state, note, read_only, cx);
 
     // A note that links here twice, in its text and as a labelled link,
@@ -580,7 +578,6 @@ pub fn view(
             ],
             cx,
         ))
-        .children(todo_section)
         .child(parent_section)
         .child(links_section)
         .when(backlink_count > 0, |d| {
@@ -637,9 +634,6 @@ pub fn view(
         .children(menu)
 }
 
-/// The note's optional to-do list: a box to tick for each item, and a field
-/// to add one. Kept in the note as a `## Todo` list, so it's in the
-/// markdown too.
 /// The day the note is due and how far off it is, in red once it's late,
 /// on one line under the status, with a way to set, change or clear it.
 fn due(state: &State, note: &kb_core::NoteSummary, read_only: bool, cx: &mut Context<Workspace>) -> AnyElement {
@@ -709,7 +703,12 @@ fn due(state: &State, note: &kb_core::NoteSummary, read_only: bool, cx: &mut Con
     row.into_any_element()
 }
 
-fn todos(
+/// The note's optional to-do list, shown at the top of the note: a box to
+/// tick for each item, and a field to add one. Kept in the note as a
+/// `## Todo` list, so it's in the markdown too. `None` while the list is
+/// empty and no item is being typed: the note's top line offers to start
+/// one.
+pub(super) fn todos(
     state: &State,
     detail: &Detail,
     read_only: bool,
@@ -722,7 +721,7 @@ fn todos(
         return None;
     }
     let items = &detail.todos;
-    if read_only && items.is_empty() {
+    if items.is_empty() && (read_only || input.is_none()) {
         return None;
     }
     let note = detail.view.note.id.clone();
@@ -843,5 +842,13 @@ fn todos(
             cx,
         )]
     };
-    Some(panel(state, Panel::Todo, title, 6., actions, body, cx))
+    Some(
+        panel(state, Panel::Todo, title, 6., actions, body, cx)
+            .px(px(14.))
+            .py(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(color(PALETTE_LINE))
+            .bg(color(WHITE)),
+    )
 }

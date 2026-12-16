@@ -598,7 +598,14 @@ fn the_inspectors_sections_fold_and_the_todo_list_ticks(cx: &mut TestAppContext)
         window.try_find("link-parent").is_some()
     });
 
-    // A to-do goes in the note's own Todo list and ticks from the inspector.
+    // A to-do goes in the note's own Todo list, which shows at the top of
+    // the note and ticks there.
+    let texts = |window: &Window| -> Vec<usize> {
+        (0..40)
+            .filter(|n| window.try_find(SharedString::from(format!("text-{n}"))).is_some())
+            .collect()
+    };
+    let texts_before = app.act(cx, |window, _| texts(window));
     app.act(cx, |window, cx| window.click("add-todo", cx));
     app.until(cx, "the to-do field", |window, _| {
         window.try_find("todo-input").is_some()
@@ -609,6 +616,14 @@ fn the_inspectors_sections_fold_and_the_todo_list_ticks(cx: &mut TestAppContext)
     });
     app.until_file(cx, "Sync engine design", "## Todo\n\n- [ ] Write the migration\n");
     app.until(cx, "the to-do row", |window, _| window.try_find("todo-0").is_some());
+    app.act(cx, |window, _| {
+        // Above the note's first paragraph, and not again at the bottom.
+        let todo = window.find("todo-0").bounds();
+        let text = window.find("text-1").bounds();
+        assert!(todo.origin.y < text.origin.y, "{todo:?} {text:?}");
+    });
+    // The Todo section at the end of the body isn't drawn a second time.
+    assert_eq!(app.act(cx, |window, _| texts(window)), texts_before);
     app.act(cx, |window, cx| window.click("todo-0", cx));
     app.until_file(cx, "Sync engine design", "- [x] Write the migration");
 }
@@ -2601,6 +2616,98 @@ fn selected_text_in_the_rendered_note_compacts_into_a_pill_where_it_was(cx: &mut
             .starts_with("compact: Sync engine design")
     });
     // Uncompacting puts the very same text back.
+    app.vault().uncompact("Sync engine design", &pill.id).unwrap();
+    assert_eq!(body(&app, "Sync engine design"), before);
+}
+
+#[gpui_kit::test]
+fn a_heading_folds_its_section_away_without_changing_the_note(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let before = app.file("Sync engine design");
+    // The chevron shows with the pointer over the heading.
+    let heading = app.act(cx, |window, _| window.find("text-2").bounds());
+    app.act(cx, |window, cx| move_mouse(window, heading.center(), cx));
+    app.until(cx, "the chevron", |window, _| window.find("fold-heading-2").visible());
+    app.act(cx, |window, cx| window.click("fold-heading-2", cx));
+    app.until(cx, "the section to fold", |window, _| {
+        window.try_find("flowchart-3").is_none()
+    });
+    app.act(cx, |window, _| {
+        // Everything under "Commit flow" goes, up to the next heading.
+        assert!(window.try_find("text-4").is_none());
+        assert!(window.try_find("text-2").is_some());
+        assert!(window.try_find("text-6").is_some());
+        assert_eq!(window.find("fold-heading-2").label(), Some("Unfold Commit flow"));
+    });
+    assert_eq!(app.file("Sync engine design"), before);
+    app.act(cx, |window, cx| window.click("fold-heading-2", cx));
+    app.until(cx, "the section to open", |window, _| {
+        window.try_find("flowchart-3").is_some() && window.try_find("text-4").is_some()
+    });
+}
+
+/// Drags in the rendered note from the start of the opening paragraph to
+/// `to` in the "Open questions" heading's text.
+fn select_to_open_questions(
+    app: &Harness,
+    cx: &mut TestAppContext,
+    to: impl Fn(gpui_kit::Bounds<gpui_kit::Pixels>) -> gpui_kit::Pixels,
+) {
+    let first = app.act(cx, |window, _| window.find("text-1").bounds());
+    let heading = app.act(cx, |window, _| window.find("text-6").bounds());
+    app.act(cx, |window, cx| {
+        window.drag(
+            gpui_kit::point(first.origin.x + px(1.), first.origin.y + px(12.)),
+            gpui_kit::point(to(heading), heading.center().y),
+            cx,
+        )
+    });
+    app.until(cx, "the selection's toolbar", |window, _| {
+        window.try_find("selection-compact").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn a_selection_runs_across_paragraphs_headings_and_code(cx: &mut TestAppContext) {
+    let app = open(cx);
+    // From the opening words to the middle of a heading three blocks down,
+    // past a diagram.
+    select_to_open_questions(&app, cx, |heading| heading.origin.x + px(40.));
+    app.act(cx, |window, cx| window.press(&primary("c"), cx));
+    cx.run_until_parked();
+    let copied = clipboard(cx);
+    assert!(copied.starts_with("Each vault is a git repository."), "{copied}");
+    assert!(
+        copied.contains("for the basics.\n\nCommit flow\n\n```mermaid"),
+        "{copied}"
+    );
+    assert!(
+        copied.contains("Set it per vault in .kb/config.yaml:\n\n```yaml"),
+        "{copied}"
+    );
+    assert!(copied.contains("```\n\nOp"), "{copied}");
+    assert!(!copied.ends_with("questions"), "{copied}");
+}
+
+#[gpui_kit::test]
+fn whole_blocks_selected_together_compact_into_a_pill_on_its_own_line(cx: &mut TestAppContext) {
+    let app = open(cx);
+    let before = body(&app, "Sync engine design");
+    select_to_open_questions(&app, cx, |heading| heading.right() - px(2.));
+    app.act(cx, |window, cx| window.click("selection-compact", cx));
+    app.until_file(cx, "Sync engine design", "{{compacted:");
+    let after = body(&app, "Sync engine design");
+    let pill = kb_core::compact::pills(&after).remove(0);
+    // The pill takes the place of all four blocks, on a line of its own,
+    // and the list under the heading stays.
+    assert!(
+        after[..pill.span.start].ends_with("# Sync engine design\n\n"),
+        "{after}"
+    );
+    assert!(after[pill.span.end..].starts_with("\n\n- [x] Pick gitoxide"), "{after}");
+    let (_, kept) = app.vault().expand("Sync engine design", &pill.id).unwrap();
+    assert!(kept.starts_with("Each vault"), "{kept}");
+    assert!(kept.trim_end().ends_with("## Open questions"), "{kept:?}");
     app.vault().uncompact("Sync engine design", &pill.id).unwrap();
     assert_eq!(body(&app, "Sync engine design"), before);
 }

@@ -561,6 +561,43 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
         screen.until("a new comment", |window, _| window.try_find("new-comment").is_some());
         screen.shoot(snapshots, "comment-new");
         screen.click("cancel-comment");
+
+        // A selection runs across paragraphs, headings and code.
+        screen.act(|window, cx| {
+            let first = window.find("text-1").bounds();
+            let heading = window.find("text-6").bounds();
+            window.drag(
+                point(first.origin.x + px(1.), first.origin.y + px(12.)),
+                point(heading.origin.x + px(90.), heading.center().y),
+                cx,
+            )
+        });
+        screen.until("the selection's toolbar", |window, _| {
+            window.try_find("selection-compact").is_some()
+        });
+        screen.shoot(snapshots, "selection-blocks");
+        screen.act(|window, cx| {
+            let text = window.find("text-1").bounds();
+            let at = point(text.origin.x + px(4.), text.origin.y + px(12.));
+            window.drag(at, at, cx)
+        });
+        screen.until("the selection to go", |window, _| {
+            window.try_find("selection-compact").is_none()
+        });
+
+        // A heading folds the section under it out of sight, and the note
+        // stays as it is.
+        screen.act(|window, cx| window.hover("text-2", cx));
+        screen.until("the chevron", |window, _| {
+            window.try_find("fold-heading-2").is_some_and(|c| c.visible())
+        });
+        screen.click("fold-heading-2");
+        screen.until("the fold", |window, _| window.try_find("flowchart-3").is_none());
+        screen.shoot(snapshots, "heading-folded");
+        screen.click("fold-heading-2");
+        screen.until("the section again", |window, _| {
+            window.try_find("flowchart-3").is_some()
+        });
     }
     screen.click("show-comments");
 
@@ -822,6 +859,25 @@ fn walk(screen: &mut Screen, snapshots: &mut Snapshots, full: bool) {
             window.try_find(("edit", last)).is_some() && window.try_find(("diff-line", 1usize)).is_some()
         });
         screen.shoot(snapshots, "history-edits");
+
+        // The note's to-do list sits at the top of the note.
+        open_note(screen, "Sync engine design");
+        screen.click("view-rendered");
+        screen.click("add-todo");
+        screen.until("the to-do field", |window, _| window.try_find("todo-input").is_some());
+        screen.act(|window, cx| {
+            window.input("Write the migration", cx);
+            window.press("enter", cx);
+        });
+        screen.until("the to-do", |window, _| window.try_find("todo-0").is_some());
+        screen.act(|window, cx| {
+            window.input("Ask about battery", cx);
+            window.press("enter", cx);
+        });
+        screen.until("the second to-do", |window, _| window.try_find("todo-1").is_some());
+        screen.click("todo-0");
+        screen.until("the tick", |window, _| window.find("todo-0").checked() == Some(true));
+        screen.shoot(snapshots, "todo-top");
     }
 }
 

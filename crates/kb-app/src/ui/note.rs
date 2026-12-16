@@ -27,11 +27,27 @@ pub struct Sections {
     /// Pills opened to read, by note id and pill id. They stay compacted
     /// in the note.
     pub pills: HashSet<(String, String)>,
+    /// Headings folded shut, by note id and the heading's text. Folding is
+    /// only how the note is shown; nothing in it changes.
+    pub folded: HashSet<(String, String)>,
 }
 
 impl Sections {
     fn is_open(&self, note: &str, pill: &str) -> bool {
         self.pills.contains(&(note.to_string(), pill.to_string()))
+    }
+
+    fn is_folded(&self, note: &str, heading: &str) -> bool {
+        self.folded.contains(&(note.to_string(), heading.to_string()))
+    }
+
+    /// Folds the section under a heading, or opens it again. Only the view
+    /// changes: the note stays as it is.
+    pub fn toggle_fold(&mut self, note: &str, heading: &str) {
+        let key = (note.to_string(), heading.to_string());
+        if !self.folded.remove(&key) {
+            self.folded.insert(key);
+        }
     }
 }
 
@@ -47,6 +63,7 @@ pub fn view(
     editing: Option<&super::edit::BlockEditor>,
     pictures: &HashMap<String, std::sync::Arc<Image>>,
     sections: &Sections,
+    todo_input: Option<&Entity<gpui_kit::component::input::InputState>>,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     if let (Some(detail), Some(input), true) = (state.open_detail(), source, state.source()) {
@@ -104,10 +121,58 @@ pub fn view(
             // An archived note can't be selected to comment on, either.
             let open = (!state.read_only()).then_some(id.as_str());
             let editing = editing.filter(|e| e.note == note.id && edit);
+            // The to-do list shows at the top, so its section in the body
+            // doesn't show again where it is. With to-do lists switched
+            // off it's ordinary text, drawn where it sits.
+            let todos_on = state.library.as_ref().is_none_or(|l| l.settings.todos);
+            let todo_card = super::inspector::todos(state, detail, state.read_only(), todo_input, cx);
+            let hidden = if todos_on { todo_section(&blocks) } else { 0..0 };
+            let start_todo =
+                (todos_on && !state.read_only() && detail.todos.is_empty() && todo_input.is_none()).then(|| {
+                    div()
+                        .id("add-todo")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Add to-do")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_color(color(LINK))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.start_todo(window, cx)))
+                        .child(svg().path(icon("plus")).size(px(10.)).text_color(color(LINK)))
+                        .child("To-do")
+                });
+            // The level of the heading folded shut that the blocks are
+            // under, while they are.
+            let mut folded_under: Option<u8> = None;
             for (index, block) in blocks.iter().enumerate() {
+                let heading = match block {
+                    Block::Heading { level, spans } => Some((*level, plain(spans).trim().to_string())),
+                    _ => None,
+                };
+                if let Some(under) = folded_under {
+                    match &heading {
+                        Some((level, _)) if *level <= under => folded_under = None,
+                        _ => continue,
+                    }
+                }
+                if hidden.contains(&index) {
+                    continue;
+                }
                 let drawn = draw_block(
                     state, detail, index, block, marks, editing, edit, open, pictures, sections, cx,
                 );
+                let drawn = match (&heading, drawn) {
+                    (Some((level, text)), Some(drawn)) if !text.is_empty() => {
+                        let folded = sections.is_folded(&id, text);
+                        if folded {
+                            folded_under = Some(*level);
+                        }
+                        Some(fold_row(&id, index, text, folded, drawn, cx))
+                    }
+                    (_, drawn) => drawn,
+                };
                 body.extend(drawn);
                 // A pill opened to read shows under the block it's in.
                 for pill in crate::markdown::pills_in(block) {
@@ -176,8 +241,10 @@ pub fn view(
                                 .text_color(color(SOFT))
                                 .child(format!("#{tag}"))
                         }))
-                        .child(div().child(meta)),
+                        .child(div().child(meta))
+                        .children(start_todo),
                 )
+                .children(todo_card)
                 .children(body)
                 .into_any_element()
         }
@@ -206,6 +273,75 @@ pub fn view(
         )
         .child(footer(state))
         .into_any_element()
+}
+
+/// A heading with the chevron that folds the section under it: shown while
+/// the pointer is over the heading, and always once it's folded.
+fn fold_row(
+    note: &str,
+    index: usize,
+    heading: &str,
+    folded: bool,
+    drawn: AnyElement,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let (note, key) = (note.to_string(), heading.to_string());
+    let group = SharedString::from(format!("heading-{index}"));
+    div()
+        .relative()
+        .group(group.clone())
+        .child(drawn)
+        .child(
+            div()
+                .id(SharedString::from(format!("fold-heading-{index}")))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(if folded {
+                    format!("Unfold {heading}")
+                } else {
+                    format!("Fold {heading}")
+                })
+                .aria_expanded(!folded)
+                .absolute()
+                .left(px(-22.))
+                .top_0()
+                .bottom_0()
+                .w(px(18.))
+                .flex()
+                .items_end()
+                .justify_center()
+                .pb(px(5.))
+                .cursor_pointer()
+                .when(!folded, |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.sections.toggle_fold(&note, &key);
+                    cx.notify();
+                }))
+                .child(
+                    svg()
+                        .path(icon(if folded { "chevron-right" } else { "chevron-down" }))
+                        .size(px(10.))
+                        .text_color(color(MUTED)),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Which blocks are the note's `## Todo` section: its heading and what's
+/// under it, up to the next heading as big or bigger.
+fn todo_section(blocks: &[Block]) -> Range<usize> {
+    let Some(start) = blocks.iter().position(|b| {
+        matches!(b, Block::Heading { level: 2, spans }
+            if plain(spans).trim().eq_ignore_ascii_case(kb_core::TODO_HEADING))
+    }) else {
+        return 0..0;
+    };
+    let end = blocks[start + 1..]
+        .iter()
+        .position(|b| matches!(b, Block::Heading { level, .. } if *level <= 2))
+        .map_or(blocks.len(), |p| start + 1 + p);
+    start..end
 }
 
 /// One block of the note as drawn; `None` for a first heading that repeats
@@ -243,6 +379,27 @@ fn draw_block(
     } else {
         let marks = marks.get(&index).map_or(&[][..], Vec::as_slice);
         self::block(open, edit, index, block, marks, cx)
+    };
+    // Code, a table or a picture inside a selection is selected whole.
+    let whole = block_spans(block).is_none()
+        && marks
+            .get(&index)
+            .is_some_and(|m| m.iter().any(|m| m.kind == MarkKind::Selection));
+    let drawn = if whole {
+        div()
+            .relative()
+            .child(drawn)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(4.))
+                    .bg(color(SELECTED_TEXT))
+                    .opacity(0.55),
+            )
+            .into_any_element()
+    } else {
+        drawn
     };
     let drawn = if edit {
         super::edit::editable(index, drawn, cx)
@@ -683,9 +840,11 @@ pub(super) fn marks(
         let Some(hue) = hues.get(&thread.id).copied() else {
             continue;
         };
+        // A passage that ran across blocks is marked by its first part.
+        let quote = thread.quote.split("\n\n").next().unwrap_or_default();
         let found = texts.iter().enumerate().find_map(|(index, text)| {
-            let start = text.as_deref()?.find(thread.quote.as_str())?;
-            Some((index, start..start + thread.quote.len()))
+            let start = text.as_deref()?.find(quote)?;
+            Some((index, start..start + quote.len()))
         });
         if let Some((index, range)) = found {
             marks.entry(index).or_default().push(Mark {
@@ -699,10 +858,18 @@ pub(super) fn marks(
         }
     }
     if let Some(selection) = selection {
-        marks.entry(selection.block).or_default().push(Mark {
-            range: selection.range(),
-            kind: MarkKind::Selection,
-        });
+        let (first, last) = selection.blocks();
+        for (index, text) in texts.iter().enumerate().take(last + 1).skip(first) {
+            // A block with no text of its own, such as code or a table,
+            // is selected whole when the selection runs across it.
+            let len = text.as_ref().map_or(usize::MAX, String::len);
+            if let Some(range) = selection.range_in(index, len) {
+                marks.entry(index).or_default().push(Mark {
+                    range,
+                    kind: MarkKind::Selection,
+                });
+            }
+        }
     }
     marks
 }
@@ -898,7 +1065,7 @@ fn text(
     let index_at = |layout: &TextLayout, at: Point<Pixels>| match layout.index_for_position(at) {
         Ok(i) | Err(i) => i,
     };
-    let (down, moved, up, up_out) = (layout.clone(), layout.clone(), layout.clone(), layout);
+    let (down, moved, up) = (layout.clone(), layout.clone(), layout);
     div()
         .id(SharedString::from(format!("text-{block}")))
         .test_support()
@@ -907,7 +1074,8 @@ fn text(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 let at = index_at(&down, event.position);
-                this.selection = Some(Selection::new(block, at));
+                let point = down.position_for_index(at).unwrap_or(event.position);
+                this.selection = Some(Selection::new(block, at, point));
                 cx.notify();
             }),
         )
@@ -915,10 +1083,12 @@ fn text(
             if event.pressed_button != Some(MouseButton::Left) {
                 return;
             }
-            if let Some(selection) = this.selection.as_mut().filter(|s| s.block == block && s.at.is_none()) {
-                let head = index_at(&moved, event.position);
+            // A drag that started in any block carries on into this one.
+            if let Some(selection) = this.selection.as_mut().filter(|s| s.at.is_none()) {
+                let head = (block, index_at(&moved, event.position));
                 if head != selection.head {
                     selection.head = head;
+                    selection.head_at = moved.position_for_index(head.1).unwrap_or(event.position);
                     cx.notify();
                 }
             }
@@ -930,9 +1100,13 @@ fn text(
                 let pressed = this
                     .selection
                     .as_ref()
-                    .filter(|s| s.block == block && s.at.is_none())
-                    .map(|s| s.anchor);
-                this.end_selection(block, at, &up, cx);
+                    .filter(|s| s.anchor.0 == block && s.at.is_none())
+                    .map(|s| s.anchor.1);
+                if let Some(selection) = this.selection.as_mut().filter(|s| s.at.is_none()) {
+                    selection.head = (block, at);
+                    selection.head_at = up.position_for_index(at).unwrap_or(event.position);
+                }
+                this.end_selection(cx);
                 // A press and release on the same character, give or take
                 // the one beside it, is a click.
                 if let Some(down) = pressed.filter(|down| down.abs_diff(at) <= 1) {
@@ -943,52 +1117,87 @@ fn text(
         )
         .on_mouse_up_out(
             MouseButton::Left,
-            cx.listener(move |this, event: &MouseUpEvent, _, cx| {
-                this.end_selection(block, index_at(&up_out, event.position), &up_out, cx);
+            cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                // Let go between blocks or past the text: the selection
+                // ends where the drag last was. Only the block it started
+                // in answers, since every other block hears this too.
+                if this
+                    .selection
+                    .as_ref()
+                    .is_some_and(|s| s.anchor.0 == block && s.at.is_none())
+                {
+                    this.end_selection(cx);
+                }
             }),
         )
         .child(inner)
         .into_any_element()
 }
 
-/// Text being selected in one block of the open note, to comment on.
+/// Text being selected in the open note, to copy, comment on or compact:
+/// from where the drag started to where it is, each a block and a byte of
+/// that block's plain text. It can run across any number of blocks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Selection {
-    pub block: usize,
-    pub anchor: usize,
-    pub head: usize,
+    pub anchor: (usize, usize),
+    pub head: (usize, usize),
+    anchor_at: Point<Pixels>,
+    head_at: Point<Pixels>,
     /// Where the selection starts in the window, once the mouse is up.
     pub at: Option<Point<Pixels>>,
 }
 
 impl Selection {
-    fn new(block: usize, at: usize) -> Selection {
+    fn new(block: usize, at: usize, point: Point<Pixels>) -> Selection {
         Selection {
-            block,
-            anchor: at,
-            head: at,
+            anchor: (block, at),
+            head: (block, at),
+            anchor_at: point,
+            head_at: point,
             at: None,
         }
     }
 
-    pub fn range(&self) -> Range<usize> {
-        self.anchor.min(self.head)..self.anchor.max(self.head)
+    /// Where it starts and ends, in reading order.
+    pub fn ends(&self) -> ((usize, usize), (usize, usize)) {
+        (self.anchor.min(self.head), self.anchor.max(self.head))
+    }
+
+    /// The first and last blocks it touches.
+    pub fn blocks(&self) -> (usize, usize) {
+        let (start, end) = self.ends();
+        (start.0, end.0)
+    }
+
+    /// The part of block `index`, whose text is `len` bytes, that's
+    /// selected; `None` if none of it is.
+    pub fn range_in(&self, index: usize, len: usize) -> Option<Range<usize>> {
+        let (start, end) = self.ends();
+        if index < start.0 || index > end.0 {
+            return None;
+        }
+        let from = if index == start.0 { start.1.min(len) } else { 0 };
+        let to = if index == end.0 { end.1.min(len) } else { len };
+        (from < to).then_some(from..to)
     }
 }
 
 impl Workspace {
-    /// Finishes a drag across a block's text: keeps it, with a place for
+    /// Finishes a drag across the note's text: keeps it, with a place for
     /// its toolbar, or drops it if nothing was selected.
-    fn end_selection(&mut self, block: usize, head: usize, layout: &TextLayout, cx: &mut Context<Self>) {
-        let Some(selection) = self.selection.as_mut().filter(|s| s.block == block && s.at.is_none()) else {
+    fn end_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(selection) = self.selection.as_mut().filter(|s| s.at.is_none()) else {
             return;
         };
-        selection.head = head;
-        let range = selection.range();
-        if range.is_empty() {
+        if selection.anchor == selection.head {
             self.selection = None;
         } else {
-            selection.at = Some(layout.position_for_index(range.start).unwrap_or_default());
+            let start = if selection.anchor <= selection.head {
+                selection.anchor_at
+            } else {
+                selection.head_at
+            };
+            selection.at = Some(start);
         }
         cx.notify();
     }

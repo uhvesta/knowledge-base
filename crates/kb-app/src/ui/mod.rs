@@ -247,6 +247,50 @@ impl Reducer for Watched {
     }
 }
 
+/// Where the text selected in the rendered note is in the note's body.
+/// Within one block it's the selected words, with any link or bold run it
+/// cuts through taken whole. Across blocks, a block selected from its
+/// first word or to its last goes whole, with its list marker or heading
+/// marks, so the pill can take its own line.
+fn selected_span(parsed: &Parsed, selection: &note::Selection) -> Option<std::ops::Range<usize>> {
+    let (start, end) = selection.ends();
+    let text = |index: usize| {
+        let lines = parsed.ranges.get(index)?.clone();
+        let source = parsed.body.get(lines.clone())?;
+        let plain = parsed
+            .blocks
+            .get(index)
+            .and_then(note::block_spans)
+            .map(crate::markdown::plain);
+        Some((lines, source, plain))
+    };
+    let (lines, source, plain) = text(start.0)?;
+    if start.0 == end.0 {
+        let plain = plain?;
+        let span = crate::markdown::source_span(source, &plain, start.1..end.1);
+        return Some(lines.start + span.start..lines.start + span.end);
+    }
+    let from = match plain {
+        Some(plain) if start.1 > 0 && start.1 < plain.len() => {
+            lines.start + crate::markdown::source_span(source, &plain, start.1..plain.len()).start
+        }
+        Some(plain) if start.1 >= plain.len() => parsed.ranges.get(start.0 + 1)?.start,
+        _ => lines.start,
+    };
+    let (lines, source, plain) = text(end.0)?;
+    let to = match plain {
+        Some(_) if end.1 == 0 => {
+            let lines = parsed.ranges.get(end.0 - 1)?;
+            lines.start + parsed.body.get(lines.clone())?.trim_end().len()
+        }
+        Some(plain) if end.1 < plain.len() => lines.start + crate::markdown::source_span(source, &plain, 0..end.1).end,
+        // A whole block ends at its last character, not at the blank lines
+        // after it, so whatever follows keeps its own line.
+        _ => lines.start + source.trim_end().len(),
+    };
+    (from < to).then_some(from..to)
+}
+
 /// The open note's body, parsed once per change.
 struct Parsed {
     id: String,
@@ -835,15 +879,35 @@ impl Workspace {
         self.send(Action::ToggleComments, cx);
     }
 
-    /// The text selected in the rendered note, as it reads there.
+    /// The text selected in the rendered note, as it reads there, with a
+    /// blank line between blocks. A block with no text of its own, such as
+    /// code, comes as its markdown.
     fn selected_text(&self, selection: &note::Selection) -> Option<String> {
-        self.parsed
-            .as_ref()
-            .and_then(|p| p.blocks.get(selection.block))
-            .and_then(note::block_spans)
-            .map(crate::markdown::plain)
-            .and_then(|text| text.get(selection.range()).map(str::to_string))
-            .filter(|text| !text.is_empty())
+        let parsed = self.parsed.as_ref()?;
+        let (first, last) = selection.blocks();
+        let mut parts = Vec::new();
+        for index in first..=last {
+            let block = parsed.blocks.get(index)?;
+            let part = match note::block_spans(block) {
+                Some(spans) => {
+                    let text = crate::markdown::plain(spans);
+                    let Some(range) = selection.range_in(index, text.len()) else {
+                        continue;
+                    };
+                    text.get(range)?.to_string()
+                }
+                None => parsed
+                    .ranges
+                    .get(index)
+                    .and_then(|lines| parsed.body.get(lines.clone()))
+                    .map(|source| source.trim_end().to_string())
+                    .unwrap_or_default(),
+            };
+            if !part.is_empty() {
+                parts.push(part);
+            }
+        }
+        Some(parts.join("\n\n")).filter(|text| !text.is_empty())
     }
 
     /// Puts the text selected in the note on the clipboard. The selection
@@ -972,16 +1036,11 @@ impl Workspace {
         let Some(selection) = self.selection.take() else {
             return self.send(Action::Applied(Err(NOTHING.into())), cx);
         };
-        let span = self.parsed.as_ref().filter(|p| p.id == note).and_then(|parsed| {
-            let lines = parsed.ranges.get(selection.block)?.clone();
-            let plain = parsed
-                .blocks
-                .get(selection.block)
-                .and_then(note::block_spans)
-                .map(crate::markdown::plain)?;
-            let span = crate::markdown::source_span(parsed.body.get(lines.clone())?, &plain, selection.range());
-            Some(lines.start + span.start..lines.start + span.end)
-        });
+        let span = self
+            .parsed
+            .as_ref()
+            .filter(|p| p.id == note)
+            .and_then(|parsed| selected_span(parsed, &selection));
         match span {
             Some(span) => self.send(Action::Apply(compact(span, None)), cx),
             None => self.send(Action::Applied(Err(NOTHING.into())), cx),
@@ -1310,6 +1369,7 @@ impl Workspace {
                     self.editing.as_ref(),
                     &self.pictures,
                     &self.sections,
+                    self.todo_input.as_ref(),
                     cx,
                 )
                 .into_any_element()
@@ -1430,7 +1490,6 @@ impl Workspace {
                                     detail,
                                     self.status_menu,
                                     self.tag_input.as_ref(),
-                                    self.todo_input.as_ref(),
                                     cx,
                                 ))
                             })
