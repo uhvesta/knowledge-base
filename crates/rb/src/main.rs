@@ -5,12 +5,14 @@
 //! checkout knows which files changed since its base; the VS Code and
 //! Neovim plugins colour those files in the editor's own file tree.
 
+mod comments;
 mod git;
 mod github;
 mod install;
 mod mcp;
 mod review;
 mod store;
+mod web;
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -124,6 +126,75 @@ enum Command {
         #[arg(long, value_name = "REVIEW")]
         r#in: Option<String>,
     },
+    /// Comment on a line of a file in the review. The editors and rb web
+    /// show it on that line.
+    Comment {
+        /// The file and line, as path:line.
+        #[arg(value_name = "FILE:LINE")]
+        at: String,
+        /// What to say.
+        #[arg(required = true, value_name = "TEXT")]
+        text: Vec<String>,
+        /// The line is in the file as it was at the base: a removed line.
+        #[arg(long)]
+        base: bool,
+        /// Who it's from; git's user.name by default.
+        #[arg(long = "as", value_name = "NAME")]
+        author: Option<String>,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// Reply to a comment.
+    Reply {
+        id: u64,
+        #[arg(required = true, value_name = "TEXT")]
+        text: Vec<String>,
+        #[arg(long = "as", value_name = "NAME")]
+        author: Option<String>,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// List the review's comments that aren't resolved.
+    Comments {
+        /// Include resolved ones.
+        #[arg(long)]
+        all: bool,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// Resolve comments, which folds them away in the editors and rb web.
+    Resolve {
+        #[arg(required = true)]
+        ids: Vec<u64>,
+        /// Open them again.
+        #[arg(long)]
+        undo: bool,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// Read your reviews in a browser: Monaco with file tabs and diffs, and
+    /// the folder tree coloured as in your editor. It listens on 127.0.0.1
+    /// only, behind a token it prints. Over SSH, run `rb web --ssh HOST` on
+    /// your own computer: it starts rb web there and forwards it here.
+    Web {
+        /// The port, on 127.0.0.1. With --ssh, the port on this computer.
+        #[arg(long, default_value_t = web::DEFAULT_PORT)]
+        port: u16,
+        /// Start it on this SSH host and forward it to this computer.
+        #[arg(long, value_name = "HOST")]
+        ssh: Option<String>,
+        /// With --ssh, the command that runs rb on the host, when it isn't
+        /// on PATH there.
+        #[arg(long, value_name = "COMMAND", requires = "ssh")]
+        remote_rb: Option<String>,
+        /// Don't open a browser.
+        #[arg(long)]
+        no_open: bool,
+        #[arg(long, hide = true)]
+        lifeline: bool,
+        #[arg(long, hide = true)]
+        token_stdin: bool,
+    },
     /// List the reviews.
     Ls,
     /// Print a review's folder, as in `cd $(rb path 12)`.
@@ -182,6 +253,24 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Error> {
     match &cli.command {
         Command::Mcp => return mcp::serve(),
+        Command::Web {
+            port,
+            ssh,
+            remote_rb,
+            no_open,
+            lifeline,
+            token_stdin,
+        } => {
+            return web::run(web::Options {
+                port: *port,
+                open: !no_open,
+                ssh: ssh.clone(),
+                remote_rb: remote_rb.clone(),
+                lifeline: *lifeline,
+                token_stdin: *token_stdin,
+                json: cli.json,
+            });
+        }
         Command::Install {
             parts,
             editors,
@@ -320,6 +409,103 @@ fn run(cli: Cli) -> Result<(), Error> {
             let mut stdout = std::io::stdout().lock();
             stdout.write_all(&bytes).map_err(|e| Error::new(e.to_string()))?;
         }
+        Command::Comment {
+            at,
+            text,
+            base,
+            author,
+            r#in,
+        } => {
+            let (path, line) = at
+                .rsplit_once(':')
+                .and_then(|(p, l)| Some((p.to_string(), l.parse::<u32>().ok()?)))
+                .ok_or_else(|| Error::new(format!("{at} isn't a file and line, like src/main.rs:12.")))?;
+            let i = match r#in.as_deref() {
+                Some(name) => state.find(name)?,
+                None => pick_for(&state, &path, &here)?,
+            };
+            let author = author.unwrap_or_else(|| comments::default_author(&state.reviews[i]));
+            let id = comments::add(
+                &mut state,
+                i,
+                comments::New {
+                    path,
+                    line,
+                    side: if base { store::Side::Base } else { store::Side::Head },
+                    author,
+                    body: text.join(" "),
+                },
+            )?;
+            store.save(&state)?;
+            if cli.json {
+                say(pretty(&json!({ "id": id })));
+            } else {
+                say(format!("Comment {id} added."));
+            }
+        }
+        Command::Reply { id, text, author, r#in } => {
+            let i = pick(&state, r#in.as_deref(), &here)?;
+            let author = author.unwrap_or_else(|| comments::default_author(&state.reviews[i]));
+            comments::reply(&mut state, i, id, author, text.join(" "))?;
+            store.save(&state)?;
+            if cli.json {
+                say(pretty(&json!({ "id": id })));
+            } else {
+                say(format!("Replied to comment {id}."));
+            }
+        }
+        Command::Comments { all, r#in } => {
+            let i = pick(&state, r#in.as_deref(), &here)?;
+            let list = comments::list(&state.reviews[i], all);
+            if cli.json {
+                say(pretty(&json!({ "review": state.reviews[i].name, "comments": list })));
+            } else if list.is_empty() {
+                say(format!("{} has no open comments.", state.reviews[i].name));
+            } else {
+                for c in &list {
+                    let side = if c["side"] == "base" { " (base)" } else { "" };
+                    let mut marks = Vec::new();
+                    if c["resolved"] == true {
+                        marks.push("resolved");
+                    }
+                    if c["outdated"] == true {
+                        marks.push("its line changed");
+                    }
+                    let marks = if marks.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", marks.join(", "))
+                    };
+                    say(format!(
+                        "{} {}:{}{side}{marks}\n  {}: {}",
+                        c["id"],
+                        c["path"].as_str().unwrap_or_default(),
+                        c["line"],
+                        c["author"].as_str().unwrap_or_default(),
+                        c["body"].as_str().unwrap_or_default()
+                    ));
+                    for r in c["replies"].as_array().into_iter().flatten() {
+                        say(format!(
+                            "  {}: {}",
+                            r["author"].as_str().unwrap_or_default(),
+                            r["body"].as_str().unwrap_or_default()
+                        ));
+                    }
+                }
+            }
+        }
+        Command::Resolve { ids, undo, r#in } => {
+            let i = pick(&state, r#in.as_deref(), &here)?;
+            let count = comments::resolve(&mut state, i, &ids, !undo)?;
+            store.save(&state)?;
+            if cli.json {
+                say(pretty(&json!({ "resolved": !undo, "count": count })));
+            } else if undo {
+                say(format!("Opened {} again.", plural_comments(count)));
+            } else {
+                say(format!("Resolved {}.", plural_comments(count)));
+            }
+        }
         Command::Ls => {
             let mut rows = Vec::new();
             for review in &state.reviews {
@@ -386,7 +572,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                 ));
             }
         }
-        Command::Mcp | Command::Install { .. } | Command::Uninstall { .. } => {
+        Command::Mcp | Command::Web { .. } | Command::Install { .. } | Command::Uninstall { .. } => {
             unreachable!("handled above")
         }
     }
@@ -425,6 +611,24 @@ fn pick(state: &store::State, named: Option<&str>, here: &std::path::Path) -> Re
                 here.display()
             ))
         }),
+    }
+}
+
+/// The review a file named on the command line is in: the one the file
+/// is in, or the one the current folder is in.
+fn pick_for(state: &store::State, file: &str, here: &std::path::Path) -> Result<usize, Error> {
+    let full = here.join(file);
+    if let Some(i) = full.parent().and_then(|p| state.containing(p)) {
+        return Ok(i);
+    }
+    pick(state, None, here)
+}
+
+fn plural_comments(n: usize) -> String {
+    if n == 1 {
+        "1 comment".into()
+    } else {
+        format!("{n} comments")
     }
 }
 

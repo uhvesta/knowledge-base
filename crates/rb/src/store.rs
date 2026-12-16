@@ -60,6 +60,57 @@ pub struct Review {
     pub show_deleted: bool,
     #[serde(default)]
     pub local: bool,
+    /// Comments on lines of the review's files, from people and agents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
+}
+
+/// A comment on a line, with its replies. The editors and rb web show it
+/// on that line; resolving it folds it away everywhere.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Comment {
+    pub id: u64,
+    /// The file, relative to the checkout, with `/` between folders.
+    pub path: String,
+    /// The line, counted from 1, in the file as it is now, or at the base
+    /// for a comment on a removed line.
+    pub line: u32,
+    #[serde(default, skip_serializing_if = "Side::is_head")]
+    pub side: Side,
+    /// What the line held when the comment was made, so it can follow the
+    /// line when lines above it move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub author: String,
+    pub body: String,
+    /// Seconds since 1970.
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resolved: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<Reply>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Reply {
+    pub author: String,
+    pub body: String,
+    pub at: u64,
+}
+
+/// Which version of a file a comment's line is in.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    #[default]
+    Head,
+    Base,
+}
+
+impl Side {
+    fn is_head(&self) -> bool {
+        *self == Side::Head
+    }
 }
 
 pub struct Store {

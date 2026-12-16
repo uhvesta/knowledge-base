@@ -55,6 +55,27 @@ jobs:
           sh -n scripts/install-rb.sh
           cd editors/vscode && RB=$PWD/../../target/debug/rb node --test
 
+  rb-web:
+    name: rb web in Chrome
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The committed page matches its source
+        run: scripts/build-rb-web.sh --check
+      - run: cargo build -p review-base --locked
+      - name: The page in Chrome, with a screenshot of each step
+        run: RB=$PWD/target/debug/rb CHROME=$(command -v google-chrome) OUT=$PWD/target/rb-web node crates/rb/web/test/ui.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rb-web-screens
+          path: target/rb-web
+
   web:
     name: Web app (WebAssembly)
     runs-on: ubuntu-latest

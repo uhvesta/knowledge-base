@@ -6455,6 +6455,7 @@ version = "0.2.1"
 dependencies = [
  "agent-setup",
  "clap",
+ "getrandom 0.3.4",
  "serde",
  "serde_json",
  "sha2 0.10.9",

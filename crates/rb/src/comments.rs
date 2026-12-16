@@ -1,0 +1,207 @@
+//! Comments on the lines of a review's files. They live in rb's state with
+//! the review, so the editors, rb web and agents over MCP all see the same
+//! ones, and resolving one in any of them folds it away in the rest.
+
+use serde_json::{Value, json};
+
+use crate::Error;
+use crate::review;
+use crate::store::{Comment, Reply, Review, Side, State};
+
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+/// Who a comment from the command line is by: the name git would put
+/// on a commit in the review, or the account's name.
+pub fn default_author(review: &Review) -> String {
+    std::env::var("GIT_AUTHOR_NAME")
+        .ok()
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| crate::git::run(&review.path, &["config", "user.name"]).ok())
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .or_else(|| std::env::var("USER").ok())
+        .or_else(|| std::env::var("USERNAME").ok())
+        .unwrap_or_else(|| "you".into())
+}
+
+/// What a comment is being made on.
+pub struct New {
+    pub path: String,
+    pub line: u32,
+    pub side: Side,
+    pub author: String,
+    pub body: String,
+}
+
+/// Adds a comment on a line and returns its id.
+pub fn add(state: &mut State, i: usize, new: New) -> Result<u64, Error> {
+    let body = new.body.trim().to_string();
+    if body.is_empty() {
+        return Err(Error::new("The comment is empty."));
+    }
+    if new.line == 0 {
+        return Err(Error::new("Lines are counted from 1."));
+    }
+    let review = &state.reviews[i];
+    let path = review::relative(&review.path, &new.path)?;
+    let lines = file_lines(review, &path, new.side)?;
+    let Some(text) = lines.get(new.line as usize - 1) else {
+        return Err(Error::new(format!(
+            "{path} has {} lines, so there's no line {}.",
+            lines.len(),
+            new.line
+        )));
+    };
+    let text = text.clone();
+    let id = state.reviews[i].comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+    state.reviews[i].comments.push(Comment {
+        id,
+        path,
+        line: new.line,
+        side: new.side,
+        text: Some(text),
+        author: new.author,
+        body,
+        at: now(),
+        resolved: false,
+        replies: Vec::new(),
+    });
+    Ok(id)
+}
+
+/// Adds a reply to a comment, and opens it again if it was resolved.
+pub fn reply(state: &mut State, i: usize, id: u64, author: String, body: String) -> Result<(), Error> {
+    let body = body.trim().to_string();
+    if body.is_empty() {
+        return Err(Error::new("The reply is empty."));
+    }
+    let comment = find(&mut state.reviews[i], id)?;
+    comment.replies.push(Reply {
+        author,
+        body,
+        at: now(),
+    });
+    comment.resolved = false;
+    Ok(())
+}
+
+/// Resolves comments, or opens them again.
+pub fn resolve(state: &mut State, i: usize, ids: &[u64], resolved: bool) -> Result<usize, Error> {
+    for id in ids {
+        find(&mut state.reviews[i], *id)?.resolved = resolved;
+    }
+    Ok(ids.len())
+}
+
+fn find(review: &mut Review, id: u64) -> Result<&mut Comment, Error> {
+    let name = review.name.clone();
+    review
+        .comments
+        .iter_mut()
+        .find(|c| c.id == id)
+        .ok_or_else(|| Error::new(format!("{name} has no comment {id}. `rb comments` lists them.")))
+}
+
+/// The review's comments as the editors read them, each on the line it
+/// belongs to now: when lines above it moved, it follows its line, and
+/// when its line is gone it stays where it was, marked outdated.
+pub fn list(review: &Review, all: bool) -> Vec<Value> {
+    let mut cache: std::collections::HashMap<(String, Side), Vec<String>> = Default::default();
+    review
+        .comments
+        .iter()
+        .filter(|c| all || !c.resolved)
+        .map(|c| {
+            let lines = cache
+                .entry((c.path.clone(), c.side))
+                .or_insert_with(|| file_lines(review, &c.path, c.side).unwrap_or_default());
+            let (line, outdated) = place(c, lines);
+            let mut value = serde_json::to_value(c).unwrap_or(Value::Null);
+            value["line"] = json!(line);
+            value["side"] = json!(c.side);
+            if outdated {
+                value["outdated"] = json!(true);
+            }
+            value
+        })
+        .collect()
+}
+
+/// Where a comment's line is now.
+fn place(comment: &Comment, lines: &[String]) -> (u32, bool) {
+    let Some(text) = &comment.text else {
+        return (comment.line, false);
+    };
+    let at = comment.line as usize;
+    if lines.get(at.wrapping_sub(1)) == Some(text) {
+        return (comment.line, false);
+    }
+    // The nearest line that still holds the same text.
+    let found = (1..lines.len().max(at) + 1).find_map(|d| {
+        let up = at.checked_sub(d).filter(|n| *n >= 1);
+        let down = Some(at + d).filter(|n| *n <= lines.len());
+        [up, down]
+            .into_iter()
+            .flatten()
+            .find(|n| lines.get(n - 1) == Some(text))
+    });
+    match found {
+        Some(n) => (n as u32, false),
+        None => (comment.line.min(lines.len().max(1) as u32), true),
+    }
+}
+
+fn file_lines(review: &Review, path: &str, side: Side) -> Result<Vec<String>, Error> {
+    let bytes = match side {
+        Side::Base => review::base_file(review, path)?,
+        Side::Head => {
+            let file = review.path.join(path);
+            match std::fs::read(&file) {
+                Ok(bytes) => bytes,
+                Err(_) => review::base_file(review, path)
+                    .map_err(|_| Error::new(format!("{path} isn't in {}.", review.name)))?,
+            }
+        }
+    };
+    Ok(String::from_utf8_lossy(&bytes).lines().map(String::from).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn comment(line: u32, text: &str) -> Comment {
+        Comment {
+            id: 1,
+            path: "a".into(),
+            line,
+            side: Side::Head,
+            text: Some(text.into()),
+            author: "me".into(),
+            body: "b".into(),
+            at: 0,
+            resolved: false,
+            replies: Vec::new(),
+        }
+    }
+
+    fn lines(text: &str) -> Vec<String> {
+        text.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn a_comment_follows_its_line_when_lines_above_it_move() {
+        let c = comment(2, "two");
+        assert_eq!(place(&c, &lines("one\ntwo\nthree")), (2, false));
+        assert_eq!(place(&c, &lines("zero\nhalf\none\ntwo\nthree")), (4, false));
+        assert_eq!(place(&c, &lines("two\nthree")), (1, false));
+        assert_eq!(place(&c, &lines("one\nthree")), (2, true));
+        assert_eq!(place(&comment(9, "gone"), &lines("one")), (1, true));
+    }
+}

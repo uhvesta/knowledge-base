@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>rb web</title>
+<link rel="stylesheet" href="/assets/app.css">
+<script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+<header id="top">
+  <span class="logo" title="review-base">rb</span>
+  <div id="picker" class="picker">
+    <button id="pick" type="button" aria-haspopup="listbox" aria-expanded="false"><span class="dot"></span><span id="pick-name">Loading</span><span id="pick-host" class="muted"></span><span class="chev" aria-hidden="true"></span></button>
+    <div id="pick-list" class="menu" role="listbox" hidden></div>
+  </div>
+  <span id="branch" class="muted"></span>
+  <a id="pr" class="chip" target="_blank" rel="noopener noreferrer" hidden></a>
+  <span id="kb" class="chip" hidden></span>
+  <span class="grow"></span>
+  <button id="goto" type="button" class="search"><span class="lens" aria-hidden="true"></span>Go to file<kbd>Ctrl P</kbd></button>
+  <div class="seg" role="group" aria-label="View">
+    <button type="button" data-mode="inline">Inline</button><button type="button" data-mode="split">Split</button><button type="button" data-mode="file">File</button>
+  </div>
+  <button id="clear" type="button" class="plain">Clear colors</button>
+</header>
+<div id="body">
+  <aside id="side">
+    <div class="filter">
+      <input id="filter" type="search" placeholder="Filter files" autocomplete="off" spellcheck="false">
+      <label class="toggle"><input id="changed-only" type="checkbox"> changed only</label>
+    </div>
+    <div id="tree" role="tree"></div>
+    <div id="counts"></div>
+  </aside>
+  <main id="main">
+    <div id="tabs" role="tablist"></div>
+    <div id="filebar"></div>
+    <div id="editors"><div id="diff"></div><div id="plain"></div></div>
+    <div id="empty"></div>
+  </main>
+</div>
+<footer id="status">
+  <span id="live"><span class="dot"></span><span id="live-text">Connecting</span></span>
+  <span class="grow"></span>
+  <span class="keys"><kbd>]c</kbd> next change <kbd>c</kbd> comment <kbd>x</kbd> clear file <kbd>?</kbd> keys</span>
+</footer>
+<div id="palette" class="overlay" hidden>
+  <div class="dialog"><input id="palette-input" placeholder="Go to file" autocomplete="off" spellcheck="false"><div id="palette-list"></div></div>
+</div>
+<div id="help" class="overlay" hidden>
+  <div class="dialog help">
+    <h2>Keys</h2>
+    <dl>
+      <dt><kbd>Ctrl P</kbd></dt><dd>Go to a file</dd>
+      <dt><kbd>]c</kbd> <kbd>[c</kbd></dt><dd>Next or previous change</dd>
+      <dt><kbd>]f</kbd> <kbd>[f</kbd></dt><dd>Next or previous changed file</dd>
+      <dt><kbd>c</kbd></dt><dd>Comment on the line the cursor is on</dd>
+      <dt><kbd>x</kbd></dt><dd>Clear this file's colour</dd>
+      <dt><kbd>i</kbd> <kbd>s</kbd> <kbd>f</kbd></dt><dd>Inline, Split or File view</dd>
+      <dt><kbd>Alt W</kbd></dt><dd>Close the tab</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Close this</dd>
+    </dl>
+    <p class="muted">rb web is read-only apart from comments and Clear. Edit in your editor.</p>
+  </div>
+</div>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

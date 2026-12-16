@@ -310,6 +310,10 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mark_seen","arguments":{"review":"acme/widgets#7","paths":["new.txt"]}}}),
         json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_reviews","arguments":{}}}),
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"review_status","arguments":{"review":"99"}}}),
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"add_comment","arguments":{"review":"7","path":"change.txt","line":1,"body":"Changed on purpose?"}}}),
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"add_comment","arguments":{"review":"7","reply_to":1,"body":"Yes."}}}),
+        json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"resolve_comment","arguments":{"review":"7","id":1}}}),
+        json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"list_comments","arguments":{"review":"7","all":true}}}),
     ];
     let mut stdin = child.stdin.take().unwrap();
     for call in &calls {
@@ -322,13 +326,19 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(answers.len(), 7, "the notification gets no answer");
+    assert_eq!(answers.len(), 11, "the notification gets no answer");
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "rb");
-    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 10);
     let checked = &answers[2]["result"]["structuredContent"];
     assert_eq!(files(checked).len(), 5);
     assert_eq!(answers[3]["result"]["structuredContent"]["text"], "before\n");
     assert_eq!(answers[4]["result"]["structuredContent"]["marked"], 1);
     assert_eq!(answers[5]["result"]["structuredContent"]["reviews"][0]["open"], 4);
     assert_eq!(answers[6]["result"]["isError"], true);
+    // The agent's comments carry its own name.
+    let comment = &answers[10]["result"]["structuredContent"]["comments"][0];
+    assert_eq!(comment["author"], "Claude Code");
+    assert_eq!(comment["body"], "Changed on purpose?");
+    assert_eq!(comment["replies"][0]["body"], "Yes.");
+    assert_eq!(comment["resolved"], true);
 }

@@ -1,0 +1,15 @@
+{
+  "name": "rb-web",
+  "private": true,
+  "description": "The page rb web serves: Monaco with a folder tree of the review's changes. scripts/build-rb-web.sh builds it into dist/, which rb carries.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "monaco-editor": "0.58.0",
+    "puppeteer-core": "26.2.0"
+  },
+  "type": "module"
+}

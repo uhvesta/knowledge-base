@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""A stand-in for ssh in the rb web --ssh tests: every host is this
+computer. `ssh ... host command` runs the command here, and
+`ssh -N -L 127.0.0.1:A:127.0.0.1:B host` forwards port A to port B."""
+import os, socket, sys, threading, time
+
+args = sys.argv[1:]
+log = os.environ.get("FAKE_SSH_LOG")
+
+if "-N" in args:
+    a, b = None, None
+    spec = args[args.index("-L") + 1].split(":")
+    a, b = int(spec[1]), int(spec[3])
+    if log:
+        with open(os.path.join(log, "forward.pid"), "w") as f:
+            f.write(str(os.getpid()))
+    parent = os.getppid()
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", a))
+    listener.listen(16)
+
+    def pipe(src, dst):
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        for s in (src, dst):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def serve():
+        while True:
+            client, _ = listener.accept()
+            try:
+                upstream = socket.create_connection(("127.0.0.1", b))
+            except OSError:
+                client.close()
+                continue
+            threading.Thread(target=pipe, args=(client, upstream), daemon=True).start()
+            threading.Thread(target=pipe, args=(upstream, client), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    # ssh goes when the rb that started it goes.
+    while os.getppid() == parent:
+        time.sleep(0.2)
+    sys.exit(0)
+
+command = args[-1]
+if log:
+    with open(os.path.join(log, "server.pid"), "w") as f:
+        f.write(str(os.getpid()))
+os.execvp("sh", ["sh", "-c", command])

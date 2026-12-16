@@ -7,14 +7,55 @@ use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 
+use crate::comments;
 use crate::review::{self, Wanted};
-use crate::store::Store;
+use crate::store::{Side, Store};
 use crate::{Error, git};
 
 const PROTOCOL: &str = "2025-06-18";
 const PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
-const INSTRUCTIONS: &str = "review-base checks pull requests out, each in its own folder, and knows which files each one changed against the branch it merges into. `checkout_pr` fetches one and returns its folder and changed files; read the files there with your own tools, and `base_file` for what a file held before. `mark_seen` marks files as reviewed, which takes their colour off in the person's editor, so only mark what you actually reviewed when they asked you to.";
+const INSTRUCTIONS: &str = "review-base checks pull requests out, each in its own folder, and knows which files each one changed against the branch it merges into. `checkout_pr` fetches one and returns its folder and changed files; read the files there with your own tools, and `base_file` for what a file held before. `add_comment` leaves a comment on a line, which the person sees on that line in their editor and in rb web; `list_comments` reads the comments and replies. `mark_seen` marks files as reviewed, which takes their colour off in the person's editor, so only mark what you actually reviewed when they asked you to.";
+
+/// Who comments over MCP are from: the agent's own name, from initialize.
+static CLIENT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn client_name(params: &Value) -> Option<String> {
+    let info = params.get("clientInfo")?;
+    if let Some(title) = info
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+    {
+        return Some(title.trim().to_string());
+    }
+    let name = info.get("name").and_then(Value::as_str)?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    // claude-code reads better as Claude Code.
+    Some(
+        name.split(['-', '_', ' '])
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let mut chars = w.chars();
+                chars
+                    .next()
+                    .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+fn author() -> String {
+    CLIENT
+        .lock()
+        .ok()
+        .and_then(|c| c.clone())
+        .unwrap_or_else(|| "Agent".into())
+}
 
 pub fn serve() -> Result<(), Error> {
     git::NO_PROMPT.store(true, Ordering::Relaxed);
@@ -53,6 +94,9 @@ fn one(message: Value) -> Option<Value> {
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     let answer = match method {
         "initialize" => {
+            if let (Ok(mut client), Some(name)) = (CLIENT.lock(), client_name(&params)) {
+                *client = Some(name);
+            }
             let asked = params
                 .get("protocolVersion")
                 .and_then(Value::as_str)
@@ -174,6 +218,60 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             store.save(&state)?;
             Ok(json!({ "removed": name }))
         }
+        "add_comment" => {
+            let i = state.find(&need(args, "review")?)?;
+            let root = state.reviews[i].path.clone();
+            let line = args.get("line").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let side = if text(args, "side").as_deref() == Some("base") {
+                Side::Base
+            } else {
+                Side::Head
+            };
+            let body = need(args, "body")?;
+            let id = match args.get("reply_to").and_then(Value::as_u64) {
+                Some(id) => {
+                    comments::reply(&mut state, i, id, author(), body)?;
+                    id
+                }
+                None => {
+                    let path = need(args, "path")?;
+                    comments::add(
+                        &mut state,
+                        i,
+                        comments::New {
+                            // Relative to the review, whatever folder rb runs in.
+                            path: if std::path::Path::new(&path).is_absolute() {
+                                path
+                            } else {
+                                root.join(&path).to_string_lossy().into_owned()
+                            },
+                            line,
+                            side,
+                            author: author(),
+                            body,
+                        },
+                    )?
+                }
+            };
+            store.save(&state)?;
+            Ok(json!({ "id": id }))
+        }
+        "list_comments" => {
+            let i = state.find(&need(args, "review")?)?;
+            let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+            Ok(json!({ "review": state.reviews[i].name, "comments": comments::list(&state.reviews[i], all) }))
+        }
+        "resolve_comment" => {
+            let i = state.find(&need(args, "review")?)?;
+            let id = args
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::new("Give id."))?;
+            let resolved = args.get("resolved").and_then(Value::as_bool).unwrap_or(true);
+            comments::resolve(&mut state, i, &[id], resolved)?;
+            store.save(&state)?;
+            Ok(json!({ "id": id, "resolved": resolved }))
+        }
         other => Err(Error::new(format!("rb has no tool called {other}."))),
     }
 }
@@ -240,6 +338,41 @@ fn tools() -> Value {
                 "review": review,
                 "paths": { "type": "array", "items": { "type": "string" } },
                 "undo": { "type": "boolean", "description": "Mark them as not seen again." }
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+        },
+        {
+            "name": "add_comment",
+            "title": "Comment on a line",
+            "description": "Leave a comment on a line of a changed file, or reply to a comment. The person sees it on that line in their editor and in rb web, with your name.",
+            "inputSchema": { "type": "object", "required": ["review", "body"], "properties": {
+                "review": review,
+                "path": { "type": "string", "description": "The file, relative to the review's folder. Not needed for a reply." },
+                "line": { "type": "integer", "minimum": 1, "description": "The line, counted from 1, in the file as it is now. Not needed for a reply." },
+                "side": { "type": "string", "enum": ["head", "base"], "description": "base for a line the change removed, counted in base_file's text. Default head." },
+                "body": { "type": "string", "description": "The comment, in Markdown." },
+                "reply_to": { "type": "integer", "description": "A comment's id, to reply to it instead." }
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+        },
+        {
+            "name": "list_comments",
+            "title": "Comments",
+            "description": "The review's comments with their replies, each on the line it's on now. Resolved ones only with all.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review,
+                "all": { "type": "boolean", "description": "Include resolved comments." }
+            }},
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "resolve_comment",
+            "title": "Resolve a comment",
+            "description": "Resolve a comment once it's dealt with, which folds it away for the person, or open it again.",
+            "inputSchema": { "type": "object", "required": ["review", "id"], "properties": {
+                "review": review,
+                "id": { "type": "integer" },
+                "resolved": { "type": "boolean", "description": "false opens it again. Default true." }
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
         },

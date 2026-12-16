@@ -30,6 +30,11 @@ rb --json clear --undo path/to/file
 rb --json ls                            # every review
 rb path 12                              # a review's folder
 rb rm 12                                # remove a checkout
+rb --json comments                      # open comments, on the line each belongs to now
+rb comment path/to/file:42 --as "<your name>" Text of the comment
+rb comment path/to/file:42 --base --as "<your name>" On the line as it was
+rb reply 3 --as "<your name>" Text of the reply
+rb resolve 3
 ```
 
 `rb pr` prints the folder: `cd` there to read and run the code. Deleted files
@@ -38,8 +43,10 @@ are written back read-only so they can still be read; git ignores them.
 ## Reviewing
 
 1. Check the pull request out with `rb pr`, then `rb status` for what's left.
-2. For each file, read it and `rb base <file>` to see what it was, and note
-   what you find for the user.
+2. For each file, read it and `rb base <file>` to see what it was. Read
+   `rb comments` first, and leave what you find as comments on the lines it
+   concerns, under your own name with `--as`; the user sees them in their
+   editor and in `rb web`. Resolve only comments the user asked you to.
 3. Mark only the files you actually reviewed with `rb clear`. Don't clear
    files the user hasn't asked you to review; they use the marks too.
 

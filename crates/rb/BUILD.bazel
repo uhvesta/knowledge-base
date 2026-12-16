@@ -8,11 +8,12 @@ rust_binary(
     name = "rb",
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
-    # The Neovim plugin, which `rb install nvim` writes out.
+    # The Neovim plugin, which `rb install nvim` writes out, and the
+    # page `rb web` serves, built by crates/rb/web/build.mjs.
     compile_data = [
         "skill/SKILL.md",
         "//editors/nvim:plugin",
-    ],
+    ] + glob(["web/dist/**"]),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     version = VERSION,
     visibility = ["//visibility:public"],
@@ -36,6 +37,7 @@ rust_test_suite(
     aliases = aliases(),
     compile_data = [
         "skill/SKILL.md",
+        "tests/fixtures/fake-ssh",
         "//editors/nvim:plugin",
     ],
     data = [":rb"],

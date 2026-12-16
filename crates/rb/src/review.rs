@@ -157,11 +157,12 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
         ghosts: Vec::new(),
         show_deleted: wanted.show_deleted,
         local: false,
+        comments: Vec::new(),
     };
     let i = match existing {
         Some(i) => {
-            let old = std::mem::take(&mut state.reviews[i].seen);
-            review.seen = old;
+            review.seen = std::mem::take(&mut state.reviews[i].seen);
+            review.comments = std::mem::take(&mut state.reviews[i].comments);
             state.reviews[i] = review;
             i
         }
@@ -228,14 +229,17 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
         ghosts: Vec::new(),
         show_deleted,
         local: true,
+        comments: Vec::new(),
     };
     let i = match state.reviews.iter().position(|r| canonical(&r.path) == root) {
         Some(i) => {
             let ghosts = state.reviews[i].ghosts.clone();
             drop_ghosts(state, i, &ghosts)?;
             let seen = std::mem::take(&mut state.reviews[i].seen);
+            let comments = std::mem::take(&mut state.reviews[i].comments);
             state.reviews[i] = Review {
                 seen,
+                comments,
                 name: state.reviews[i].name.clone(),
                 ..review
             };

@@ -1,0 +1,661 @@
+//! `rb web` and comments, against a repository on disk reviewed with
+//! `rb local`. The server is started as the person would start it, and
+//! these requests are what the page sends.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+struct World {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        World { _dir: dir, root }
+    }
+
+    fn env(&self, command: &mut Command) {
+        command
+            .env("HOME", self.root.join("home"))
+            .env("RB_HOME", self.root.join("rb"))
+            .env("RB_GITHUB_API", "off")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.root.join("home/.gitconfig"))
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("SSH_CONNECTION")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY");
+    }
+
+    fn command(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(std::path::absolute(env!("CARGO_BIN_EXE_rb")).unwrap());
+        self.env(&mut command);
+        command.current_dir(dir).args(args);
+        command
+    }
+
+    fn rb(&self, dir: &Path, args: &[&str]) -> String {
+        let out = self.command(dir, args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "rb {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn rb_fails(&self, dir: &Path, args: &[&str]) -> String {
+        let out = self.command(dir, args).output().unwrap();
+        assert!(!out.status.success(), "rb {} should have failed", args.join(" "));
+        String::from_utf8(out.stderr).unwrap()
+    }
+
+    fn json(&self, dir: &Path, args: &[&str]) -> Value {
+        let mut all = args.to_vec();
+        all.push("--json");
+        serde_json::from_str(&self.rb(dir, &all)).unwrap()
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) {
+        let mut command = Command::new("git");
+        self.env(&mut command);
+        let out = command.current_dir(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn write(&self, file: PathBuf, text: &str) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    /// A repository on a branch that changed, added and deleted a file
+    /// since main, reviewed with `rb local`.
+    fn review(&self) -> PathBuf {
+        let repo = self.root.join("widgets");
+        std::fs::create_dir_all(&repo).unwrap();
+        self.git(&repo, &["init", "-q", "-b", "main"]);
+        self.write(repo.join("src/lib.rs"), "fn one() {}\nfn two() {}\nfn three() {}\n");
+        self.write(repo.join("src/gone.rs"), "// going\n");
+        self.write(repo.join("README.md"), "# Widgets\n");
+        self.git(&repo, &["add", "-A"]);
+        self.git(&repo, &["commit", "-q", "-m", "main"]);
+        self.git(&repo, &["checkout", "-q", "-b", "feature"]);
+        self.write(repo.join("src/lib.rs"), "fn one() {}\nfn two() { 2 }\nfn three() {}\n");
+        self.write(repo.join("src/new.rs"), "fn new() {}\n");
+        std::fs::remove_file(repo.join("src/gone.rs")).unwrap();
+        self.git(&repo, &["add", "-A"]);
+        self.git(&repo, &["commit", "-q", "-m", "feature"]);
+        self.rb(&repo, &["local", "--base", "main"]);
+        repo
+    }
+}
+
+struct Server {
+    child: Option<Child>,
+    port: u16,
+    url: String,
+    cookie: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Server {
+    fn start(world: &World) -> Server {
+        let mut child = world
+            .command(&world.root, &["web", "--port", "0", "--no-open", "--json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let ready: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("rb web said {line:?}"));
+        let port = ready["port"].as_u64().unwrap() as u16;
+        let url = ready["url"].as_str().unwrap().to_string();
+        let mut server = Server {
+            child: Some(child),
+            port,
+            url,
+            cookie: String::new(),
+        };
+        let token = server.url.split("t=").nth(1).unwrap().to_string();
+        let (status, head, _) = server.request("GET", &format!("/?t={token}"), None, &[]);
+        assert_eq!(status, 302, "{head}");
+        let cookie = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Set-Cookie: "))
+            .expect("a cookie")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(head.contains("HttpOnly") && head.contains("SameSite=Strict"), "{head}");
+        server.cookie = cookie;
+        server
+    }
+
+    /// One request, as raw HTTP; returns the status, the head and the body.
+    fn request(&self, method: &str, path: &str, body: Option<&Value>, extra: &[&str]) -> (u16, String, Vec<u8>) {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let body = body.map(|b| b.to_string()).unwrap_or_default();
+        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n", self.port);
+        if !self.cookie.is_empty() {
+            head.push_str(&format!("Cookie: other=1; {}\r\n", self.cookie));
+        }
+        for line in extra {
+            head.push_str(line);
+            head.push_str("\r\n");
+        }
+        if method == "POST" && !extra.iter().any(|l| l.starts_with("Content-Type")) {
+            head.push_str("Content-Type: application/json\r\n");
+        }
+        head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(body.as_bytes()).unwrap();
+        let mut all = Vec::new();
+        stream.read_to_end(&mut all).unwrap();
+        let split = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&all[..split]).into_owned();
+        let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, head, all[split + 4..].to_vec())
+    }
+
+    fn get(&self, path: &str) -> Value {
+        let (status, head, body) = self.request("GET", path, None, &[]);
+        assert_eq!(status, 200, "GET {path}: {head}\n{}", String::from_utf8_lossy(&body));
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    fn post(&self, path: &str, body: Value) -> Value {
+        let (status, head, answer) = self.request("POST", path, Some(&body), &[]);
+        assert_eq!(status, 200, "POST {path}: {head}\n{}", String::from_utf8_lossy(&answer));
+        serde_json::from_slice(&answer).unwrap()
+    }
+
+    fn text(&self, path: &str) -> String {
+        let (status, head, body) = self.request("GET", path, None, &[]);
+        assert_eq!(status, 200, "GET {path}: {head}");
+        String::from_utf8(body).unwrap()
+    }
+}
+
+fn q(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[test]
+fn comments_follow_their_line_and_come_back_with_their_replies() {
+    let world = World::new();
+    let repo = world.review();
+    assert_eq!(
+        world.rb(&repo, &["comment", "src/lib.rs:2", "Why", "two?"]).trim(),
+        "Comment 1 added."
+    );
+    world.rb(
+        &repo,
+        &[
+            "comment",
+            "src/gone.rs:1",
+            "--base",
+            "--as",
+            "Claude Code",
+            "Was this used?",
+        ],
+    );
+    world.rb(&repo, &["reply", "1", "--as", "Claude Code", "It returns `2` now."]);
+
+    let listed = world.json(&repo, &["comments"]);
+    let comments = listed["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 2);
+    assert_eq!(comments[0]["author"], "Ada");
+    assert_eq!(comments[0]["path"], "src/lib.rs");
+    assert_eq!(comments[0]["line"], 2);
+    assert_eq!(comments[0]["replies"][0]["author"], "Claude Code");
+    assert_eq!(comments[1]["side"], "base");
+
+    // Lines added above it move it down with its line.
+    world.write(
+        repo.join("src/lib.rs"),
+        "// top\n// more\nfn one() {}\nfn two() { 2 }\nfn three() {}\n",
+    );
+    let listed = world.json(&repo, &["comments"]);
+    assert_eq!(listed["comments"][0]["line"], 4);
+    assert!(listed["comments"][0].get("outdated").is_none());
+
+    world.rb(&repo, &["resolve", "1"]);
+    assert_eq!(
+        world.json(&repo, &["comments"])["comments"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        world.json(&repo, &["comments", "--all"])["comments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let text = world.rb(&repo, &["comments", "--all"]);
+    assert!(text.contains("src/lib.rs:4 [resolved]"), "{text}");
+
+    assert!(
+        world
+            .rb_fails(&repo, &["comment", "src/lib.rs:99", "x"])
+            .contains("no line 99")
+    );
+    assert!(
+        world
+            .rb_fails(&repo, &["comment", "src/lib.rs", "x"])
+            .contains("file and line")
+    );
+    assert!(world.rb_fails(&repo, &["resolve", "9"]).contains("no comment 9"));
+
+    // A checkout brought up to date keeps its comments.
+    world.rb(&repo, &["local", "--base", "main"]);
+    assert_eq!(
+        world.json(&repo, &["comments", "--all"])["comments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn rb_web_serves_only_this_computer_and_only_with_its_token() {
+    let world = World::new();
+    world.review();
+    let server = Server::start(&world);
+    let anon = Server {
+        child: None,
+        port: server.port,
+        url: String::new(),
+        cookie: String::new(),
+    };
+    let (status, _, _) = anon.request("GET", "/api/reviews", None, &[]);
+    assert_eq!(status, 401);
+    let (status, _, _) = anon.request("GET", "/?t=0000", None, &[]);
+    assert_eq!(status, 401);
+
+    // Another site that points its name at 127.0.0.1 isn't let in.
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    write!(
+        stream,
+        "GET /api/reviews HTTP/1.1\r\nHost: evil.example:{}\r\nCookie: {}\r\n\r\n",
+        server.port, server.cookie
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+
+    // Changes come only as JSON from the page's own origin.
+    let body = json!({ "review": "widgets", "paths": [] });
+    let (status, _, _) = server.request("POST", "/api/clear", Some(&body), &["Content-Type: text/plain"]);
+    assert_eq!(status, 403);
+    let (status, _, _) = server.request(
+        "POST",
+        "/api/clear",
+        Some(&body),
+        &["Origin: http://evil.example", "Content-Type: application/json"],
+    );
+    assert_eq!(status, 403);
+
+    // The page itself, gzipped, with a policy that keeps scripts its own.
+    let (status, head, page) = server.request("GET", "/", None, &[]);
+    assert_eq!(status, 200);
+    assert!(head.contains("Content-Encoding: gzip"), "{head}");
+    assert!(head.contains("script-src 'self'"), "{head}");
+    assert_eq!(&page[..2], &[0x1f, 0x8b]);
+    let (status, _, _) = server.request("GET", "/assets/app.js", None, &[]);
+    assert_eq!(status, 200);
+    let (status, _, _) = server.request("GET", "/assets/nothing.js", None, &[]);
+    assert_eq!(status, 404);
+    assert!(server.url.starts_with("http://127.0.0.1:"));
+}
+
+#[test]
+fn the_page_reads_a_review_comments_on_it_and_clears_it() {
+    let world = World::new();
+    let repo = world.review();
+    let server = Server::start(&world);
+
+    let reviews = server.get("/api/reviews");
+    assert_eq!(reviews["reviews"][0]["name"], "widgets");
+    assert_eq!(reviews["reviews"][0]["open"], 3);
+
+    let review = server.get("/api/review?r=widgets");
+    let files: Vec<(String, String)> = review["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["path"].as_str().unwrap().into(), f["status"].as_str().unwrap().into()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("src/gone.rs".into(), "deleted".into()),
+            ("src/lib.rs".into(), "modified".into()),
+            ("src/new.rs".into(), "added".into()),
+        ]
+    );
+    // The tree has every file, the deleted one too.
+    let tree: Vec<&str> = review["tree"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    assert_eq!(tree, ["README.md", "src/gone.rs", "src/lib.rs", "src/new.rs"]);
+
+    assert_eq!(
+        server.text("/api/file?r=widgets&p=src/lib.rs&side=head"),
+        "fn one() {}\nfn two() { 2 }\nfn three() {}\n"
+    );
+    assert_eq!(
+        server.text("/api/file?r=widgets&p=src/lib.rs&side=base"),
+        "fn one() {}\nfn two() {}\nfn three() {}\n"
+    );
+    // A deleted file reads as it was.
+    assert_eq!(server.text("/api/file?r=widgets&p=src/gone.rs&side=head"), "// going\n");
+    let (status, _, _) = server.request("GET", "/api/file?r=widgets&p=src/new.rs&side=base", None, &[]);
+    assert_eq!(status, 404);
+    for bad in ["../home/.gitconfig", ".git/config", "src/../../x"] {
+        let (status, _, _) = server.request("GET", &format!("/api/file?r=widgets&p={}", q(bad)), None, &[]);
+        assert_ne!(status, 200, "{bad} was served");
+    }
+    // A link out of the checkout isn't followed.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(world.root.join("home"), repo.join("out")).unwrap();
+        world.write(world.root.join("home/secret"), "secret\n");
+        let (status, _, _) = server.request("GET", "/api/file?r=widgets&p=out/secret", None, &[]);
+        assert_eq!(status, 403);
+        std::fs::remove_file(repo.join("out")).unwrap();
+    }
+
+    // Listen for changes before making them.
+    let mut events = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    events.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    write!(
+        events,
+        "GET /api/events HTTP/1.1\r\nHost: localhost:{}\r\nCookie: {}\r\n\r\n",
+        server.port, server.cookie
+    )
+    .unwrap();
+    let mut events = BufReader::new(events);
+    let mut line = String::new();
+    events.read_line(&mut line).unwrap();
+    assert!(line.starts_with("HTTP/1.1 200"), "{line}");
+
+    let made = server.post(
+        "/api/comment",
+        json!({ "review": "widgets", "path": "src/lib.rs", "line": 2, "body": "Return a constant?" }),
+    );
+    assert_eq!(made["id"], 1);
+    server.post("/api/reply", json!({ "review": "widgets", "id": 1, "body": "Yes." }));
+    let listed = world.json(&repo, &["comments"]);
+    assert_eq!(listed["comments"][0]["body"], "Return a constant?");
+    assert_eq!(listed["comments"][0]["author"], "Ada");
+    assert_eq!(listed["comments"][0]["replies"][0]["body"], "Yes.");
+    let (status, _, body) = server.request(
+        "POST",
+        "/api/comment",
+        Some(&json!({ "review": "widgets", "path": "../x", "line": 1, "body": "no" })),
+        &[],
+    );
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+
+    let cleared = server.post("/api/clear", json!({ "review": "widgets", "paths": ["src/lib.rs"] }));
+    assert_eq!(cleared["cleared"], 1);
+    let status = world.json(&repo, &["status"]);
+    let open: Vec<&str> = status["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(open, ["src/gone.rs", "src/new.rs"]);
+    server.post("/api/resolve", json!({ "review": "widgets", "id": 1 }));
+    assert!(
+        world.json(&repo, &["comments"])["comments"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // The page hears about it, and about a commit made outside rb web.
+    let mut heard = String::new();
+    while !heard.contains("\"review\":\"widgets\"") {
+        let mut line = String::new();
+        if events.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        heard.push_str(&line);
+    }
+    assert!(heard.contains("data: {\"review\":\"widgets\"}"), "{heard}");
+    world.write(repo.join("src/new.rs"), "fn new() { /* more */ }\n");
+    let mut later = String::new();
+    loop {
+        let mut line = String::new();
+        if events.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        if line.starts_with("data:") {
+            later = line;
+            break;
+        }
+    }
+    assert_eq!(later.trim(), "data: {\"review\":\"widgets\"}");
+}
+
+#[test]
+fn rb_web_loads_plugins_from_its_folder() {
+    let world = World::new();
+    world.review();
+    world.write(
+        world.root.join("rb/web/plugins/hello.js"),
+        "export default (rb) => rb.toast('hi');\n",
+    );
+    world.write(world.root.join("rb/web/plugins/notes.txt"), "not a plugin\n");
+    let server = Server::start(&world);
+    assert_eq!(server.get("/api/plugins")["plugins"], json!(["hello.js"]));
+    assert!(server.text("/plugins/hello.js").contains("rb.toast"));
+    let (status, _, _) = server.request("GET", "/plugins/notes.txt", None, &[]);
+    assert_eq!(status, 404);
+    let (status, _, _) = server.request("GET", "/plugins/..%2Fstate.json", None, &[]);
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn a_second_rb_web_on_the_same_port_says_so() {
+    let world = World::new();
+    world.review();
+    let server = Server::start(&world);
+    let port = server.port.to_string();
+    let said = world.rb_fails(&world.root, &["web", "--port", &port, "--no-open"]);
+    assert!(said.contains("in use"), "{said}");
+}
+
+/// `rb web --ssh` with an ssh that treats every host as this computer:
+/// it starts rb web "there", forwards a port here, and keeps both up.
+#[cfg(unix)]
+#[test]
+fn rb_web_over_ssh_forwards_a_port_and_keeps_it_up() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = World::new();
+    world.review();
+    let bin = world.root.join("bin");
+    let logs = world.root.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    world.write(bin.join("ssh"), include_str!("fixtures/fake-ssh"));
+    std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let rb = std::path::absolute(env!("CARGO_BIN_EXE_rb")).unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    let mut command = world.command(
+        &world.root,
+        &[
+            "web",
+            "--ssh",
+            "devbox",
+            "--remote-rb",
+            rb.to_str().unwrap(),
+            "--port",
+            &free.to_string(),
+            "--no-open",
+            "--json",
+        ],
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let mut child = command
+        .env("PATH", path)
+        .env("SHELL", "/bin/sh")
+        .env("FAKE_SSH_LOG", &logs)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("rb web --ssh said {line:?}"));
+    assert_eq!(ready["port"], free);
+    assert_eq!(ready["host"], "devbox");
+    let url = ready["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with(&format!("http://localhost:{free}/?t=")), "{url}");
+
+    // The cookie works through the forward, and keeps working after
+    // the forward and then the server are lost and brought back.
+    let mut server = Server {
+        child: Some(child),
+        port: free,
+        url,
+        cookie: String::new(),
+    };
+    let wait_for = |server: &Server| {
+        for _ in 0..60 {
+            if TcpStream::connect(("127.0.0.1", free)).is_ok() {
+                let (status, _, _) = server.request("GET", "/api/reviews", None, &[]);
+                if status != 0 {
+                    return status;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        panic!("the forward never came up");
+    };
+    let token = server.url.split("t=").nth(1).unwrap().to_string();
+    for _ in 0..60 {
+        if TcpStream::connect(("127.0.0.1", free)).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let (status, head, _) = server.request("GET", &format!("/?t={token}"), None, &[]);
+    assert_eq!(status, 302, "{head}");
+    server.cookie = head
+        .lines()
+        .find_map(|l| l.strip_prefix("Set-Cookie: "))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert_eq!(server.get("/api/reviews")["reviews"][0]["name"], "widgets");
+
+    let kill = |file: &str| {
+        let pid = std::fs::read_to_string(logs.join(file)).unwrap();
+        std::fs::remove_file(logs.join(file)).unwrap();
+        Command::new("kill").arg(pid.trim()).status().unwrap();
+    };
+    kill("forward.pid");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(wait_for(&server), 200);
+    assert_eq!(server.get("/api/reviews")["reviews"][0]["name"], "widgets");
+
+    kill("server.pid");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(wait_for(&server), 200);
+    assert_eq!(
+        server.get("/api/review?r=widgets")["files"].as_array().unwrap().len(),
+        3
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rb_web_over_ssh_says_when_rb_is_missing_there() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = World::new();
+    let said = world.rb_fails(&world.root, &["web", "--ssh=-oProxyCommand=x", "--no-open"]);
+    assert!(said.contains("isn't a host name"), "{said}");
+
+    let bin = world.root.join("bin");
+    world.write(bin.join("ssh"), include_str!("fixtures/fake-ssh"));
+    std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = world
+        .command(
+            &world.root,
+            &[
+                "web",
+                "--ssh",
+                "devbox",
+                "--remote-rb",
+                "/nowhere/rb",
+                "--port",
+                "0",
+                "--no-open",
+            ],
+        )
+        .env("PATH", path)
+        .env("SHELL", "/bin/sh")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("rb web didn't start on devbox"), "{said}");
+}

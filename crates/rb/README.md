@@ -13,8 +13,11 @@ those files in the editor's own file tree:
 Mark files as seen with `rb clear` and their colour goes. A file that
 changes again after that is marked again, as GitHub's "Viewed" box works.
 
-rb has no window of its own. It runs wherever your code is, so it works over
-SSH: under VS Code's Remote SSH, or with Neovim on the remote computer.
+rb runs wherever your code is, so it works over SSH: under VS Code's Remote
+SSH, or with Neovim on the remote computer. `rb web` adds a read-only code
+viewer in the browser, with the same colours, diffs and comments, for when
+neither editor is to hand; `rb web --ssh devbox` runs it on another computer
+and forwards it to this one.
 
 ## Install
 
@@ -79,6 +82,15 @@ rb rm 12                      # remove a checkout
 
 rb local                      # review the repository you're in against origin's default branch
 rb local --base release/1.2
+
+rb comment src/main.rs:42 Why the retry?   # a comment on a line
+rb comment src/old.rs:7 --base Was this used?   # on a line as it was before
+rb comments                   # open comments, each on the line it belongs to now
+rb reply 3 Fixed in the next commit.
+rb resolve 3                  # and --undo to open it again
+
+rb web                        # the viewer, at http://127.0.0.1:7420
+rb web --ssh devbox           # on devbox, forwarded to localhost:7420 here
 ```
 
 `rb pr` asks GitHub for the pull request's title and base branch, with a
@@ -91,6 +103,63 @@ your credentials.
 
 `--json` gives any command's answer as JSON, which is what the editors read.
 
+A comment is kept with its review and follows its line: when lines above it
+move, so does the comment, and when its line changes it's marked as such.
+Comments from an agent over MCP carry the agent's name.
+
+## rb web
+
+`rb web` serves a code viewer built on Monaco, VS Code's editor, to your
+browser: the folder tree with changed files yellow, new files green and
+deleted files red and struck through (still openable), file tabs, inline,
+split and whole-file diffs, comments under their lines, Ctrl P to go to a
+file, and Clear colors. It's read-only apart from comments and Clear; edit
+in your editor. It picks up new commits and comments, an agent's included,
+as they happen.
+
+It listens only on 127.0.0.1, port 7420 unless `--port` says otherwise, and
+only answers a browser that opened the address with its token, which it
+prints and opens. On a computer you reach over SSH, run it from here:
+
+```sh
+rb web --ssh devbox                 # rb must be installed on devbox
+rb web --ssh devbox --remote-rb ~/bin/rb
+```
+
+That starts `rb web` on devbox, forwards its port to localhost:7420 here
+and opens it. If the connection drops it reconnects, and the page carries
+on. Ctrl-C stops both. Run `rb web` on devbox itself and it prints the
+`ssh -L` command to use instead.
+
+Keys: `]c` and `[c` move between changes, `]f` and `[f` between changed
+files, `c` comments on the cursor's line, `x` clears the file, `i`, `s` and
+`f` switch view, and `?` lists them all.
+
+### Plugins
+
+Every `.js` file in `~/.rb/web/plugins` is loaded into the page as a module.
+Its default export is called with `rb`:
+
+```js
+// ~/.rb/web/plugins/todo.js: underline TODOs in every file.
+export default (rb) => {
+  rb.on("open", ({ path, editor }) => {
+    const model = editor.getModel();
+    const marks = model.findMatches("TODO", false, false, true, null, false).map((m) => ({
+      range: m.range,
+      options: { inlineClassName: "todo-mark" },
+    }));
+    editor.createDecorationsCollection(marks);
+  });
+};
+```
+
+`rb.monaco` is Monaco itself. `rb.on("open", fn)` hears about each file
+opened, with its path and the editor showing it, and `rb.on("review", fn)`
+about the review changing. `rb.open(path)` opens a file, `rb.review` and
+`rb.file` say what's shown, `rb.editors` holds the plain and diff editors,
+and `rb.toast(text)` shows a message.
+
 ## With Knowledge Base
 
 rb works on its own. With [kb](../../README.md) installed, `rb pr 12 --kb
@@ -100,8 +169,8 @@ the note beside the review.
 ## Agents
 
 `rb mcp` serves rb over the Model Context Protocol: `checkout_pr`,
-`review_status`, `base_file`, `mark_seen`, `list_reviews`, `review_local`
-and `remove_review`. `rb install mcp` adds it to Claude Code and Codex, or
+`review_status`, `base_file`, `mark_seen`, `list_reviews`, `review_local`,
+`remove_review`, `add_comment`, `list_comments` and `resolve_comment`. `rb install mcp` adds it to Claude Code and Codex, or
 by hand:
 
 ```sh
