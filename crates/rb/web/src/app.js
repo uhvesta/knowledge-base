@@ -568,8 +568,10 @@ async function show(path, keepView) {
   renderFilebar(path, change, added, removed);
   const useDiff = diffing(path);
   const whole = state.mode !== "file" && (status === "added" || status === "deleted");
-  $("diff").style.visibility = useDiff ? "visible" : "hidden";
-  $("plain").style.visibility = useDiff ? "hidden" : "visible";
+  // Hidden outright, not just made invisible: the diff editor's scrollbars
+  // set their own visibility and would show through.
+  $("diff").style.display = useDiff ? "" : "none";
+  $("plain").style.display = useDiff ? "none" : "";
   const headModel = model("head", path, status === "deleted" ? baseText : headText);
   clearZones();
   if (useDiff) {
@@ -586,7 +588,7 @@ async function show(path, keepView) {
     const view = keepView ? plain.saveViewState() : null;
     plain.setModel(headModel);
     if (view) plain.restoreViewState(view);
-    if (whole) markWhole(headModel.getLineCount(), status);
+    if (whole) markWhole(headModel, status);
     else markLines(change && status !== "deleted" ? state.hunks : []);
     if (!view && state.hunks?.[0]) plain.revealLineNearTop(Math.max(1, state.hunks[0].headStart));
     plain.layout();
@@ -648,7 +650,10 @@ function markLines(list) {
 
 /** Every line of a wholly new or deleted file, coloured as the diff
  * editor colours added or removed lines. */
-function markWhole(count, status) {
+function markWhole(model, status) {
+  // The empty line after a file's last newline isn't a line of the file.
+  let count = model.getLineCount();
+  if (count > 1 && model.getLineLength(count) === 0) count--;
   const kind = status === "added" ? "added" : "deleted";
   lineMarks = plain.deltaDecorations(lineMarks, [
     {

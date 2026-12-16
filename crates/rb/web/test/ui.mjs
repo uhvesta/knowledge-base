@@ -203,8 +203,10 @@ try {
   await page.waitForSelector("#tabs .tab.deleted.active");
   // With nothing on the other side, it shows once, every line red, and no
   // empty line marked as added.
-  await page.waitForFunction(() => document.querySelectorAll("#plain .rb-whole-deleted").length >= 4);
-  assert.equal(await page.$eval("#diff", (n) => getComputedStyle(n).visibility), "hidden");
+  await page.waitForFunction(() => document.querySelectorAll("#plain .rb-whole-deleted").length > 0);
+  assert.equal(await page.$eval("#diff", (n) => getComputedStyle(n).display), "none");
+  // The four lines of the file, and not the empty one after its last newline.
+  assert.equal(await page.$$eval("#plain .rb-whole-deleted", (n) => n.length), 4);
   await shot("a-deleted-file");
 
   // A new file the same way, every line green.
