@@ -202,3 +202,5 @@ button.plain:hover, .search:hover, #pick:hover { border-color: var(--mut); }
 .rb-line-modified { border-left: 3px solid var(--changed); }
 .rb-line-added { border-left: 3px solid var(--added); }
 .rb-line-deleted { border-left: 3px solid var(--deleted); }
+.rb-whole-added { background: color-mix(in srgb, var(--added) 18%, transparent); }
+.rb-whole-deleted { background: color-mix(in srgb, var(--deleted) 18%, transparent); }

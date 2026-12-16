@@ -201,7 +201,18 @@ try {
   // A deleted file still opens, struck through in its tab.
   await page.evaluate(() => [...document.querySelectorAll("#tree .row.file")].find((r) => r.textContent.includes("legacy.rs")).click());
   await page.waitForSelector("#tabs .tab.deleted.active");
+  // With nothing on the other side, it shows once, every line red, and no
+  // empty line marked as added.
+  await page.waitForFunction(() => document.querySelectorAll("#plain .rb-whole-deleted").length >= 4);
+  assert.equal(await page.$eval("#diff", (n) => getComputedStyle(n).visibility), "hidden");
   await shot("a-deleted-file");
+
+  // A new file the same way, every line green.
+  await page.evaluate(() => [...document.querySelectorAll("#tree .row.file")].find((r) => r.textContent.includes("auth.rs")).click());
+  await page.waitForSelector("#tabs .tab.added.active");
+  await page.waitForFunction(() => document.querySelectorAll("#plain .rb-whole-added").length >= 1);
+  assert.equal(await page.$$eval("#plain .rb-whole-deleted", (n) => n.length), 0);
+  await shot("a-new-file-in-split");
 
   await page.click('[data-mode="file"]');
   await page.evaluate(() => [...document.querySelectorAll("#tree .row.file")].find((r) => r.textContent.includes("auth.rs")).click());

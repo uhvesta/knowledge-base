@@ -566,10 +566,11 @@ async function show(path, keepView) {
   const removed = (state.hunks || []).reduce((n, h) => n + h.baseCount, 0);
 
   renderFilebar(path, change, added, removed);
-  const useDiff = change && state.mode !== "file";
+  const useDiff = diffing(path);
+  const whole = state.mode !== "file" && (status === "added" || status === "deleted");
   $("diff").style.visibility = useDiff ? "visible" : "hidden";
   $("plain").style.visibility = useDiff ? "hidden" : "visible";
-  const headModel = model("head", path, status === "deleted" && state.mode === "file" ? baseText : headText);
+  const headModel = model("head", path, status === "deleted" ? baseText : headText);
   clearZones();
   if (useDiff) {
     const view = keepView ? diff.saveViewState() : null;
@@ -585,7 +586,8 @@ async function show(path, keepView) {
     const view = keepView ? plain.saveViewState() : null;
     plain.setModel(headModel);
     if (view) plain.restoreViewState(view);
-    markLines(change && status !== "deleted" ? state.hunks : []);
+    if (whole) markWhole(headModel.getLineCount(), status);
+    else markLines(change && status !== "deleted" ? state.hunks : []);
     if (!view && state.hunks?.[0]) plain.revealLineNearTop(Math.max(1, state.hunks[0].headStart));
     plain.layout();
   }
@@ -644,6 +646,18 @@ function markLines(list) {
   lineMarks = plain.deltaDecorations(lineMarks, decorations);
 }
 
+/** Every line of a wholly new or deleted file, coloured as the diff
+ * editor colours added or removed lines. */
+function markWhole(count, status) {
+  const kind = status === "added" ? "added" : "deleted";
+  lineMarks = plain.deltaDecorations(lineMarks, [
+    {
+      range: new monaco.Range(1, 1, Math.max(1, count), 1),
+      options: { isWholeLine: true, className: `rb-whole-${kind}`, linesDecorationsClassName: `rb-line-${kind}` },
+    },
+  ]);
+}
+
 function nextChange(step) {
   const list = state.hunks || [];
   if (!list.length) return toast("No changes in this file.");
@@ -664,9 +678,16 @@ function nextFile(step) {
   openFile(files[(i + step + files.length) % files.length] ?? files[0]);
 }
 
+/** Whether a file shows in the diff editor. A file that's wholly new or
+ * wholly deleted has nothing on the other side, so it shows once, every
+ * line marked, rather than beside an empty file. */
+function diffing(path) {
+  const status = state.allChanges.get(path)?.status;
+  return !!status && state.mode !== "file" && status !== "added" && status !== "deleted";
+}
+
 function currentEditor() {
-  const useDiff = state.allChanges.has(state.active) && state.mode !== "file";
-  return useDiff ? diff.getModifiedEditor() : plain;
+  return diffing(state.active) ? diff.getModifiedEditor() : plain;
 }
 
 // ---- Comments --------------------------------------------------------------
@@ -877,7 +898,7 @@ function startComposing(item) {
 function commentHere() {
   if (!state.active) return;
   const status = state.allChanges.get(state.active)?.status;
-  const useDiff = state.allChanges.has(state.active) && state.mode !== "file";
+  const useDiff = diffing(state.active);
   const original = useDiff && diff.getOriginalEditor().hasTextFocus();
   const editor = original ? diff.getOriginalEditor() : currentEditor();
   const line = editor.getPosition()?.lineNumber || 1;
