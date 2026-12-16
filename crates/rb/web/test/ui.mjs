@@ -233,6 +233,8 @@ try {
   // The same page in a light theme.
   await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
   await page.reload({ waitUntil: "load" });
+  await page.waitForSelector("#tree .row.file");
+  await page.evaluate(() => [...document.querySelectorAll("#tree .row.file")].find((r) => r.textContent.includes("server.rs")).click());
   await page.waitForSelector(".rb-card");
   await shot("light");
 
