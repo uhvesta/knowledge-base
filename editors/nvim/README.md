@@ -8,7 +8,19 @@ changes. It needs the `rb` command (see
 
 ## Install
 
-With lazy.nvim, the plugin lives in `editors/nvim` of this repository:
+The easy way, once `rb` is installed:
+
+```sh
+rb install nvim
+```
+
+That puts the plugin, matching your `rb`, where Neovim loads packages by
+itself (`~/.local/share/nvim/site/pack/review-base/start/review-base`). It
+starts with the defaults; call `require("review-base").setup({...})` in your
+config to change them, or set `vim.g.review_base_manual = true` to start it
+yourself. `rb uninstall nvim` takes it out.
+
+Or with lazy.nvim, from `editors/nvim` of this repository:
 
 ```lua
 {

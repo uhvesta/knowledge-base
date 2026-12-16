@@ -1,0 +1,9 @@
+# rb carries the plugin, so `rb install nvim` matches the rb it came with.
+filegroup(
+    name = "plugin",
+    srcs = glob([
+        "lua/**/*.lua",
+        "plugin/*.lua",
+    ]) + ["README.md"],
+    visibility = ["//crates/rb:__pkg__"],
+)

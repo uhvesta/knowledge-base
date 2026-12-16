@@ -389,6 +389,7 @@ function M.tree_node_path()
 end
 
 function M.setup(opts)
+  M.started = true
   M.config = vim.tbl_deep_extend("force", M.config, opts or {})
   set_highlights()
   local group = vim.api.nvim_create_augroup("review-base", { clear = true })

@@ -20,3 +20,15 @@ end, {
     return vim.fn.getcompletion(lead, "file")
   end,
 })
+
+-- Start with the defaults once Neovim is up, unless your config called
+-- setup() itself or set vim.g.review_base_manual.
+vim.api.nvim_create_autocmd("VimEnter", {
+  once = true,
+  callback = function()
+    local rb = require("review-base")
+    if not rb.started and not vim.g.review_base_manual then
+      rb.setup()
+    end
+  end,
+})

@@ -18,10 +18,18 @@ through, and the gutter shows each file's changes against the base.
 
 Over SSH it runs on the remote computer, beside `rb`.
 
-Install it from a release's `review-base-<version>.vsix`:
+Install it with `rb`, which fetches the extension that matches it and
+installs it in each VS Code it finds (or `--editor cursor` and so on):
 
 ```sh
-code --install-extension review-base-<version>.vsix
+rb install vscode
+```
+
+Or without `rb` on this computer yet:
+
+```sh
+curl -fsSLo /tmp/review-base.vsix https://github.com/uhvesta/knowledge-base/releases/latest/download/review-base.vsix
+code --install-extension /tmp/review-base.vsix
 ```
 
 Settings: `reviewBase.rbPath` if `rb` isn't on PATH, and

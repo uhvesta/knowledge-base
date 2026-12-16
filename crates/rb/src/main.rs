@@ -7,6 +7,7 @@
 
 mod git;
 mod github;
+mod install;
 mod mcp;
 mod review;
 mod store;
@@ -139,6 +140,27 @@ enum Command {
     /// Serve rb's tools over the Model Context Protocol on stdin and stdout,
     /// so an agent can check pull requests out and review them.
     Mcp,
+    /// Set rb up in your editors and agents: the VS Code extension, the
+    /// Neovim plugin and rb's MCP server. With none named, everything this
+    /// computer has. Over SSH, run it on the remote computer.
+    Install {
+        #[arg(value_enum)]
+        parts: Vec<install::Part>,
+        /// The editor command to install the extension with, such as
+        /// code, code-insiders or cursor; every one found by default.
+        #[arg(long = "editor", value_name = "COMMAND")]
+        editors: Vec<String>,
+        /// Install this .vsix instead of downloading the one that matches rb.
+        #[arg(long, value_name = "FILE")]
+        vsix: Option<PathBuf>,
+    },
+    /// Take out what `rb install` set up.
+    Uninstall {
+        #[arg(value_enum)]
+        parts: Vec<install::Part>,
+        #[arg(long = "editor", value_name = "COMMAND")]
+        editors: Vec<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -153,8 +175,23 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), Error> {
-    if matches!(cli.command, Command::Mcp) {
-        return mcp::serve();
+    match &cli.command {
+        Command::Mcp => return mcp::serve(),
+        Command::Install { parts, editors, vsix } => {
+            let options = install::Options {
+                editors: editors.clone(),
+                vsix: vsix.clone(),
+            };
+            return report(cli.json, install::install(parts, &options)?);
+        }
+        Command::Uninstall { parts, editors } => {
+            let options = install::Options {
+                editors: editors.clone(),
+                vsix: None,
+            };
+            return report(cli.json, install::uninstall(parts, &options)?);
+        }
+        _ => {}
     }
     let store = Store::open()?;
     let mut state = store.load()?;
@@ -337,7 +374,31 @@ fn run(cli: Cli) -> Result<(), Error> {
                 ));
             }
         }
-        Command::Mcp => unreachable!("served above"),
+        Command::Mcp | Command::Install { .. } | Command::Uninstall { .. } => {
+            unreachable!("handled above")
+        }
+    }
+    Ok(())
+}
+
+/// What `rb install` did, a line each; fails when nothing it was asked
+/// for could be done.
+fn report(json: bool, steps: Vec<install::Step>) -> Result<(), Error> {
+    if json {
+        println!("{}", pretty(&json!({ "steps": steps })));
+    } else {
+        for step in &steps {
+            let mark = match step.outcome {
+                install::Outcome::Done => "✓",
+                install::Outcome::Skipped => "-",
+                install::Outcome::Failed => "✗",
+            };
+            println!("{mark} {}", step.what);
+        }
+    }
+    let failed = steps.iter().any(|s| s.outcome == install::Outcome::Failed);
+    if failed {
+        return Err(Error::new("some of it didn't install; see above"));
     }
     Ok(())
 }

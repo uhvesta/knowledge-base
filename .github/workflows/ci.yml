@@ -51,6 +51,8 @@ jobs:
           sudo apt-get install -y neovim
           nvim --headless -u NONE -l editors/nvim/tests/parse_spec.lua
           RB=$PWD/target/debug/rb editors/nvim/tests/e2e.sh
+          RB=$PWD/target/debug/rb editors/nvim/tests/installed.sh
+          sh -n scripts/install-rb.sh
           cd editors/vscode && RB=$PWD/../../target/debug/rb node --test
 
   web:

@@ -16,6 +16,32 @@ changes again after that is marked again, as GitHub's "Viewed" box works.
 rb has no window of its own. It runs wherever your code is, so it works over
 SSH: under VS Code's Remote SSH, or with Neovim on the remote computer.
 
+## Install
+
+```sh
+brew install uhvesta/tap/rb
+rb install
+```
+
+`rb install` sets up what this computer has: the VS Code extension in each
+VS Code it finds (also Insiders, Cursor, VSCodium and Windsurf), the Neovim
+plugin, and rb's MCP server in Claude Code and Codex. Name parts to do only
+those: `rb install vscode`, `rb install nvim`, `rb install mcp`;
+`--editor cursor` picks the editor. The extension it installs is the one
+from rb's own release, so after `brew upgrade uhvesta/tap/rb`, run
+`rb install` again. `rb uninstall` takes it all out.
+
+Without Homebrew, on macOS or Linux, this installs rb in `~/.local/bin`,
+checked against the release's checksums, then runs `rb install`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/uhvesta/knowledge-base/main/scripts/install-rb.sh | sh
+```
+
+Over SSH, install rb on the remote computer, since that's where it works. For
+VS Code's Remote SSH, run `rb install vscode` in VS Code's terminal on that
+computer: its `code` command installs the extension on the remote side.
+
 ## Many checkouts, one clone
 
 Each repository is cloned once, without file contents (`--filter=blob:none`),
@@ -69,10 +95,18 @@ the note beside the review.
 
 `rb mcp` serves rb over the Model Context Protocol: `checkout_pr`,
 `review_status`, `base_file`, `mark_seen`, `list_reviews`, `review_local`
-and `remove_review`. For Claude Code:
+and `remove_review`. `rb install mcp` adds it to Claude Code and Codex, or
+by hand:
 
 ```sh
-claude mcp add rb -- rb mcp
+claude mcp add --scope user rb -- rb mcp   # Claude Code
+codex mcp add rb -- rb mcp                 # Codex
+```
+
+Any other agent can run it as a stdio server:
+
+```json
+{ "mcpServers": { "rb": { "command": "rb", "args": ["mcp"] } } }
 ```
 
 ## Editors

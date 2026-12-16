@@ -58,7 +58,7 @@ case "${1:-}" in
     # vsce wants the licence beside the extension.
     cp LICENSE editors/vscode/LICENSE
     (cd editors/vscode && npx --yes @vscode/vsce@3 package --no-dependencies \
-      --out "$dist/review-base-$version.vsix")
+      --out "$dist/review-base.vsix")
     rm editors/vscode/LICENSE
     ;;
 

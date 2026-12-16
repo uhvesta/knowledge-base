@@ -105,6 +105,14 @@ class Rb < Formula
     bin.install "rb"
   end
 
+  def caveats
+    <<~EOS
+      To set rb up in VS Code, Neovim and your coding agents, run:
+        rb install
+      Run it again after an upgrade, so the editors match rb.
+    EOS
+  end
+
   test do
     assert_match "rb #{version}", shell_output("#{bin}/rb --version")
   end

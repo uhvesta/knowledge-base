@@ -193,7 +193,7 @@ class Extension {
     if (err && err.code === "ENOENT" && !this.warned) {
       this.warned = true;
       vscode.window.showWarningMessage(
-        "review-base needs the rb command. Install it, or set reviewBase.rbPath to where it is.",
+        "review-base needs the rb command: brew install uhvesta/tap/rb, or see the extension's README. If rb is installed, set reviewBase.rbPath to where it is.",
       );
     }
   }

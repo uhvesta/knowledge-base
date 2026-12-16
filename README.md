@@ -15,6 +15,56 @@ Knowledge Base is a structured markdown store, kept simple on purpose.
 - **Command line:** the `kb` CLI works with the same notes from a terminal.
 - **Everywhere:** desktop (macOS first), mobile (iOS first) and web, and fast on all of them.
 
+## Install
+
+On macOS or Linux, with Homebrew.
+
+Knowledge Base and its `kb` command:
+
+```sh
+brew install uhvesta/tap/kb                      # the CLI, with `kb serve` and `kb mcp`
+brew install --cask uhvesta/tap/knowledge-base   # the desktop app, on macOS
+kb install-skills                                # kb's plugin and skills for your coding agents
+```
+
+review-base, `rb`, for pull requests in VS Code and Neovim:
+
+```sh
+brew install uhvesta/tap/rb
+rb install        # the VS Code extension, the Neovim plugin and rb's MCP server, for whichever are here
+```
+
+`rb install vscode`, `rb install nvim` and `rb install mcp` do one each, and `rb uninstall` takes them out.
+
+Without Homebrew, this installs `rb` in `~/.local/bin` (checked against the release's checksums) and runs `rb install`. It works on a remote computer over SSH too:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/uhvesta/knowledge-base/main/scripts/install-rb.sh | sh
+```
+
+Only the VS Code extension, with no `rb` yet:
+
+```sh
+curl -fsSLo /tmp/review-base.vsix https://github.com/uhvesta/knowledge-base/releases/latest/download/review-base.vsix && code --install-extension /tmp/review-base.vsix
+```
+
+Both MCP servers by hand, for Claude Code and Codex. kb's Claude Code plugin turns kb's on, and `rb install mcp` adds rb's:
+
+```sh
+claude mcp add --scope user kb -- kb mcp
+claude mcp add --scope user rb -- rb mcp
+codex mcp add kb -- kb mcp
+codex mcp add rb -- rb mcp
+```
+
+Any other agent takes them as stdio servers:
+
+```json
+{ "mcpServers": { "kb": { "command": "kb", "args": ["mcp"] }, "rb": { "command": "rb", "args": ["mcp"] } } }
+```
+
+The Neovim plugin also installs with lazy.nvim; see [editors/nvim](editors/nvim/README.md). To upgrade: `brew upgrade uhvesta/tap/kb uhvesta/tap/rb && rb install`, and `brew upgrade --cask uhvesta/tap/knowledge-base`. Windows downloads are on each release; see [Downloads](#downloads).
+
 ## Stack
 
 - **Language:** Rust.
@@ -148,7 +198,7 @@ With `--project`, the skills go where each agent reads a repository's skills: `.
 
 ## Agents over MCP
 
-`kb mcp` serves the vault to agents over the Model Context Protocol, on stdin and stdout. The `kb` plugin turns it on for Claude Code, and any other agent can run it as a stdio server:
+`kb mcp` serves the vault to agents over the Model Context Protocol, on stdin and stdout. The `kb` plugin turns it on for Claude Code (or `claude mcp add --scope user kb -- kb mcp`), and any other agent can run it as a stdio server:
 
 ```json
 { "mcpServers": { "kb": { "command": "kb", "args": ["mcp"] } } }
@@ -164,7 +214,8 @@ Agents don't ask before they edit. Each change is saved at once as its own commi
 already use, many at once from one clone per repository, and colours the
 changed files in VS Code's Explorer and in Neovim's file tree. It works on
 its own; with kb installed, `rb pr 12 --kb "Note"` attaches the pull
-request to a note. See [crates/rb](crates/rb/README.md).
+request to a note. Install it with `brew install uhvesta/tap/rb && rb install`
+([more ways](#install)). See [crates/rb](crates/rb/README.md).
 
 ## The web app
 
@@ -256,27 +307,23 @@ The snapshot tests in `crates/kb-app/tests/snapshots.rs` drive the desktop app a
 
 On Linux, building needs `libxkbcommon-dev` and `libxkbcommon-x11-dev`.
 
-## Install with Homebrew
-
-On macOS or Linux:
+## Homebrew
 
 ```sh
-brew install uhvesta/tap/kb                      # the CLI, with `kb serve` for the web app
-brew install --cask uhvesta/tap/knowledge-base   # the desktop app, on macOS
-
-brew upgrade uhvesta/tap/kb && brew upgrade --cask uhvesta/tap/knowledge-base
-brew uninstall uhvesta/tap/kb && brew uninstall --cask uhvesta/tap/knowledge-base
+brew upgrade uhvesta/tap/kb uhvesta/tap/rb && brew upgrade --cask uhvesta/tap/knowledge-base
+brew uninstall uhvesta/tap/kb uhvesta/tap/rb && brew uninstall --cask uhvesta/tap/knowledge-base
 ```
 
 The [tap's README](https://github.com/uhvesta/homebrew-tap#knowledge-base) walks through first steps: a vault, `kb serve`, the agent skills, and opening the app.
 
-The tap is updated after each release. With the tap's deploy key set as the `HOMEBREW_TAP_DEPLOY_KEY` secret, the release workflow does it and then installs both from the tap on Linux and macOS and uses them; without it, that step is skipped and the tap is updated by hand. The Homebrew workflow can also be run by hand to check the tap. `scripts/homebrew.sh` writes the formula and the cask.
+The tap is updated after each release. With the tap's deploy key set as the `HOMEBREW_TAP_DEPLOY_KEY` secret, the release workflow does it and then installs all three from the tap on Linux and macOS and uses them; without it, that step is skipped and the tap is updated by hand. The Homebrew workflow can also be run by hand to check the tap. `scripts/homebrew.sh` writes the formulas and the cask.
 
 ## Downloads
 
 Each release on GitHub has:
 
 - **kb** for macOS (Apple silicon and Intel), Linux (x86-64 and ARM) and Windows, with the web app built in.
+- **rb** for the same, and review-base's VS Code extension as `review-base.vsix`.
 - **Knowledge Base** for macOS as a `.zip` (one app for both kinds of Mac), and for Linux and Windows as an archive.
 
 The macOS app is signed ad hoc, not by an Apple developer ID, so the first time macOS says it can't check it. Right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine "/Applications/Knowledge Base.app"`. `SHA256SUMS` lists each file's checksum.
