@@ -138,6 +138,7 @@ jobs:
         run: |
           kb=$PWD/target/${{ matrix.target }}/release/kb
           "$kb" --version | grep -F "${{ needs.version.outputs.version }}"
+          "$PWD/target/${{ matrix.target }}/release/rb" --version | grep -F "${{ needs.version.outputs.version }}"
           vault=$(mktemp -d)
           cd "$vault"
           "$kb" init
@@ -189,6 +190,7 @@ jobs:
       - run: scripts/package.sh macos
         env:
           BAZEL_FLAGS: --disk_cache=/home/runner/.cache/bazel-disk --repository_cache=/home/runner/.cache/bazel-repo
+      - run: scripts/package.sh vscode
       - uses: actions/upload-artifact@v4
         with:
           name: dist-macos
@@ -258,7 +260,7 @@ jobs:
           cd /tmp/homebrew-tap
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/kb.rb Casks/knowledge-base.rb
+          git add Formula/kb.rb Formula/rb.rb Casks/knowledge-base.rb
           if ! git diff --cached --quiet; then
             git commit -m "chore: bump kb and knowledge-base to v$VERSION"
             git push origin main

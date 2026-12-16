@@ -45,6 +45,13 @@ jobs:
       - name: kb ssh into a Linux computer running OpenSSH
         if: runner.os == 'Linux'
         run: scripts/ssh-e2e.sh target/debug/kb
+      - name: The Neovim plugin and the VS Code extension against rb
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y neovim
+          nvim --headless -u NONE -l editors/nvim/tests/parse_spec.lua
+          RB=$PWD/target/debug/rb editors/nvim/tests/e2e.sh
+          cd editors/vscode && RB=$PWD/../../target/debug/rb node --test
 
   web:
     name: Web app (WebAssembly)
@@ -78,13 +85,13 @@ jobs:
             ~/.cache/bazel-repo
           key: bazel-linux-${{ hashFiles('Cargo.lock', 'MODULE.bazel', '.bazelversion') }}-${{ github.run_id }}
           restore-keys: bazel-linux-
-      - name: Test kb, kb-core and kb-server with Bazel's own toolchains
+      - name: Test kb, kb-core, kb-server and rb with Bazel's own toolchains
         run: >-
           bazel test --disk_cache=$HOME/.cache/bazel-disk --repository_cache=$HOME/.cache/bazel-repo //...
       - name: Build a static kb for Linux
         run: >-
           bazel build --disk_cache=$HOME/.cache/bazel-disk --repository_cache=$HOME/.cache/bazel-repo
-          --config=linux_x86_64 //crates/kb && file bazel-bin/crates/kb/kb
+          --config=linux_x86_64 //crates/kb //crates/rb && file bazel-bin/crates/kb/kb bazel-bin/crates/rb/rb
 
   mac:
     name: Mac build (${{ matrix.config }})
@@ -106,5 +113,5 @@ jobs:
         run: >-
           bazel build --config=${{ matrix.config }}
           --disk_cache=$HOME/.cache/bazel-disk --repository_cache=$HOME/.cache/bazel-repo
-          //crates/kb //crates/kb-app:knowledge-base
-      - run: file bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base
+          //crates/kb //crates/kb-app:knowledge-base //crates/rb
+      - run: file bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base bazel-bin/crates/rb/rb

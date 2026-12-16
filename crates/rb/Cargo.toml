@@ -1,0 +1,23 @@
+[package]
+name = "review-base"
+description = "Review pull requests in the editor you already use: changed files marked in its file tree, many checkouts at once"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rb"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,36 @@
+load("@cargo_meta//:defs.bzl", "VERSION")
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test", "rust_test_suite")
+
+exports_files(["Cargo.toml"])
+
+rust_binary(
+    name = "rb",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    version = VERSION,
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "unit",
+    size = "small",
+    aliases = aliases(),
+    crate = ":rb",
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+)
+
+# The tests run the rb binary and the git on PATH, as Cargo's would.
+rust_test_suite(
+    name = "tests",
+    size = "medium",
+    srcs = glob(["tests/*.rs"]),
+    aliases = aliases(),
+    data = [":rb"],
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    rustc_env = {"CARGO_BIN_EXE_rb": "$(rootpath :rb)"},
+    deps = all_crate_deps(normal = True, normal_dev = True),
+)

@@ -6440,6 +6440,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "review-base"
+version = "0.2.1"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"

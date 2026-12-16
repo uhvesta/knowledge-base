@@ -2,13 +2,15 @@
 # Builds and packs release downloads into dist/. Needs the web app built in
 # target/web first (scripts/build-web.sh), since kb carries it.
 #
-#   scripts/package.sh cli <target>   kb, as a .tar.gz (a .zip for Windows)
+#   scripts/package.sh cli <target>   kb and rb, each as a .tar.gz (a .zip for
+#                                     Windows)
 #   scripts/package.sh app <target>   the desktop app for Linux or Windows
 #   scripts/package.sh macos-app      Knowledge Base.app for Apple silicon and
 #                                     Intel, ad-hoc signed, as a .dmg and .zip
 #   scripts/package.sh macos          on Linux: kb for both Macs and
 #                                     Knowledge Base.app, built with Bazel,
 #                                     ad-hoc signed with rcodesign, as .zip
+#   scripts/package.sh vscode         review-base's VS Code extension, as .vsix
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -17,7 +19,7 @@ version=$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Car
 dist=$root/dist
 mkdir -p "$dist"
 
-if [ ! -f target/web/index.html ]; then
+if [ "${1:-}" != vscode ] && [ ! -f target/web/index.html ]; then
   echo "package: build the web app first (scripts/build-web.sh)" >&2
   exit 1
 fi
@@ -42,10 +44,22 @@ build() {
 case "${1:-}" in
   cli)
     target=${2:?usage: scripts/package.sh cli <target>}
-    build "$target" -p knowledge-base
+    build "$target" -p knowledge-base -p review-base
     stage=$(mktemp -d)
     cp "target/$target/release/$(exe "$target" kb)" README.md LICENSE "$stage/"
     pack "$target" "$stage" "kb-$version-$target"
+    stage=$(mktemp -d)
+    cp "target/$target/release/$(exe "$target" rb)" LICENSE "$stage/"
+    cp crates/rb/README.md "$stage/README.md"
+    pack "$target" "$stage" "rb-$version-$target"
+    ;;
+
+  vscode)
+    # vsce wants the licence beside the extension.
+    cp LICENSE editors/vscode/LICENSE
+    (cd editors/vscode && npx --yes @vscode/vsce@3 package --no-dependencies \
+      --out "$dist/review-base-$version.vsix")
+    rm editors/vscode/LICENSE
     ;;
 
   app)
@@ -114,9 +128,9 @@ case "${1:-}" in
         aarch64*) config=macos_arm64 ;;
         *) config=macos_x86_64 ;;
       esac
-      bazel build ${BAZEL_FLAGS:-} --config="$config" //crates/kb //crates/kb-app:knowledge-base
+      bazel build ${BAZEL_FLAGS:-} --config="$config" //crates/kb //crates/kb-app:knowledge-base //crates/rb
       mkdir -p "$bins/$target"
-      cp bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base "$bins/$target/"
+      cp bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base bazel-bin/crates/rb/rb "$bins/$target/"
       chmod u+w "$bins/$target/"*
       if ! grep -qaF "$version" "$bins/$target/kb"; then
         echo "package: $target kb doesn't carry version $version" >&2
@@ -127,6 +141,12 @@ case "${1:-}" in
       cp "$bins/$target/kb" README.md LICENSE "$stage/"
       rcodesign sign "$stage/kb"
       pack "$target" "$stage" "kb-$version-$target"
+
+      stage=$(mktemp -d)
+      cp "$bins/$target/rb" LICENSE "$stage/"
+      cp crates/rb/README.md "$stage/README.md"
+      rcodesign sign "$stage/rb"
+      pack "$target" "$stage" "rb-$version-$target"
     done
 
     stage=$(mktemp -d)

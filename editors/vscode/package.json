@@ -1,0 +1,61 @@
+{
+  "name": "review-base",
+  "displayName": "review-base",
+  "description": "Review pull requests in the Explorer you already use: changed files yellow, new green, deleted red.",
+  "version": "0.3.0",
+  "publisher": "uhvesta",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/uhvesta/knowledge-base", "directory": "editors/vscode" },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["SCM Providers", "Other"],
+  "keywords": ["pull request", "code review", "diff", "git", "worktree"],
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "reviewBase.checkoutPr", "title": "Check Out Pull Request…", "category": "Review", "icon": "$(git-pull-request)" },
+      { "command": "reviewBase.openReview", "title": "Open Review…", "category": "Review" },
+      { "command": "reviewBase.reviewLocal", "title": "Review This Repository Against a Branch…", "category": "Review" },
+      { "command": "reviewBase.clear", "title": "Mark as Seen", "category": "Review", "icon": "$(check)" },
+      { "command": "reviewBase.undo", "title": "Mark as Not Seen", "category": "Review" },
+      { "command": "reviewBase.clearAll", "title": "Mark Everything as Seen", "category": "Review", "icon": "$(check-all)" },
+      { "command": "reviewBase.openDiff", "title": "Open Changes Against Base", "category": "Review", "icon": "$(diff)" },
+      { "command": "reviewBase.remove", "title": "Remove Review…", "category": "Review" },
+      { "command": "reviewBase.refresh", "title": "Refresh", "category": "Review", "icon": "$(refresh)" }
+    ],
+    "menus": {
+      "explorer/context": [
+        { "command": "reviewBase.openDiff", "when": "reviewBase.inReview && !explorerResourceIsFolder", "group": "3_compare@0" },
+        { "command": "reviewBase.clear", "when": "reviewBase.inReview", "group": "7_modification@9" },
+        { "command": "reviewBase.undo", "when": "reviewBase.inReview", "group": "7_modification@10" }
+      ],
+      "editor/title": [
+        { "command": "reviewBase.openDiff", "when": "reviewBase.inReview && resourceScheme == file", "group": "navigation@90" }
+      ],
+      "scm/title": [
+        { "command": "reviewBase.clearAll", "when": "scmProvider == reviewBase", "group": "navigation@1" },
+        { "command": "reviewBase.refresh", "when": "scmProvider == reviewBase", "group": "navigation@2" },
+        { "command": "reviewBase.checkoutPr", "when": "scmProvider == reviewBase", "group": "navigation@3" }
+      ],
+      "scm/resourceState/context": [
+        { "command": "reviewBase.clear", "when": "scmProvider == reviewBase", "group": "inline" }
+      ]
+    },
+    "colors": [
+      { "id": "reviewBase.modified", "description": "Files a review changed.", "defaults": { "dark": "#E2C08D", "light": "#895503", "highContrast": "#E2C08D", "highContrastLight": "#895503" } },
+      { "id": "reviewBase.added", "description": "Files a review added.", "defaults": { "dark": "#81B88B", "light": "#587C0C", "highContrast": "#A1E3AD", "highContrastLight": "#374E06" } },
+      { "id": "reviewBase.deleted", "description": "Files a review deleted.", "defaults": { "dark": "#E06C75", "light": "#AD0707", "highContrast": "#E06C75", "highContrastLight": "#AD0707" } }
+    ],
+    "configuration": {
+      "title": "review-base",
+      "properties": {
+        "reviewBase.rbPath": { "type": "string", "default": "rb", "description": "The rb command, if it isn't on PATH." },
+        "reviewBase.refreshSeconds": { "type": "number", "default": 10, "description": "How often to look for changes, besides on save. 0 turns it off." }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

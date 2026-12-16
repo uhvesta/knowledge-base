@@ -1,0 +1,186 @@
+//! Where rb keeps things: one partial clone per repository, a git worktree
+//! per pull request on it, and `state.json`, the list of reviews with the
+//! files marked as seen in each.
+//!
+//! ```text
+//! ~/.rb/
+//!   repos/<owner>/<repo>.git        one blobless clone per repository
+//!   checkouts/<owner>-<repo>/pr-12  a worktree per pull request
+//!   state.json
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default)]
+    pub reviews: Vec<Review>,
+}
+
+/// One checkout under review: a pull request's worktree, or a repository
+/// of the person's own reviewed against a branch with `rb local`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Review {
+    /// `owner/repo#12`, or the folder's name for a local review.
+    pub name: String,
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// What the changes are measured against: a ref in the checkout, such
+    /// as `refs/rb/base/main` or `origin/main`. The review shows what
+    /// changed since this and HEAD's merge base.
+    pub base: String,
+    /// The pull request's branch, for showing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The Knowledge Base note this review belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kb: Option<String>,
+    /// Files marked as seen, with what they held then: a blob id, or
+    /// `deleted`. A file that changes again is marked again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: BTreeMap<String, String>,
+    /// Deleted files rb wrote back, read-only, so the editor's tree shows
+    /// them. git ignores them through info/exclude.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ghosts: Vec<String>,
+    /// Whether to write deleted files back at all.
+    #[serde(default)]
+    pub show_deleted: bool,
+    #[serde(default)]
+    pub local: bool,
+}
+
+pub struct Store {
+    pub home: PathBuf,
+}
+
+impl Store {
+    /// `$RB_HOME`, or `~/.rb`.
+    pub fn open() -> Result<Store, Error> {
+        let home = match std::env::var_os("RB_HOME") {
+            Some(home) if !home.is_empty() => PathBuf::from(home),
+            _ => {
+                let user = std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .ok_or_else(|| Error::new("Set HOME or RB_HOME so rb knows where to keep checkouts."))?;
+                PathBuf::from(user).join(".rb")
+            }
+        };
+        Ok(Store { home })
+    }
+
+    pub fn mirror(&self, repo: &str) -> PathBuf {
+        let (owner, name) = repo.split_once('/').unwrap_or(("local", repo));
+        self.home.join("repos").join(owner).join(format!("{name}.git"))
+    }
+
+    pub fn worktree(&self, repo: &str, pr: u64) -> PathBuf {
+        self.home
+            .join("checkouts")
+            .join(repo.replace('/', "-"))
+            .join(format!("pr-{pr}"))
+    }
+
+    fn file(&self) -> PathBuf {
+        self.home.join("state.json")
+    }
+
+    pub fn load(&self) -> Result<State, Error> {
+        match std::fs::read_to_string(self.file()) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|e| Error::new(format!("{} isn't readable: {e}", self.file().display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+            Err(e) => Err(Error::new(format!("Couldn't read {}: {e}", self.file().display()))),
+        }
+    }
+
+    /// Writes the state whole, through a temporary file, so an editor that
+    /// reads it mid-write never sees half of it.
+    pub fn save(&self, state: &State) -> Result<(), Error> {
+        std::fs::create_dir_all(&self.home)
+            .map_err(|e| Error::new(format!("Couldn't make {}: {e}", self.home.display())))?;
+        let text = serde_json::to_string_pretty(state).map_err(|e| Error::new(e.to_string()))?;
+        let temp = self.home.join(format!("state.json.{}", std::process::id()));
+        std::fs::write(&temp, text + "\n")
+            .and_then(|()| std::fs::rename(&temp, self.file()))
+            .map_err(|e| Error::new(format!("Couldn't save {}: {e}", self.file().display())))
+    }
+}
+
+impl State {
+    /// The review a path is in: the one whose checkout holds it, the
+    /// deepest if they nest.
+    pub fn containing(&self, path: &Path) -> Option<usize> {
+        let path = canonical(path);
+        self.reviews
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| path.starts_with(canonical(&r.path)))
+            .max_by_key(|(_, r)| r.path.components().count())
+            .map(|(i, _)| i)
+    }
+
+    /// A review by what a person would call it: `owner/repo#12`,
+    /// `repo#12`, `#12` or `12` when only one repository has a 12, its
+    /// name, or a path inside it.
+    pub fn find(&self, what: &str) -> Result<usize, Error> {
+        let what = what.trim();
+        if let Some(i) = self.reviews.iter().position(|r| r.name == what) {
+            return Ok(i);
+        }
+        let number = what.rsplit_once('#').map_or(what, |(_, n)| n);
+        let repo = what.rsplit_once('#').map(|(repo, _)| repo).filter(|r| !r.is_empty());
+        if let Ok(number) = number.parse::<u64>() {
+            let matches: Vec<usize> = self
+                .reviews
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.pr == Some(number))
+                .filter(|(_, r)| {
+                    repo.is_none_or(|repo| {
+                        r.repo
+                            .as_deref()
+                            .is_some_and(|full| full == repo || full.rsplit('/').next() == Some(repo))
+                    })
+                })
+                .map(|(i, _)| i)
+                .collect();
+            match matches[..] {
+                [one] => return Ok(one),
+                [] => {}
+                _ => {
+                    let names: Vec<&str> = matches.iter().map(|i| self.reviews[*i].name.as_str()).collect();
+                    return Err(Error::new(format!(
+                        "More than one review is pull request {number}: {}. Say which, like {}.",
+                        names.join(", "),
+                        names[0]
+                    )));
+                }
+            }
+        }
+        let path = Path::new(what);
+        if path.exists()
+            && let Some(i) = self.containing(path)
+        {
+            return Ok(i);
+        }
+        Err(Error::new(format!("No review is called {what}. `rb ls` lists them.")))
+    }
+}
+
+/// A path with links and `..` resolved, or as it is when it doesn't exist.
+pub fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}

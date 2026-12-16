@@ -158,6 +158,14 @@ Its tools: `tree` (the items with their status, due date and how many under each
 
 Agents don't ask before they edit. Each change is saved at once as its own commit under `agent:<name>`, named after the agent (or `--agent`), so it shows in History, where you can undo it. `kb mcp` works on a vault in a folder on the computer it runs on; for a vault on another computer, run it there, over SSH if you like (`ssh devbox kb mcp`).
 
+## Code review: review-base
+
+`rb`, in this repository too, checks pull requests out in the editor you
+already use, many at once from one clone per repository, and colours the
+changed files in VS Code's Explorer and in Neovim's file tree. It works on
+its own; with kb installed, `rb pr 12 --kb "Note"` attaches the pull
+request to a note. See [crates/rb](crates/rb/README.md).
+
 ## The web app
 
 ```sh

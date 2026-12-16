@@ -42,6 +42,11 @@ jobs:
           brew test uhvesta/tap/kb
           kb --version
           if [ -n "$VERSION" ]; then kb --version | grep -Fx "kb $VERSION"; fi
+      - name: brew install uhvesta/tap/rb
+        run: |
+          brew install uhvesta/tap/rb
+          brew test uhvesta/tap/rb
+          if [ -n "$VERSION" ]; then rb --version | grep -Fx "rb $VERSION"; fi
       - name: Use it
         run: |
           set -euo pipefail

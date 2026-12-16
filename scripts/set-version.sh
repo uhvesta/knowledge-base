@@ -14,6 +14,8 @@ fi
 
 sed -i.bak "/^\[workspace.package\]/,/^\[/ s/^version = \".*\"/version = \"$version\"/" Cargo.toml
 # Each workspace crate's entry in the lock file is its name, then its version.
-sed -i.bak "/^name = \"knowledge-base[a-z-]*\"$/{n;s/^version = \".*\"/version = \"$version\"/;}" Cargo.lock
-rm -f Cargo.toml.bak Cargo.lock.bak
+sed -i.bak -E "/^name = \"(knowledge-base[a-z-]*|review-base)\"$/{n;s/^version = \".*\"/version = \"$version\"/;}" Cargo.lock
+# The VS Code extension ships with each release too.
+sed -i.bak -E "s/^  \"version\": \".*\",$/  \"version\": \"$version\",/" editors/vscode/package.json
+rm -f Cargo.toml.bak Cargo.lock.bak editors/vscode/package.json.bak
 echo "set-version: $version"

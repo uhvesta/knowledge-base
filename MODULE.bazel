@@ -92,6 +92,7 @@ crate.from_cargo(
         "//crates/kb-core:Cargo.toml",
         "//crates/kb-server:Cargo.toml",
         "//crates/kb-web:Cargo.toml",
+        "//crates/rb:Cargo.toml",
     ],
     supported_platform_triples = [
         "aarch64-apple-darwin",

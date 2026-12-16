@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes the Homebrew formula for kb and the cask for the desktop app, for
+# Writes the Homebrew formulas for kb and rb, and the cask for the desktop app, for
 # one release, into a checkout of uhvesta/homebrew-tap.
 #
 #   scripts/homebrew.sh VERSION SHA256SUMS TAP_DIR
@@ -68,6 +68,49 @@ class Kb < Formula
 end
 RUBY
 
+cat > "$tap/Formula/rb.rb" <<RUBY
+class Rb < Formula
+  desc "Review pull requests in the editor you already use, many checkouts at once"
+  homepage "https://github.com/uhvesta/knowledge-base/tree/main/crates/rb"
+  version "$version"
+  license "Apache-2.0"
+
+  depends_on "git"
+
+  on_macos do
+    on_arm do
+      url "$base/rb-$version-aarch64-apple-darwin.tar.gz"
+      sha256 "$(sum "rb-$version-aarch64-apple-darwin.tar.gz")"
+    end
+
+    on_intel do
+      url "$base/rb-$version-x86_64-apple-darwin.tar.gz"
+      sha256 "$(sum "rb-$version-x86_64-apple-darwin.tar.gz")"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "$base/rb-$version-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "$(sum "rb-$version-aarch64-unknown-linux-gnu.tar.gz")"
+    end
+
+    on_intel do
+      url "$base/rb-$version-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "$(sum "rb-$version-x86_64-unknown-linux-gnu.tar.gz")"
+    end
+  end
+
+  def install
+    bin.install "rb"
+  end
+
+  test do
+    assert_match "rb #{version}", shell_output("#{bin}/rb --version")
+  end
+end
+RUBY
+
 cat > "$tap/Casks/knowledge-base.rb" <<RUBY
 cask "knowledge-base" do
   version "$version"
@@ -89,4 +132,4 @@ cask "knowledge-base" do
 end
 RUBY
 
-echo "homebrew: kb and knowledge-base $version written to $tap"
+echo "homebrew: kb, rb and knowledge-base $version written to $tap"

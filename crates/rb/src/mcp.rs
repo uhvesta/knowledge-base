@@ -1,0 +1,254 @@
+//! `rb mcp`: rb's commands as Model Context Protocol tools, so an agent
+//! can check a pull request out, read what changed against the base, and
+//! mark files as seen, in the same reviews the editors show.
+
+use std::io::{BufRead, Write};
+use std::sync::atomic::Ordering;
+
+use serde_json::{Value, json};
+
+use crate::review::{self, Wanted};
+use crate::store::Store;
+use crate::{Error, git};
+
+const PROTOCOL: &str = "2025-06-18";
+const PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
+
+const INSTRUCTIONS: &str = "review-base checks pull requests out, each in its own folder, and knows which files each one changed against the branch it merges into. `checkout_pr` fetches one and returns its folder and changed files; read the files there with your own tools, and `base_file` for what a file held before. `mark_seen` marks files as reviewed, which takes their colour off in the person's editor, so only mark what you actually reviewed when they asked you to.";
+
+pub fn serve() -> Result<(), Error> {
+    git::NO_PROMPT.store(true, Ordering::Relaxed);
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| Error::new(e.to_string()))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(answer) = handle(&line) {
+            let text = serde_json::to_string(&answer).unwrap_or_default();
+            if writeln!(stdout, "{text}").and_then(|()| stdout.flush()).is_err() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle(line: &str) -> Option<Value> {
+    let message: Value = match serde_json::from_str(line) {
+        Ok(message) => message,
+        Err(err) => return Some(failure(Value::Null, -32700, &format!("That isn't JSON: {err}"))),
+    };
+    if let Value::Array(batch) = message {
+        let answers: Vec<Value> = batch.into_iter().filter_map(one).collect();
+        return (!answers.is_empty()).then_some(Value::Array(answers));
+    }
+    one(message)
+}
+
+fn one(message: Value) -> Option<Value> {
+    let id = message.get("id").cloned()?;
+    let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    let answer = match method {
+        "initialize" => {
+            let asked = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or(PROTOCOL);
+            Ok(json!({
+                "protocolVersion": if PROTOCOLS.contains(&asked) { asked } else { PROTOCOL },
+                "capabilities": { "tools": { "listChanged": false } },
+                "serverInfo": { "name": "rb", "title": "review-base", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": INSTRUCTIONS,
+            }))
+        }
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/call" => Ok(call(&params)),
+        "resources/list" => Ok(json!({ "resources": [] })),
+        "prompts/list" => Ok(json!({ "prompts": [] })),
+        "" => Err((-32600, "The message has no method.".to_string())),
+        other => Err((-32601, format!("rb mcp doesn't know the method {other}."))),
+    };
+    Some(match answer {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err((code, message)) => failure(id, code, &message),
+    })
+}
+
+fn failure(id: Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+fn call(params: &Value) -> Value {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    match run_tool(name, &args) {
+        Ok(value) => json!({
+            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() }],
+            "structuredContent": value,
+        }),
+        Err(err) => json!({ "content": [{ "type": "text", "text": err.to_string() }], "isError": true }),
+    }
+}
+
+fn text(args: &Value, key: &str) -> Option<String> {
+    match args.get(key) {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn need(args: &Value, key: &str) -> Result<String, Error> {
+    text(args, key).ok_or_else(|| Error::new(format!("Give {key}.")))
+}
+
+fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
+    let store = Store::open()?;
+    let mut state = store.load()?;
+    match name {
+        "checkout_pr" => {
+            let wanted = Wanted {
+                target: need(args, "pr")?,
+                repo: text(args, "repo"),
+                remote: text(args, "remote"),
+                base: text(args, "base"),
+                kb: text(args, "kb"),
+                show_deleted: args.get("show_deleted").and_then(Value::as_bool).unwrap_or(true),
+            };
+            let i = review::checkout(&store, &mut state, wanted)?;
+            store.save(&state)?;
+            let changes = review::changes(&state.reviews[i])?;
+            Ok(review::status_json(&state.reviews[i], &changes, false))
+        }
+        "review_local" => {
+            let path = need(args, "path")?;
+            let i = review::local(&mut state, std::path::Path::new(&path), text(args, "base"), false)?;
+            store.save(&state)?;
+            let changes = review::changes(&state.reviews[i])?;
+            Ok(review::status_json(&state.reviews[i], &changes, false))
+        }
+        "list_reviews" => {
+            let list: Vec<Value> = state
+                .reviews
+                .iter()
+                .map(|r| {
+                    let mut about = review::about(r);
+                    about["open"] = json!(review::changes(r).ok().map(|c| c.iter().filter(|c| !c.seen).count()));
+                    about
+                })
+                .collect();
+            Ok(json!({ "reviews": list }))
+        }
+        "review_status" => {
+            let i = state.find(&need(args, "review")?)?;
+            let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+            let changes = review::changes(&state.reviews[i])?;
+            Ok(review::status_json(&state.reviews[i], &changes, all))
+        }
+        "base_file" => {
+            let i = state.find(&need(args, "review")?)?;
+            let path = need(args, "path")?;
+            let bytes = review::base_file(&state.reviews[i], &path)?;
+            Ok(json!({ "path": path, "text": String::from_utf8_lossy(&bytes) }))
+        }
+        "mark_seen" => {
+            let i = state.find(&need(args, "review")?)?;
+            let paths: Vec<String> = match args.get("paths") {
+                Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(String::from).collect(),
+                Some(Value::String(one)) => vec![one.clone()],
+                _ => Vec::new(),
+            };
+            let undo = args.get("undo").and_then(Value::as_bool).unwrap_or(false);
+            let count = review::clear(&mut state, i, &paths, undo)?;
+            store.save(&state)?;
+            Ok(json!({ "marked": count, "undo": undo }))
+        }
+        "remove_review" => {
+            let i = state.find(&need(args, "review")?)?;
+            let name = state.reviews[i].name.clone();
+            review::remove(&store, &mut state, i)?;
+            store.save(&state)?;
+            Ok(json!({ "removed": name }))
+        }
+        other => Err(Error::new(format!("rb has no tool called {other}."))),
+    }
+}
+
+fn tools() -> Value {
+    let review = json!({ "type": "string", "description": "The review: owner/repo#12, #12 or 12, a local review's name, or a path in its folder." });
+    json!([
+        {
+            "name": "checkout_pr",
+            "title": "Check a pull request out",
+            "description": "Fetch a pull request into its own folder, or bring it up to date, and list the files it changed. Returns the folder's path.",
+            "inputSchema": { "type": "object", "required": ["pr"], "properties": {
+                "pr": { "type": "string", "description": "Its number, owner/repo#number or its address." },
+                "repo": { "type": "string", "description": "owner/name, when pr is only a number." },
+                "remote": { "type": "string", "description": "Clone from this address instead of GitHub's HTTPS one." },
+                "base": { "type": "string", "description": "Compare with this branch instead of the one it merges into." },
+                "kb": { "type": "string", "description": "A Knowledge Base note to attach the pull request to, when kb is installed." },
+                "show_deleted": { "type": "boolean", "description": "Write deleted files back read-only so editors show them. Default true." }
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+        },
+        {
+            "name": "review_local",
+            "title": "Review a local repository",
+            "description": "Review a repository already on this computer against a branch: what its commits and working tree changed since.",
+            "inputSchema": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string", "description": "A folder in the repository." },
+                "base": { "type": "string", "description": "The branch or commit to compare with. Default: origin's default branch." }
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+        },
+        {
+            "name": "list_reviews",
+            "title": "List reviews",
+            "description": "Every review with its folder and how many files are left to review.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "review_status",
+            "title": "Changed files",
+            "description": "The files a review changed: modified, added, deleted or renamed, and whether each is marked as seen.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review,
+                "all": { "type": "boolean", "description": "Include files marked as seen." }
+            }},
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "base_file",
+            "title": "A file at the base",
+            "description": "What a file held at the base, before the changes: compare it with the file in the review's folder, or read a deleted file.",
+            "inputSchema": { "type": "object", "required": ["review", "path"], "properties": {
+                "review": review,
+                "path": { "type": "string", "description": "The file, relative to the review's folder." }
+            }},
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "mark_seen",
+            "title": "Mark files as seen",
+            "description": "Mark files as reviewed, which takes their colour off in the editor. With no paths, every file. A folder marks what's in it.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review,
+                "paths": { "type": "array", "items": { "type": "string" } },
+                "undo": { "type": "boolean", "description": "Mark them as not seen again." }
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+        },
+        {
+            "name": "remove_review",
+            "title": "Remove a review",
+            "description": "Delete a pull request's folder and what rb fetched for it, or only rb's marks for a local repository. Changes made in a pull request's folder are lost.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": { "review": review } },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true }
+        }
+    ])
+}

@@ -1,0 +1,334 @@
+//! rb against a repository on disk that has pull request refs the way
+//! GitHub's do, so nothing here needs the network.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+
+struct World {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        World { _dir: dir, root }
+    }
+
+    fn rb_bin() -> PathBuf {
+        std::path::absolute(env!("CARGO_BIN_EXE_rb")).unwrap()
+    }
+
+    fn env(&self, command: &mut Command) {
+        command
+            .env("HOME", self.root.join("home"))
+            .env("RB_HOME", self.root.join("rb"))
+            .env("RB_GITHUB_API", "off")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.root.join("home/.gitconfig"))
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // kb isn't installed here; rb goes on without it.
+            .env("PATH", path_without_kb());
+    }
+
+    fn rb(&self, dir: &Path, args: &[&str]) -> String {
+        let mut command = Command::new(World::rb_bin());
+        self.env(&mut command);
+        let out = command.current_dir(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "rb {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn rb_fails(&self, dir: &Path, args: &[&str]) -> String {
+        let mut command = Command::new(World::rb_bin());
+        self.env(&mut command);
+        let out = command.current_dir(dir).args(args).output().unwrap();
+        assert!(!out.status.success(), "rb {} should have failed", args.join(" "));
+        String::from_utf8(out.stderr).unwrap()
+    }
+
+    fn json(&self, dir: &Path, args: &[&str]) -> Value {
+        let mut all = args.to_vec();
+        all.push("--json");
+        serde_json::from_str(&self.rb(dir, &all)).unwrap()
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let mut command = Command::new("git");
+        self.env(&mut command);
+        let out = command.current_dir(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn write(&self, file: PathBuf, text: &str) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    /// A repository with `main`, and a branch for each pull request,
+    /// published under refs/pull/N/head as GitHub publishes them.
+    fn origin(&self) -> PathBuf {
+        let origin = self.root.join("widgets");
+        std::fs::create_dir_all(&origin).unwrap();
+        self.git(&origin, &["init", "-q", "-b", "main"]);
+        let long = "a line that makes the file long enough to be seen as renamed\n".repeat(8);
+        self.write(origin.join("keep.txt"), "kept\n");
+        self.write(origin.join("change.txt"), "before\n");
+        self.write(origin.join("gone.txt"), "deleted in the pull request\n");
+        self.write(origin.join("old/name.txt"), &long);
+        self.write(origin.join("dir/only.txt"), "the folder's only file\n");
+        self.git(&origin, &["add", "-A"]);
+        self.git(&origin, &["commit", "-q", "-m", "main"]);
+
+        self.git(&origin, &["checkout", "-q", "-b", "seven"]);
+        self.write(origin.join("change.txt"), "after\n");
+        self.write(origin.join("new.txt"), "brand new\n");
+        std::fs::remove_file(origin.join("gone.txt")).unwrap();
+        std::fs::remove_dir_all(origin.join("dir")).unwrap();
+        std::fs::create_dir_all(origin.join("new")).unwrap();
+        std::fs::rename(origin.join("old/name.txt"), origin.join("new/name.txt")).unwrap();
+        self.git(&origin, &["add", "-A"]);
+        self.git(&origin, &["commit", "-q", "-m", "seven"]);
+        self.git(&origin, &["update-ref", "refs/pull/7/head", "seven"]);
+
+        self.git(&origin, &["checkout", "-q", "main"]);
+        self.git(&origin, &["checkout", "-q", "-b", "eight"]);
+        std::fs::remove_file(origin.join("gone.txt")).unwrap();
+        self.git(&origin, &["add", "-A"]);
+        self.git(&origin, &["commit", "-q", "-m", "eight"]);
+        self.git(&origin, &["update-ref", "refs/pull/8/head", "eight"]);
+        self.git(&origin, &["checkout", "-q", "main"]);
+        origin
+    }
+}
+
+fn path_without_kb() -> String {
+    let path = std::env::var("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| !dir.join("kb").exists())
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn files(status: &Value) -> Vec<(String, String)> {
+    status["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["path"].as_str().unwrap().to_string(),
+                f["status"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn pair(path: &str, status: &str) -> (String, String) {
+    (path.to_string(), status.to_string())
+}
+
+#[test]
+fn a_pull_request_is_checked_out_with_its_changes_marked_and_seen_files_cleared() {
+    let world = World::new();
+    let origin = world.origin();
+    let remote = format!("file://{}", origin.display());
+    let anywhere = world.root.join("home");
+
+    let status = world.json(&anywhere, &["pr", "7", "--repo", "acme/widgets", "--remote", &remote]);
+    assert_eq!(
+        files(&status),
+        vec![
+            pair("change.txt", "modified"),
+            pair("dir/only.txt", "deleted"),
+            pair("gone.txt", "deleted"),
+            pair("new.txt", "added"),
+            pair("new/name.txt", "renamed"),
+        ]
+    );
+    let renamed = &status["files"][4];
+    assert_eq!(renamed["from"], "old/name.txt");
+    assert_eq!(status["review"]["name"], "acme/widgets#7");
+    assert_eq!(status["review"]["base"], "main", "it measures from the default branch");
+
+    let checkout = PathBuf::from(status["review"]["path"].as_str().unwrap());
+    assert_eq!(checkout, world.root.join("rb/checkouts/acme-widgets/pr-7"));
+    assert_eq!(std::fs::read_to_string(checkout.join("change.txt")).unwrap(), "after\n");
+
+    // Deleted files are back, read-only, where the tree would show them,
+    // and git doesn't count them as new.
+    assert_eq!(status["files"][2]["ghost"], true);
+    let ghost = checkout.join("gone.txt");
+    assert_eq!(
+        std::fs::read_to_string(&ghost).unwrap(),
+        "deleted in the pull request\n"
+    );
+    assert!(std::fs::metadata(&ghost).unwrap().permissions().readonly());
+    assert!(checkout.join("dir/only.txt").exists());
+    assert_eq!(world.git(&checkout, &["status", "--porcelain"]), "");
+
+    // The base of any file, a renamed one's from its old path.
+    assert_eq!(world.rb(&checkout, &["base", "change.txt"]), "before\n");
+    assert!(
+        world
+            .rb(&checkout.join("new"), &["base", "name.txt"])
+            .starts_with("a line")
+    );
+    assert!(world.rb_fails(&checkout, &["base", "new.txt"]).contains("it's new"));
+
+    // Clearing a deleted file takes its ghost away, and its folder with it.
+    let cleared = world.json(&checkout, &["clear", "gone.txt", "dir"]);
+    assert_eq!(cleared["cleared"], 2);
+    assert!(!ghost.exists());
+    assert!(!checkout.join("dir").exists());
+    let status = world.json(&checkout, &["status"]);
+    assert_eq!(status["seen"], 2);
+    assert_eq!(files(&status).len(), 3);
+    assert_eq!(files(&world.json(&checkout, &["status", "--all"])).len(), 5);
+
+    // A file seen and then changed again is marked again.
+    world.rb(&checkout, &["clear", "change.txt"]);
+    assert!(!files(&world.json(&checkout, &["status"])).contains(&pair("change.txt", "modified")));
+    std::fs::write(checkout.join("change.txt"), "after, and then some\n").unwrap();
+    assert!(files(&world.json(&checkout, &["status"])).contains(&pair("change.txt", "modified")));
+
+    // Undo brings the ghost back.
+    world.rb(&checkout, &["clear", "--undo", "gone.txt"]);
+    assert!(ghost.exists());
+
+    // A second pull request shares the clone; both are listed.
+    let eight = world.json(&anywhere, &["pr", "acme/widgets#8", "--remote", &remote]);
+    assert_eq!(files(&eight), vec![pair("gone.txt", "deleted")]);
+    let eight_path = PathBuf::from(eight["review"]["path"].as_str().unwrap());
+    assert!(eight_path.join("gone.txt").exists());
+    let repos: Vec<_> = std::fs::read_dir(world.root.join("rb/repos/acme")).unwrap().collect();
+    assert_eq!(repos.len(), 1, "one clone for the repository");
+    let list = world.json(&anywhere, &["ls"]);
+    assert_eq!(list["reviews"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        world.rb(&anywhere, &["path", "8"]).trim(),
+        eight_path.display().to_string()
+    );
+
+    // Removing 7 keeps 8's ghost out of git, though they share info/exclude.
+    world.rb(&anywhere, &["rm", "7"]);
+    assert!(!checkout.exists());
+    assert_eq!(world.git(&eight_path, &["status", "--porcelain"]), "");
+    assert!(world.rb_fails(&anywhere, &["path", "7"]).contains("No review"));
+
+    // Checking it out again brings it back up to date.
+    world.rb(&anywhere, &["pr", "8", "--repo", "acme/widgets", "--remote", &remote]);
+    assert_eq!(world.json(&anywhere, &["ls"])["reviews"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_repository_of_your_own_is_reviewed_against_its_branch() {
+    let world = World::new();
+    let origin = world.origin();
+    let mine = world.root.join("mine");
+    world.git(
+        &world.root,
+        &["clone", "-q", origin.to_str().unwrap(), mine.to_str().unwrap()],
+    );
+    world.git(&mine, &["checkout", "-q", "-b", "work"]);
+    world.write(mine.join("keep.txt"), "kept, and changed in a commit\n");
+    world.git(&mine, &["commit", "-qam", "work"]);
+    world.write(mine.join("change.txt"), "changed, not committed\n");
+    world.write(mine.join("scratch.txt"), "not added yet\n");
+    std::fs::remove_file(mine.join("gone.txt")).unwrap();
+
+    let status = world.json(&mine.join("old"), &["local"]);
+    assert_eq!(status["review"]["base"], "origin/HEAD");
+    assert_eq!(status["review"]["local"], true);
+    assert_eq!(
+        files(&status),
+        vec![
+            pair("change.txt", "modified"),
+            pair("gone.txt", "deleted"),
+            pair("keep.txt", "modified"),
+            pair("scratch.txt", "added"),
+        ]
+    );
+    // Your own deletion stays deleted: rb writes nothing into your work.
+    assert!(!mine.join("gone.txt").exists());
+
+    world.rb(&mine, &["clear"]);
+    assert!(files(&world.json(&mine, &["status"])).is_empty());
+
+    // Outside any review, editors get an empty answer, not an error.
+    let none = world.json(&world.root.join("home"), &["status"]);
+    assert_eq!(none["review"], Value::Null);
+    world.rb(&world.root, &["rm", "mine"]);
+    assert!(
+        mine.join("change.txt").exists(),
+        "removing a local review keeps the repository"
+    );
+}
+
+#[test]
+fn an_agent_checks_a_pull_request_out_over_mcp() {
+    let world = World::new();
+    let origin = world.origin();
+    let remote = format!("file://{}", origin.display());
+    let mut command = Command::new(World::rb_bin());
+    world.env(&mut command);
+    let mut child = command
+        .arg("mcp")
+        .current_dir(world.root.join("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let calls = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"Claude Code"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"checkout_pr","arguments":{"pr":"acme/widgets#7","remote":remote}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"base_file","arguments":{"review":"7","path":"change.txt"}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mark_seen","arguments":{"review":"acme/widgets#7","paths":["new.txt"]}}}),
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_reviews","arguments":{}}}),
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"review_status","arguments":{"review":"99"}}}),
+    ];
+    let mut stdin = child.stdin.take().unwrap();
+    for call in &calls {
+        writeln!(stdin, "{call}").unwrap();
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let answers: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(answers.len(), 7, "the notification gets no answer");
+    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "rb");
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 7);
+    let checked = &answers[2]["result"]["structuredContent"];
+    assert_eq!(files(checked).len(), 5);
+    assert_eq!(answers[3]["result"]["structuredContent"]["text"], "before\n");
+    assert_eq!(answers[4]["result"]["structuredContent"]["marked"], 1);
+    assert_eq!(answers[5]["result"]["structuredContent"]["reviews"][0]["open"], 4);
+    assert_eq!(answers[6]["result"]["isError"], true);
+}
