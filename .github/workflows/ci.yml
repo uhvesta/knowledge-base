@@ -75,6 +75,15 @@ jobs:
         with:
           name: rb-web-screens
           path: target/rb-web
+      - name: The screenshots, as text, for reading from the log
+        if: always()
+        run: |
+          shopt -s nullglob
+          for f in target/rb-web/*.png; do
+            echo "::group::$(basename "$f")"
+            base64 -w 60000 "$f" | sed "s|^|SCREEN $(basename "$f") |"
+            echo "::endgroup::"
+          done
 
   web:
     name: Web app (WebAssembly)
