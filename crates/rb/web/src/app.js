@@ -739,7 +739,8 @@ function addZone(editor, line, node) {
     card.style.width = Math.max(200, info.contentWidth - info.verticalScrollbarWidth - 8) + "px";
   };
   place();
-  const widget = { getId: () => "rb.comment." + ++zoneCount, getDomNode: () => card, getPosition: () => null };
+  const widgetId = "rb.comment." + ++zoneCount;
+  const widget = { getId: () => widgetId, getDomNode: () => card, getPosition: () => null };
   const gap = document.createElement("div");
   // Monaco hides a view zone that's scrolled out of sight; the card follows.
   const follow = new MutationObserver(() => {
