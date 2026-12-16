@@ -12,6 +12,9 @@ It needs the `rb` command (see [review-base](../../crates/rb/README.md)).
   branch and working tree changed.
 - **Mark as Seen** (right-click a file or folder) takes its colour off.
 - **Open Changes Against Base** shows a file's diff against the base.
+- **Comments**: rb's comments show under their lines, an agent's
+  included. Click the gutter beside a line to add one; reply and resolve in
+  the thread. They're the same comments as `rb comments` and `rb web`.
 
 The Source Control view lists the files left to review, deletions struck
 through, and the gutter shows each file's changes against the base.

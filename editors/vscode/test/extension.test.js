@@ -12,7 +12,7 @@ const { execFileSync } = require("child_process");
 const RB = process.env.RB;
 
 function fakeVscode(folder, settings) {
-  const registered = { commands: {}, decorations: null, content: null, sc: [] };
+  const registered = { commands: {}, decorations: null, content: null, sc: [], threads: [] };
   class EventEmitter {
     constructor() {
       this.listeners = [];
@@ -48,6 +48,26 @@ function fakeVscode(folder, settings) {
     ThemeColor: class { constructor(id) { this.id = id; } },
     FileDecoration: class { constructor(badge, tooltip, color) { Object.assign(this, { badge, tooltip, color }); } },
     StatusBarAlignment: { Left: 1 },
+    Range: class { constructor(l1, c1, l2, c2) { this.start = { line: l1, character: c1 }; this.end = { line: l2, character: c2 }; } },
+    MarkdownString: class { constructor(value) { this.value = value; } },
+    CommentMode: { Editing: 0, Preview: 1 },
+    CommentThreadState: { Unresolved: 0, Resolved: 1 },
+    CommentThreadCollapsibleState: { Collapsed: 0, Expanded: 1 },
+    comments: {
+      createCommentController: (id, label) => {
+        registered.controller = {
+          id,
+          label,
+          createCommentThread: (uri, range, comments) => {
+            const thread = { uri, range, comments, disposed: false, dispose() { this.disposed = true; } };
+            registered.threads.push(thread);
+            return thread;
+          },
+          dispose() {},
+        };
+        return registered.controller;
+      },
+    },
     ProgressLocation: { Notification: 15 },
     window: {
       createStatusBarItem: () => bar,
@@ -143,6 +163,66 @@ test("the Explorer colours a review's files, and Mark as Seen takes the colour o
   assert.strictEqual(deco("src/a.txt"), undefined);
   assert.strictEqual(deco("src/new.txt").color.id, "reviewBase.added");
   assert.strictEqual(bar.text, "$(git-pull-request) 2 files to review");
+  assert.strictEqual(registered.error, undefined);
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+test("comments show under their lines, and the editor's comment box adds, answers and resolves them", { skip: !RB && "set RB to rb's path" }, async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "rb-vscode-"));
+  Object.assign(process.env, { RB_HOME: path.join(work, "rb"), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
+  fs.mkdirSync(path.join(work, "repo"));
+  const repo = fs.realpathSync(path.join(work, "repo"));
+  git(repo, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(repo, "a.txt"), "one\ntwo\nthree\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "main");
+  git(repo, "checkout", "-qb", "work");
+  fs.writeFileSync(path.join(repo, "a.txt"), "one\nTWO\nthree\n");
+  execFileSync(RB, ["local", "--base", "main"], { cwd: repo });
+  execFileSync(RB, ["comment", "a.txt:2", "--as", "Claude Code", "Why upper case?"], { cwd: repo });
+
+  const { vscode, registered } = fakeVscode(repo, { rbPath: RB, refreshSeconds: 0 });
+  require.cache.vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
+  delete require.cache[require.resolve("../extension")];
+  const extension = require("../extension");
+  extension.activate({ subscriptions: [] });
+  await registered.commands["reviewBase.refresh"]();
+
+  const live = () => registered.threads.filter((t) => !t.disposed);
+  assert.strictEqual(registered.controller.id, "reviewBase");
+  assert.strictEqual(live().length, 1);
+  const [thread] = live();
+  assert.strictEqual(thread.uri.fsPath, path.join(repo, "a.txt"));
+  assert.strictEqual(thread.range.start.line, 1);
+  assert.strictEqual(thread.comments[0].author.name, "Claude Code");
+  assert.strictEqual(thread.comments[0].body.value, "Why upper case?");
+  assert.strictEqual(thread.contextValue, "rbOpen");
+
+  // Any line of a file in the review can take a comment; others can't.
+  const doc = (p) => ({ uri: vscode.Uri.file(p), lineCount: 3 });
+  assert.strictEqual(registered.controller.commentingRangeProvider.provideCommentingRanges(doc(path.join(repo, "a.txt"))).length, 1);
+  assert.deepStrictEqual(registered.controller.commentingRangeProvider.provideCommentingRanges(doc(path.join(work, "elsewhere.txt"))), []);
+
+  // A reply, then a new comment on another line, from the comment box.
+  await registered.commands["reviewBase.comment"]({ thread, text: "It's a constant now." });
+  const blank = registered.controller.createCommentThread(vscode.Uri.file(path.join(repo, "a.txt")), new vscode.Range(2, 0, 2, 0), []);
+  await registered.commands["reviewBase.comment"]({ thread: blank, text: "--and this one?" });
+  assert.strictEqual(registered.error, undefined);
+  assert.strictEqual(blank.disposed, true);
+  let listed = JSON.parse(execFileSync(RB, ["comments", "--json"], { cwd: repo, encoding: "utf8" })).comments;
+  assert.strictEqual(listed[0].replies[0].body, "It's a constant now.");
+  assert.strictEqual(listed[1].line, 3);
+  assert.strictEqual(listed[1].body, "--and this one?");
+  assert.strictEqual(live().length, 2);
+  assert.strictEqual(live()[0].comments.length, 2);
+
+  // Resolve, and open again.
+  await registered.commands["reviewBase.resolve"](live()[0]);
+  listed = JSON.parse(execFileSync(RB, ["comments", "--json", "--all"], { cwd: repo, encoding: "utf8" })).comments;
+  assert.strictEqual(listed[0].resolved, true);
+  assert.strictEqual(live()[0].contextValue, "rbResolved");
+  await registered.commands["reviewBase.reopen"](live()[0]);
+  assert.strictEqual(live()[0].contextValue, "rbOpen");
   assert.strictEqual(registered.error, undefined);
   fs.rmSync(work, { recursive: true, force: true });
 });

@@ -1,7 +1,7 @@
 {
   "name": "review-base",
   "displayName": "review-base",
-  "description": "Review pull requests in the Explorer you already use: changed files yellow, new green, deleted red.",
+  "description": "Review pull requests in the Explorer you already use: changed files yellow, new green, deleted red, with comments on lines.",
   "version": "0.3.0",
   "publisher": "uhvesta",
   "license": "Apache-2.0",
@@ -22,7 +22,10 @@
       { "command": "reviewBase.clearAll", "title": "Mark Everything as Seen", "category": "Review", "icon": "$(check-all)" },
       { "command": "reviewBase.openDiff", "title": "Open Changes Against Base", "category": "Review", "icon": "$(diff)" },
       { "command": "reviewBase.remove", "title": "Remove Review…", "category": "Review" },
-      { "command": "reviewBase.refresh", "title": "Refresh", "category": "Review", "icon": "$(refresh)" }
+      { "command": "reviewBase.refresh", "title": "Refresh", "category": "Review", "icon": "$(refresh)" },
+      { "command": "reviewBase.comment", "title": "Comment", "category": "Review" },
+      { "command": "reviewBase.resolve", "title": "Resolve", "category": "Review", "icon": "$(check)" },
+      { "command": "reviewBase.reopen", "title": "Open Again", "category": "Review", "icon": "$(discard)" }
     ],
     "menus": {
       "explorer/context": [
@@ -40,6 +43,18 @@
       ],
       "scm/resourceState/context": [
         { "command": "reviewBase.clear", "when": "scmProvider == reviewBase", "group": "inline" }
+      ],
+      "comments/commentThread/context": [
+        { "command": "reviewBase.comment", "when": "commentController == reviewBase", "group": "inline" }
+      ],
+      "comments/commentThread/title": [
+        { "command": "reviewBase.resolve", "when": "commentController == reviewBase && commentThread == rbOpen", "group": "inline" },
+        { "command": "reviewBase.reopen", "when": "commentController == reviewBase && commentThread == rbResolved", "group": "inline" }
+      ],
+      "commandPalette": [
+        { "command": "reviewBase.comment", "when": "false" },
+        { "command": "reviewBase.resolve", "when": "false" },
+        { "command": "reviewBase.reopen", "when": "false" }
       ]
     },
     "colors": [

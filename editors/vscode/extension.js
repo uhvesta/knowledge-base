@@ -1,7 +1,8 @@
 // review-base for VS Code: colours what a review changed in the Explorer
 // you already use (changed yellow, new green, deleted red), lists the
-// files in the Source Control view, and shows the gutter's changes against
-// the review's base. rb does the work; this asks `rb status --json`.
+// files in the Source Control view, shows the gutter's changes against the
+// review's base, and shows rb's comments under their lines. rb does the
+// work; this asks `rb status --json` and `rb comments --json`.
 
 "use strict";
 
@@ -21,6 +22,8 @@ class Folder {
     this.state = { review: null, files: new Map() };
     this.sc = null;
     this.group = null;
+    this.threads = [];
+    this.said = "";
   }
 
   async refresh() {
@@ -37,6 +40,47 @@ class Folder {
     const changed = lib.changedPaths(before, this.state);
     if (changed.length) this.ext.decorations.fire(changed.map((p) => vscode.Uri.file(p)));
     this.ext.status();
+    await this.refreshComments();
+  }
+
+  /** Shows the review's comments as comment threads under their lines. */
+  async refreshComments() {
+    const review = this.state.review;
+    let said = "";
+    if (review) {
+      try {
+        said = await rb(["comments", "--all", "--json", "--in", review.path], review.path);
+      } catch {
+        said = "";
+      }
+    }
+    // Only redraw when something changed, so open threads stay as they are.
+    if (said === this.said) return;
+    this.said = said;
+    this.threads.forEach((t) => t.dispose());
+    this.threads = [];
+    if (!said) return;
+    for (const c of JSON.parse(said).comments) {
+      const file = vscode.Uri.file(path.join(review.path, c.path));
+      const uri = c.side === "base" ? baseUri(file, review) : file;
+      const line = Math.max(0, c.line - 1);
+      const comment = (author, body) => ({
+        author: { name: author },
+        body: new vscode.MarkdownString(body),
+        mode: vscode.CommentMode.Preview,
+      });
+      const thread = this.ext.comments.createCommentThread(uri, new vscode.Range(line, 0, line, 0), [
+        comment(c.author, c.body),
+        ...(c.replies || []).map((r) => comment(r.author, r.body)),
+      ]);
+      thread.rb = { id: c.id, review: review.path };
+      thread.label = c.outdated ? "Its line has changed" : undefined;
+      thread.canReply = true;
+      thread.contextValue = c.resolved ? "rbResolved" : "rbOpen";
+      if (vscode.CommentThreadState) thread.state = c.resolved ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
+      thread.collapsibleState = c.resolved ? vscode.CommentThreadCollapsibleState.Collapsed : vscode.CommentThreadCollapsibleState.Expanded;
+      this.threads.push(thread);
+    }
   }
 
   /** Keeps the Source Control view's list in step. */
@@ -75,6 +119,7 @@ class Folder {
 
   dispose() {
     if (this.sc) this.sc.dispose();
+    this.threads.forEach((t) => t.dispose());
   }
 }
 
@@ -83,6 +128,7 @@ class Extension {
     this.context = context;
     this.folders = new Map();
     this.decorations = new vscode.EventEmitter();
+    this.comments = vscode.comments.createCommentController("reviewBase", "Review");
     this.bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
     this.bar.command = "workbench.view.scm";
     this.warned = false;
@@ -91,7 +137,15 @@ class Extension {
 
   start() {
     const c = this.context.subscriptions;
-    c.push(this.decorations, this.bar);
+    c.push(this.decorations, this.bar, this.comments);
+    // Any line of a file in a review can take a comment.
+    this.comments.commentingRangeProvider = {
+      provideCommentingRanges: (doc) => {
+        const review = this.reviewOf(doc.uri);
+        return review && doc.lineCount ? [new vscode.Range(0, 0, doc.lineCount - 1, 0)] : [];
+      },
+    };
+    this.comments.options = { prompt: "Comment on this line", placeHolder: "Comment, kept with the review" };
     c.push(
       vscode.window.registerFileDecorationProvider({
         onDidChangeFileDecorations: this.decorations.event,
@@ -126,6 +180,9 @@ class Extension {
     command("reviewBase.openDiff", (uri) => this.openDiff(uri));
     command("reviewBase.remove", () => this.remove());
     command("reviewBase.refresh", () => this.refreshAll());
+    command("reviewBase.comment", (reply) => this.comment(reply));
+    command("reviewBase.resolve", (thread) => this.resolve(thread, true));
+    command("reviewBase.reopen", (thread) => this.resolve(thread, false));
 
     c.push(vscode.workspace.onDidChangeWorkspaceFolders(() => this.syncFolders()));
     c.push(vscode.workspace.onDidSaveTextDocument(() => this.soon()));
@@ -176,6 +233,56 @@ class Extension {
   review() {
     for (const f of this.folders.values()) if (f.state.review) return f.state.review;
     return null;
+  }
+
+  /** The review a file, or the base of one, belongs to. */
+  reviewOf(uri) {
+    for (const f of this.folders.values()) {
+      const review = f.state.review;
+      if (!review) continue;
+      if (uri.scheme === SCHEME ? uri.query === review.path : uri.scheme === "file" && insideReview(uri, review)) return review;
+    }
+    return null;
+  }
+
+  /** A new comment, or a reply to one, from the editor's comment box. */
+  async comment(reply) {
+    const thread = reply.thread;
+    const text = (reply.text || "").trim();
+    if (!text) return;
+    let review;
+    try {
+      if (thread.rb) {
+        review = thread.rb.review;
+        await rb(["reply", String(thread.rb.id), "--in", review, "--", text], review);
+      } else {
+        const found = this.reviewOf(thread.uri);
+        if (!found) return vscode.window.showInformationMessage("This file isn't in a review.");
+        review = found.path;
+        const file = thread.uri.scheme === SCHEME ? thread.uri.path : thread.uri.fsPath;
+        const at = `${file}:${thread.range.start.line + 1}`;
+        const base = thread.uri.scheme === SCHEME ? ["--base"] : [];
+        await rb(["comment", at, ...base, "--in", review, "--", text], review);
+        thread.dispose();
+      }
+    } catch (err) {
+      return failed(err);
+    }
+    await this.refreshComments(review);
+  }
+
+  async resolve(thread, resolved) {
+    if (!thread || !thread.rb) return;
+    try {
+      await rb(["resolve", String(thread.rb.id), ...(resolved ? [] : ["--undo"]), "--in", thread.rb.review], thread.rb.review);
+    } catch (err) {
+      return failed(err);
+    }
+    await this.refreshComments(thread.rb.review);
+  }
+
+  refreshComments(review) {
+    return Promise.all([...this.folders.values()].filter((f) => f.state.review && f.state.review.path === review).map((f) => f.refreshComments()));
   }
 
   status() {

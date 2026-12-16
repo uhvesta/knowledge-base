@@ -173,6 +173,7 @@ button.plain:hover, .search:hover, #pick:hover { border-color: var(--mut); }
   border-radius: 10px; padding: 10px 14px; box-shadow: 0 12px 32px rgba(0,0,0,.35); z-index: 40; display: flex; gap: 14px; align-items: center;
 }
 #toast button { background: none; border: 0; color: var(--accent); font-weight: 600; padding: 0; }
+#toast[hidden] { display: none; }
 
 /* Comments, drawn in the editor between lines. */
 .rb-zone { padding: 6px 24px 8px 56px; font: 13.5px/1.45 var(--font); color: var(--ink); }

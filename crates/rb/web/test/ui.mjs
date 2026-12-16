@@ -116,6 +116,7 @@ try {
   const page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 860, deviceScaleFactor: 2 });
   page.on("pageerror", (e) => errors.push(String(e)));
+  await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   const shot = async (name) => {
     await new Promise((r) => setTimeout(r, 400));
@@ -155,7 +156,8 @@ try {
 
   // c comments on the line the cursor is on.
   const lines = await page.$$(".monaco-diff-editor .editor.modified .view-line");
-  await lines[2].click();
+  const box = await lines[2].boundingBox();
+  await page.mouse.click(box.x + 40, box.y + box.height / 2);
   await page.keyboard.press("c");
   await page.waitForSelector(".rb-compose textarea");
   await page.type(".rb-compose textarea", "Should this be public?");
