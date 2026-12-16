@@ -3,7 +3,8 @@ if vim.g.loaded_review_base then
 end
 vim.g.loaded_review_base = true
 
-local subcommands = { "pr", "local", "status", "clear", "undo", "diff", "ls", "rm", "refresh" }
+local subcommands =
+  { "pr", "local", "status", "clear", "undo", "diff", "ls", "rm", "refresh", "comment", "comments", "reply", "resolve", "reopen" }
 
 vim.api.nvim_create_user_command("Rb", function(opts)
   require("review-base").command(opts)

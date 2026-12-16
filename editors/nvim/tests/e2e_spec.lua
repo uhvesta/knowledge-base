@@ -30,5 +30,45 @@ vim.wait(10000, function()
 end)
 check(nil, rb.status(root .. "/src/a.txt"), "cleared")
 check("added", rb.status(root .. "/src"), "the folder keeps the new file's colour")
+-- A comment shows under its line, and :Rb comment adds one.
+vim.fn.system({ vim.env.RB or "rb", "comment", "src/c.txt:1", "--as", "Claude Code", "Why a new file?" })
+local comments
+rb.refresh_comments(function(c)
+  comments = c
+end)
+vim.wait(10000, function()
+  return comments ~= nil
+end)
+vim.cmd("edit " .. root .. "/src/c.txt")
+local ns = vim.api.nvim_get_namespaces()["review-base-comments"]
+local function shown()
+  local out = {}
+  for _, m in ipairs(vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, { details = true })) do
+    for _, line in ipairs(m[4].virt_lines or {}) do
+      local text = ""
+      for _, chunk in ipairs(line) do
+        text = text .. chunk[1]
+      end
+      table.insert(out, vim.trim(text))
+    end
+  end
+  return out
+end
+check("#1 Claude Code: Why a new file?", shown()[1], "the agent's comment under its line")
+vim.cmd("Rb comment It holds c.")
+vim.wait(10000, function()
+  return #shown() == 2
+end)
+check("#2 Ada: It holds c.", shown()[2], "a comment from :Rb comment")
+vim.cmd("Rb reply 1 To split a.")
+vim.wait(10000, function()
+  return #shown() == 3
+end)
+check("Ada: To split a.", shown()[2], "a reply")
+vim.cmd("Rb resolve 1")
+vim.wait(10000, function()
+  return #shown() == 1
+end)
+check("#2 Ada: It holds c.", shown()[1], "a resolved comment is hidden")
 print("ok")
 os.exit(0)

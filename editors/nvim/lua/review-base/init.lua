@@ -1,7 +1,9 @@
 -- review-base for Neovim: colours the files a review changed in the file
--- tree you already use, and points gitsigns' gutter at the review's base.
+-- tree you already use, points gitsigns' gutter at the review's base, and
+-- shows rb's comments under their lines.
 --
--- The work is rb's: this asks `rb status --json` what changed and shows it.
+-- The work is rb's: this asks `rb status --json` what changed and
+-- `rb comments --json` what's been said, and shows it.
 
 local M = {}
 
@@ -13,6 +15,8 @@ M.config = {
   gitsigns = true,
   -- How often to look again, in milliseconds, besides on save and focus.
   interval = 5000,
+  -- Show open comments under their lines.
+  comments = true,
 }
 
 -- What `rb status --json` last said, for the folder Neovim is in.
@@ -35,6 +39,8 @@ local function set_highlights()
   set("RbAdded", { fg = "#81b88b" })
   set("RbDeleted", { fg = "#e06c75", strikethrough = true })
   set("RbRenamed", { link = "RbModified" })
+  set("RbCommentAuthor", { link = "Title" })
+  set("RbComment", { link = "Comment" })
 end
 
 M.highlight = {
@@ -141,6 +147,60 @@ end
 
 local uv = vim.uv or vim.loop
 
+-- The review's comments, as `rb comments --all --json` gives them.
+M.comments = {}
+local said = nil
+local ns = vim.api.nvim_create_namespace("review-base-comments")
+
+--- Draws the open comments on a buffer's lines, under each line.
+function M.draw(buf)
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  local root = M.state.root
+  local name = vim.api.nvim_buf_get_name(buf)
+  if not M.config.comments or not root or name == "" then
+    return
+  end
+  name = normalize(name)
+  local count = vim.api.nvim_buf_line_count(buf)
+  for _, c in ipairs(M.comments) do
+    if c.resolved ~= true and c.side ~= "base" and normalize(root .. "/" .. c.path) == name then
+      local lines = {}
+      local function add(lead, body)
+        for i, text in ipairs(vim.split(body, "\n", { plain = true })) do
+          local first = i == 1
+          table.insert(lines, {
+            { first and ("  " .. lead .. " ") or string.rep(" ", vim.fn.strdisplaywidth(lead) + 3), "RbCommentAuthor" },
+            { text, "RbComment" },
+          })
+        end
+      end
+      add(("#%d %s:"):format(c.id, c.author), c.body)
+      for _, r in ipairs(c.replies or {}) do
+        add("  " .. r.author .. ":", r.body)
+      end
+      if c.outdated == true then
+        table.insert(lines, { { "  (its line has changed)", "RbComment" } })
+      end
+      pcall(vim.api.nvim_buf_set_extmark, buf, ns, math.max(0, math.min(c.line, count) - 1), 0, {
+        virt_lines = lines,
+        sign_text = "◆",
+        sign_hl_group = "RbCommentAuthor",
+      })
+    end
+  end
+end
+
+local function draw_all()
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(buf) then
+      M.draw(buf)
+    end
+  end
+end
+
 -- vim.system on Neovim 0.10 and later, jobstart before it.
 local function spawn(cmd, cwd, done)
   if vim.system then
@@ -199,6 +259,7 @@ function M.refresh(callback)
         apply(M.parse(status))
       end
     end
+    M.refresh_comments()
     -- Something changed while rb was answering: ask once more before
     -- telling anyone, so they see the newest.
     if again then
@@ -209,6 +270,28 @@ function M.refresh(callback)
     waiting = {}
     for _, fn in ipairs(calls) do
       fn(M.state)
+    end
+  end)
+end
+
+--- Asks rb again for the review's comments, and redraws them.
+function M.refresh_comments(callback)
+  local root = M.state.root
+  if not root then
+    M.comments, said = {}, nil
+    draw_all()
+    return callback and callback(M.comments)
+  end
+  rb({ "comments", "--all", "--json" }, root, function(out)
+    local text = out.code == 0 and out.stdout or ""
+    if text ~= said then
+      said = text
+      local ok, value = pcall(vim.json.decode, text)
+      M.comments = ok and value.comments or {}
+      draw_all()
+    end
+    if callback then
+      callback(M.comments)
     end
   end)
 end
@@ -364,8 +447,48 @@ function M.command(opts)
     end)
   elseif sub == "refresh" then
     M.refresh()
+  elseif sub == "comment" then
+    local path = vim.api.nvim_buf_get_name(0)
+    if path == "" or #args == 0 then
+      return notify("On a file's line: :Rb comment what to say", vim.log.levels.WARN)
+    end
+    local at = path .. ":" .. vim.api.nvim_win_get_cursor(0)[1]
+    run({ "comment", at, "--", table.concat(args, " ") })
+  elseif sub == "reply" then
+    if #args < 2 then
+      return notify("Which comment? :Rb reply 3 what to say", vim.log.levels.WARN)
+    end
+    local id = table.remove(args, 1)
+    run({ "reply", id, "--", table.concat(args, " ") })
+  elseif sub == "resolve" or sub == "reopen" then
+    if #args == 0 then
+      return notify("Which comment? :Rb " .. sub .. " 3", vim.log.levels.WARN)
+    end
+    local cmd = { "resolve" }
+    if sub == "reopen" then
+      table.insert(cmd, "--undo")
+    end
+    run(vim.list_extend(cmd, args))
+  elseif sub == "comments" then
+    M.refresh_comments(function(comments)
+      local items = {}
+      for _, c in ipairs(comments) do
+        if c.resolved ~= true then
+          local text = ("#%d %s: %s"):format(c.id, c.author, (c.body:gsub("\n.*", " …")))
+          if c.side == "base" then
+            text = text .. " (on the base)"
+          end
+          table.insert(items, { filename = M.state.root .. "/" .. c.path, lnum = c.line, text = text })
+        end
+      end
+      vim.fn.setqflist({}, " ", { title = "Comments", items = items })
+      vim.cmd("copen")
+    end)
   else
-    notify("Rb doesn't know " .. sub .. ". Try pr, local, status, clear, undo, diff, ls, rm.", vim.log.levels.WARN)
+    notify(
+      "Rb doesn't know " .. sub .. ". Try pr, local, status, clear, undo, diff, ls, rm, comment, comments, reply, resolve.",
+      vim.log.levels.WARN
+    )
   end
 end
 
@@ -394,6 +517,12 @@ function M.setup(opts)
   set_highlights()
   local group = vim.api.nvim_create_augroup("review-base", { clear = true })
   vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = set_highlights })
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = group,
+    callback = function(ev)
+      M.draw(ev.buf)
+    end,
+  })
   vim.api.nvim_create_autocmd({ "VimEnter", "DirChanged", "FocusGained", "BufWritePost" }, {
     group = group,
     callback = function()
