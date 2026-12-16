@@ -155,6 +155,19 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
     assert!(!ok);
     assert!(out.contains("--vsix"), "{out}");
 
+    // And that doesn't stop the other parts.
+    let (ok, out) = machine.rb(&["--json", "install"]);
+    assert!(!ok);
+    let json = &out[..out.find("\nrb: ").unwrap() + 1];
+    assert_eq!(
+        outcomes(json),
+        [
+            ("vscode".into(), "failed".into()),
+            ("nvim".into(), "skipped".into()),
+            ("mcp".into(), "done".into()),
+        ]
+    );
+
     let (ok, out) = machine.rb(&["uninstall"]);
     assert!(ok, "{out}");
     assert!(

@@ -85,11 +85,20 @@ pub fn install(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> {
         parts.to_vec()
     };
     let mut steps = Vec::new();
+    // One part failing doesn't stop the others.
     for part in parts {
-        match part {
-            Part::Vscode => steps.extend(vscode(options, all)?),
-            Part::Nvim => steps.push(nvim(all)?),
-            Part::Mcp => steps.extend(mcp(all)?),
+        let done = match part {
+            Part::Vscode => vscode(options, all),
+            Part::Nvim => nvim(all).map(|step| vec![step]),
+            Part::Mcp => mcp(all),
+        };
+        match done {
+            Ok(done) => steps.extend(done),
+            Err(err) => steps.push(Step {
+                part,
+                outcome: Outcome::Failed,
+                what: err.to_string(),
+            }),
         }
     }
     Ok(steps)
@@ -221,6 +230,17 @@ fn download_vsix(to: &Path) -> Result<(), Error> {
         env!("CARGO_PKG_VERSION")
     );
     eprintln!("rb: downloading {url}");
+    // curl first: it's on nearly every computer and knows the proxies
+    // and certificates set up there.
+    let curl = Command::new("curl")
+        .args(["-fsSL", "--retry", "2", "-o"])
+        .arg(to)
+        .arg(&url)
+        .stdin(Stdio::null())
+        .status();
+    if curl.is_ok_and(|s| s.success()) {
+        return Ok(());
+    }
     let agent = ureq::Agent::config_builder()
         .tls_config(
             ureq::tls::TlsConfig::builder()
