@@ -1,9 +1,11 @@
-# Bazel builds the macOS downloads from Linux, the way uhvesta/atmosphere
-# does: every compiler, linker and the macOS SDK come from pinned Bazel
-# downloads, so no Mac is needed to make them. Cargo stays the build for
-# everything else; Bazel reads the crates from Cargo.toml and Cargo.lock.
+# Bazel builds and tests hermetically, the way uhvesta/atmosphere does: every
+# compiler, linker, libc and the macOS SDK come from pinned Bazel downloads,
+# so nothing on the build machine is used and the Mac downloads are made on
+# Linux. Bazel reads the crates from Cargo.toml and Cargo.lock.
 #
+#   bazel test //...                                   kb, kb-core, kb-server
 #   bazel build --config=macos_arm64 //crates/kb //crates/kb-app:knowledge-base
+#   bazel build --config=linux_x86_64 //crates/kb      a static kb for any Linux
 module(name = "knowledge_base")
 
 bazel_dep(name = "rules_rust", version = "0.74.0")
@@ -70,7 +72,14 @@ osx.frameworks(names = [
 # Rust, at the version Cargo.toml's rust-version names.
 cargo = use_extension("//bazel:cargo.bzl", "cargo")
 use_repo(cargo, "cargo_meta", "rust_toolchains")
-register_toolchains("@rust_toolchains//:all")
+
+# musl first: the glibc toolchains leave libc unconstrained, so they would
+# otherwise also match the musl platforms.
+register_toolchains(
+    "@rust_toolchains//:rust_host__aarch64-unknown-linux-musl__stable",
+    "@rust_toolchains//:rust_host__x86_64-unknown-linux-musl__stable",
+    "@rust_toolchains//:all",
+)
 
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 crate.from_cargo(

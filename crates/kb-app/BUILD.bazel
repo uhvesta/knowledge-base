@@ -5,8 +5,18 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
 
 exports_files(["Cargo.toml"])
 
+# Bazel builds the desktop app for the Mac only. On Linux, GPUI links the
+# system's X11, Wayland and Vulkan libraries, so the Linux app and the
+# app's tests, which draw its screens, build with Cargo.
+MAC_ONLY = select({
+    "@platforms//os:macos": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
 cargo_build_script(
     name = "build_script",
+    # Built as the app's part, not on its own by //... .
+    tags = ["manual"],
     srcs = ["build.rs"],
     crate_name = "build_script_build",
     edition = "2024",
@@ -16,6 +26,7 @@ cargo_build_script(
 
 rust_library(
     name = "kb_app",
+    target_compatible_with = MAC_ONLY,
     srcs = glob(
         ["src/**/*.rs"],
         exclude = ["src/main.rs"],
@@ -37,6 +48,7 @@ rust_library(
 
 rust_binary(
     name = "knowledge-base",
+    target_compatible_with = MAC_ONLY,
     srcs = ["src/main.rs"],
     aliases = aliases(),
     proc_macro_deps = all_crate_deps(proc_macro = True),

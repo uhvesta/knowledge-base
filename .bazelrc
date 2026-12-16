@@ -1,7 +1,20 @@
+# On Linux, build static musl binaries for the build machine's CPU by default
+# (see bazel/platforms/BUILD.bazel). Tests need an execution platform that
+# matches their target, linux_host; the host comes first so build-time tools
+# (proc macros, build scripts) still build for the host, where Rust can build
+# them, and only what needs musl falls through to linux_host.
+common --enable_platform_specific_config
+build:linux --platforms=//bazel/platforms:linux_host
+build:linux --extra_execution_platforms=@platforms//host,//bazel/platforms:linux_host
+
 build:macos_arm64 --platforms=//bazel/platforms:macos_arm64
 build:macos_x86_64 --platforms=//bazel/platforms:macos_x86_64
+build:linux_arm64 --platforms=//bazel/platforms:linux_arm64
+build:linux_x86_64 --platforms=//bazel/platforms:linux_x86_64
+
 build --compilation_mode=opt
 # What the release's Cargo profile does: no symbol tables.
 build --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
 build --incompatible_strict_action_env
+test --test_output=errors
 try-import %workspace%/user.bazelrc

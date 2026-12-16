@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/bazel-tests]
   pull_request:
 
 env:
@@ -63,6 +63,26 @@ jobs:
         with:
           name: web
           path: target/web
+
+  bazel:
+    name: Bazel test (hermetic)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bazel-disk
+            ~/.cache/bazel-repo
+          key: bazel-linux-${{ hashFiles('Cargo.lock', 'MODULE.bazel', '.bazelversion') }}-${{ github.run_id }}
+          restore-keys: bazel-linux-
+      - name: Test kb, kb-core and kb-server with Bazel's own toolchains
+        run: >-
+          bazel test --disk_cache=$HOME/.cache/bazel-disk --repository_cache=$HOME/.cache/bazel-repo //...
+      - name: Build a static kb for Linux
+        run: >-
+          bazel build --disk_cache=$HOME/.cache/bazel-disk --repository_cache=$HOME/.cache/bazel-repo
+          --config=linux_x86_64 //crates/kb && file bazel-bin/crates/kb/kb
 
   mac:
     name: Mac build (${{ matrix.config }})

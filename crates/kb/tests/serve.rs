@@ -13,7 +13,7 @@ fn home() -> &'static std::path::Path {
 }
 
 fn kb(dir: &std::path::Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kb"));
+    let mut cmd = Command::new(std::path::absolute(env!("CARGO_BIN_EXE_kb")).unwrap());
     cmd.current_dir(dir)
         .env("HOSTNAME", "test")
         .env("KB_HOME", home())

@@ -12,9 +12,18 @@ _HOSTS = {
     ("mac os x", "x86_64"): "x86_64-apple-darwin",
 }
 
+# The targets the build makes things for (see //bazel/platforms). The musl
+# toolchains carry @llvm's libc constraint, so they serve only the musl
+# platforms; the glibc ones leave it out, so they also serve the build
+# machine itself (proc macros and build scripts). MODULE.bazel registers
+# musl first.
 _TARGETS = {
     "aarch64-apple-darwin": ["@platforms//os:macos", "@platforms//cpu:aarch64"],
     "x86_64-apple-darwin": ["@platforms//os:macos", "@platforms//cpu:x86_64"],
+    "aarch64-unknown-linux-gnu": ["@platforms//os:linux", "@platforms//cpu:aarch64"],
+    "x86_64-unknown-linux-gnu": ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    "aarch64-unknown-linux-musl": ["@platforms//os:linux", "@platforms//cpu:aarch64", "@llvm//constraints/libc:musl"],
+    "x86_64-unknown-linux-musl": ["@platforms//os:linux", "@platforms//cpu:x86_64", "@llvm//constraints/libc:musl"],
 }
 
 def _cargo_meta_impl(rctx):

@@ -1047,7 +1047,13 @@ mod tests {
     /// skills from `skills/`.
     #[test]
     fn the_repositorys_plugin_lists_every_skill() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // Under Bazel the test runs from the repository's root, with the
+        // plugin's files beside it.
+        let root = if std::env::var_os("RUNFILES_DIR").is_some() {
+            std::path::PathBuf::from(".")
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+        };
         let plugin: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(root.join(".claude-plugin/plugin.json")).unwrap()).unwrap();
         let listed: Vec<&str> = plugin["skills"]

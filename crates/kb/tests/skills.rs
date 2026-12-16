@@ -9,7 +9,7 @@ use serde_json::Value;
 /// Runs kb with `home` as the home folder, and `bin` as the only place it
 /// looks for an agent's command.
 fn kb_with(home: &Path, bin: &Path, args: &[&str]) -> (i32, Value) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kb"))
+    let out = Command::new(std::path::absolute(env!("CARGO_BIN_EXE_kb")).unwrap())
         .args(args)
         .arg("--json")
         .env("HOME", home)

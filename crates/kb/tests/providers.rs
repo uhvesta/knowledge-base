@@ -38,7 +38,7 @@ impl Computer {
     }
 
     fn command(&self, dir: &Path, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kb"));
+        let mut cmd = Command::new(std::path::absolute(env!("CARGO_BIN_EXE_kb")).unwrap());
         cmd.args(args)
             .current_dir(dir)
             .env("HOME", self.home.path())

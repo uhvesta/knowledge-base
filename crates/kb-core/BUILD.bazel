@@ -1,6 +1,6 @@
 load("@cargo_meta//:defs.bzl", "VERSION")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test", "rust_test_suite")
 
 exports_files(["Cargo.toml"])
 
@@ -19,4 +19,26 @@ rust_library(
     version = VERSION,
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "unit",
+    size = "medium",
+    aliases = aliases(),
+    crate = ":kb-core",
+    data = [
+        "//:embedded",
+        "//:plugin",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_test_suite(
+    name = "tests",
+    size = "medium",
+    srcs = glob(["tests/*.rs"]),
+    aliases = aliases(),
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = all_crate_deps(normal = True, normal_dev = True) + [":kb-core"],
 )

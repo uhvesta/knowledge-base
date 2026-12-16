@@ -30,7 +30,7 @@ fn home() -> &'static Path {
 }
 
 fn kb_in(dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kb"))
+    let mut child = Command::new(std::path::absolute(env!("CARGO_BIN_EXE_kb")).unwrap())
         .args(args)
         .current_dir(dir)
         .env("HOSTNAME", "test")
@@ -574,7 +574,7 @@ fn writes_from_many_processes_at_once_all_land() {
     // process; none of their changes may be lost when they overlap.
     let writers: Vec<_> = (0..8)
         .map(|i| {
-            Command::new(env!("CARGO_BIN_EXE_kb"))
+            Command::new(std::path::absolute(env!("CARGO_BIN_EXE_kb")).unwrap())
                 .args([
                     "note",
                     "append",

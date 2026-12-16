@@ -12,3 +12,10 @@ filegroup(
     ]),
     visibility = ["//visibility:public"],
 )
+
+# The Claude Code plugin's files, which a kb-core test reads.
+filegroup(
+    name = "plugin",
+    srcs = glob([".claude-plugin/**"]),
+    visibility = ["//visibility:public"],
+)

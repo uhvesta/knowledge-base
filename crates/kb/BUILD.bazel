@@ -1,6 +1,6 @@
 load("@cargo_meta//:defs.bzl", "VERSION")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
-load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test", "rust_test_suite")
 
 exports_files(["Cargo.toml"])
 
@@ -12,6 +12,30 @@ rust_binary(
     version = VERSION,
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True) + [
+        "//crates/kb-core",
+        "//crates/kb-server",
+    ],
+)
+
+rust_test(
+    name = "unit",
+    size = "medium",
+    aliases = aliases(),
+    crate = ":kb",
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+)
+
+# The command line tests run the kb binary, as Cargo's would.
+rust_test_suite(
+    name = "tests",
+    size = "medium",
+    srcs = glob(["tests/*.rs"]),
+    aliases = aliases(),
+    data = [":kb"],
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    rustc_env = {"CARGO_BIN_EXE_kb": "$(rootpath :kb)"},
+    deps = all_crate_deps(normal = True, normal_dev = True) + [
         "//crates/kb-core",
         "//crates/kb-server",
     ],
