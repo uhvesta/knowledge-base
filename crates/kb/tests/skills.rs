@@ -16,6 +16,9 @@ fn kb_with(home: &Path, bin: &Path, args: &[&str]) -> (i32, Value) {
         .env("USERPROFILE", home)
         .env("KB_HOME", home.join(".kb-home"))
         .env("KB_AGENT_CLI_PATH", bin)
+        // The mode kb keeps, and VS Code's settings, in the test's home.
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("AGENT_SETUP_VSCODE_CONFIG", home.join(".vscode-config"))
         .output()
         .unwrap();
     let text = if out.status.success() { out.stdout } else { out.stderr };

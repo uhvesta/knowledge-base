@@ -45,6 +45,8 @@ impl Computer {
             .env("USERPROFILE", self.home.path())
             .env("KB_HOME", self.home.path().join("kb"))
             .env("KB_AGENT_CLI_PATH", self.home.path().join("no-agent-commands"))
+            .env("XDG_CONFIG_HOME", self.home.path().join(".config"))
+            .env("AGENT_SETUP_VSCODE_CONFIG", self.home.path().join(".vscode-config"))
             .env("HOSTNAME", "test")
             .env_remove("KB_AGENT")
             .env_remove("KB_VAULT")
