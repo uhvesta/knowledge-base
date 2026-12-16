@@ -671,15 +671,15 @@ function currentEditor() {
 
 // ---- Comments --------------------------------------------------------------
 
-const zones = []; // [editor, id]
+const zones = []; // the cards drawn, each with remove()
 function clearZones() {
-  for (const [editor, id] of zones.splice(0)) editor.changeViewZones((z) => z.removeZone(id));
+  for (const zone of zones.splice(0)) zone.remove();
 }
 
 let composing = null; // { side, line }
 
 function drawComments(path, useDiff) {
-  for (const [editor, id] of zones.splice(0)) editor.changeViewZones((z) => z.removeZone(id));
+  clearZones();
   const all = (state.data?.comments || []).filter((c) => c.path === path && (state.showResolved || !c.resolved));
   const status = state.allChanges.get(path)?.status;
   const items = all.map((c) => ({ kind: "comment", comment: c, side: c.side || "head", line: c.line }));
@@ -708,31 +708,65 @@ function drawComments(path, useDiff) {
 }
 const commentMarks = new Map();
 
+// A comment card under a line. A view zone opens a gap between the lines,
+// and the card sits in that gap as an overlay widget, which takes clicks
+// and keys; a view zone's own content sits under the editor's mouse layer.
+let zoneCount = 0;
 function addZone(editor, line, node) {
-  const zone = el("div", { class: "rb-zone" }, node);
+  const card = el("div", { class: "rb-zone" }, node);
   // Measure it at the editor's width before handing it over.
   const width = editor.getLayoutInfo().contentWidth;
-  zone.style.width = width + "px";
-  zone.style.position = "absolute";
-  zone.style.visibility = "hidden";
-  document.body.append(zone);
-  const height = zone.offsetHeight + 4;
-  zone.remove();
-  zone.style.position = "";
-  zone.style.visibility = "";
-  zone.style.width = "";
+  card.style.width = width + "px";
+  card.style.position = "absolute";
+  card.style.visibility = "hidden";
+  document.body.append(card);
+  const height = card.offsetHeight + 4;
+  card.remove();
+  card.style.visibility = "";
+  card.style.display = "none";
+  card.style.height = height + "px";
   // Clicks and keys in the card are the card's, not the editor's.
   for (const type of ["mousedown", "keydown", "wheel"]) {
-    zone.addEventListener(type, (e) => {
+    card.addEventListener(type, (e) => {
       if (type !== "wheel") e.stopPropagation();
     });
   }
+  const place = () => {
+    const info = editor.getLayoutInfo();
+    card.style.left = info.contentLeft + "px";
+    card.style.width = Math.max(200, info.contentWidth - info.verticalScrollbarWidth - 8) + "px";
+  };
+  place();
+  const widget = { getId: () => "rb.comment." + ++zoneCount, getDomNode: () => card, getPosition: () => null };
+  const gap = document.createElement("div");
+  // Monaco hides a view zone that's scrolled out of sight; the card follows.
+  const follow = new MutationObserver(() => {
+    if (gap.style.display === "none") card.style.display = "none";
+  });
+  follow.observe(gap, { attributes: true, attributeFilter: ["style"] });
   let id;
   editor.changeViewZones((z) => {
-    id = z.addZone({ afterLineNumber: Math.min(line, editor.getModel().getLineCount()), heightInPx: height, domNode: zone, suppressMouseDown: false });
+    id = z.addZone({
+      afterLineNumber: Math.min(line, editor.getModel().getLineCount()),
+      heightInPx: height,
+      domNode: gap,
+      onDomNodeTop: (top) => {
+        card.style.top = top + "px";
+        card.style.display = "";
+      },
+    });
   });
-  zones.push([editor, id]);
-  return zone;
+  editor.addOverlayWidget(widget);
+  const layout = editor.onDidLayoutChange(place);
+  zones.push({
+    remove() {
+      follow.disconnect();
+      layout.dispose();
+      editor.removeOverlayWidget(widget);
+      editor.changeViewZones((z) => z.removeZone(id));
+    },
+  });
+  return card;
 }
 
 const ago = (at) => {

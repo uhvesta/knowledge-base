@@ -143,7 +143,9 @@ try {
   await shot("inline-diff-with-a-comment");
 
   // A reply from the page reaches rb.
-  await page.evaluate(() => [...document.querySelectorAll(".rb-card button")].find((b) => b.textContent === "Reply").click());
+  // Real clicks, so the card has to be on top where it shows.
+  const reply = await page.evaluateHandle(() => [...document.querySelectorAll(".rb-card button")].find((b) => b.textContent === "Reply"));
+  await reply.click();
   await page.waitForSelector(".rb-compose textarea");
   await page.type(".rb-compose textarea", "Good call. Keep it configurable.");
   await page.keyboard.down("Control");
