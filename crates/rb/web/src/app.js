@@ -726,7 +726,9 @@ function addZone(editor, line, node) {
   card.style.display = "none";
   card.style.height = height + "px";
   // Clicks and keys in the card are the card's, not the editor's.
-  for (const type of ["mousedown", "keydown", "wheel"]) {
+  // Monaco takes the pointer on pointerdown, which would carry the click
+  // off to the editor.
+  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "dblclick", "contextmenu", "keydown", "wheel"]) {
     card.addEventListener(type, (e) => {
       if (type !== "wheel") e.stopPropagation();
     });
