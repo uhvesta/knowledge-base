@@ -503,6 +503,11 @@ fn dragging_a_note_in_the_sidebar_puts_it_under_another(cx: &mut TestAppContext)
     app.act(cx, |window, cx| {
         window.drag_to(projects, SharedString::from(format!("note-{sync}")), cx)
     });
+    // Let the tree settle from that drop before the next drag measures it.
+    app.until(cx, "the tree after the refused drop", |window, _| {
+        window.try_find(row.clone()).is_some() && window.try_find("section-notes").is_some()
+    });
+    assert_eq!(app.vault().resolve("Projects").unwrap().note.parent(), None);
     // The Notes heading, like the space under the tree, is the top level.
     app.act(cx, |window, cx| window.drag_to(row.clone(), "section-notes", cx));
     app.until(cx, "the move to the top level", |_, _| {
@@ -630,7 +635,9 @@ fn the_inspectors_sections_fold_and_the_todo_list_ticks(cx: &mut TestAppContext)
     // Finished to-dos squash into one pill at the top of the list, which
     // the card shows, and opens in place.
     // The file is written before the app reads it back and offers this.
-    app.until(cx, "the compact button", |window, _| window.try_find("compact-todos").is_some());
+    app.until(cx, "the compact button", |window, _| {
+        window.try_find("compact-todos").is_some()
+    });
     app.act(cx, |window, cx| window.click("compact-todos", cx));
     app.until_file(cx, "Sync engine design", "|1 done to-do}}");
     // The file is written before the app reads it back, so wait for that.
