@@ -6,7 +6,7 @@
 //     OUT=target/rb-web node crates/rb/web/test/full.mjs
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import assert from "node:assert/strict";
@@ -174,6 +174,13 @@ try {
     await page.waitForFunction(() => document.body.innerText.includes("Eight matches the box this runs on."), { timeout: 60000 });
   } catch (err) {
     await shot("comment-missing");
+    console.log("rb comments says:", execFileSync(rb, ["comments", "--all", "--json", "--in", seven], { env }).toString());
+    // What VS Code and the extension said, to see why.
+    const walk = (dir) => readdirSync(dir).flatMap((n) => (statSync(join(dir, n)).isDirectory() ? walk(join(dir, n)) : [join(dir, n)]));
+    for (const f of walk(join(env.RB_HOME, "openvscode")).filter((f) => f.endsWith(".log"))) {
+      console.log(`--- ${f}`);
+      console.log(readFileSync(f, "utf8").split("\n").slice(-60).join("\n"));
+    }
     throw err;
   }
   await shot("a-comment-on-its-line");
