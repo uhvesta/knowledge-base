@@ -1,0 +1,189 @@
+//! rb web's editor in the browser. `rb web` hands out this crate built to
+//! WebAssembly; it opens rb-app's window on a canvas and reads the reviews
+//! through rb web's JSON API.
+
+#![cfg(target_family = "wasm")]
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use gpui_kit::*;
+use kb_app::assets::Assets;
+use kb_app::backend::Reply;
+use kb_app::remote::{Response, Transport};
+use rb_app::api::Api;
+use rb_app::model::{Action, Editor, State};
+use rb_app::ui::{self, Workbench};
+use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+#[wasm_bindgen(start)]
+pub fn start() {
+    gpui_kit::platform::web_init();
+    let window = web_sys::window().expect("no browser window");
+    let mac = on_a_mac(&window);
+    kb_app::use_mac_keys(mac);
+    // rb web's links name a review and a file: `/?r=sync-42&f=src/lib.rs`.
+    let query = window
+        .location()
+        .search()
+        .ok()
+        .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok());
+    let review = query.as_ref().and_then(|q| q.get("r")).filter(|r| !r.is_empty());
+    let file = query.as_ref().and_then(|q| q.get("f")).filter(|f| !f.is_empty());
+    // rb web says whether it was started with --terminal.
+    let terminal = query.as_ref().and_then(|q| q.get("terminal")).is_some();
+
+    gpui_kit::platform::single_threaded_web()
+        .with_assets(Assets)
+        .run(move |cx| {
+            // The browser has no fonts of its own: the app's go in before
+            // gpui-kit looks for its monospace font.
+            kb_app::fonts::register(cx);
+            gpui_kit::init(cx);
+            ui::init(mac, cx);
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("rb web".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                let workbench = cx.new(|cx| {
+                    let editor = Editor::new(Api::new(Fetch));
+                    let spawn: kb_app::Spawner = Arc::new(wasm_bindgen_futures::spawn_local);
+                    let mut workbench = Workbench::new(editor, State::new(mac), spawn, window, cx);
+                    if let Some((events, receiver)) = events() {
+                        workbench.listen(Box::new(events), receiver, cx);
+                    }
+                    workbench.use_clipboard(Arc::new(copy));
+                    workbench.send(Action::AllowTerminal(terminal), cx);
+                    if let Some(review) = review {
+                        workbench.send(Action::OpenReview(review), cx);
+                    }
+                    if let Some(file) = file {
+                        workbench.send(Action::OpenFile(file), cx);
+                    }
+                    workbench
+                });
+                cx.new(|cx| gpui_kit::base::Root::new(workbench, window, cx))
+            })
+            .detach_and_log_err(cx);
+        });
+}
+
+fn on_a_mac(window: &web_sys::Window) -> bool {
+    let navigator = window.navigator();
+    let platform = navigator.platform().unwrap_or_default();
+    let agent = navigator.user_agent().unwrap_or_default();
+    platform.starts_with("Mac") || agent.contains("Macintosh")
+}
+
+/// The browser's clipboard. It takes text only while the page has the
+/// user's attention, which a key or a click gives it.
+fn copy(text: String) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.navigator().clipboard().write_text(&text);
+    }
+}
+
+/// rb web's API on the page's own origin. Its cookie carries the token.
+struct Fetch;
+
+impl Transport for Fetch {
+    fn get(&self, path: String) -> Reply<Response> {
+        request("GET", path, None)
+    }
+
+    fn post(&self, path: String, body: Vec<u8>, content_type: &'static str) -> Reply<Response> {
+        request("POST", path, Some((body, content_type)))
+    }
+}
+
+fn request(method: &'static str, path: String, body: Option<(Vec<u8>, &'static str)>) -> Reply<Response> {
+    Box::pin(OneThread(async move {
+        let failed = |error: JsValue| {
+            let detail = error.as_string().unwrap_or_else(|| format!("{error:?}"));
+            format!("couldn't reach rb web ({detail}). Check that it's still running.")
+        };
+        let init = web_sys::RequestInit::new();
+        init.set_method(method);
+        init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+        if let Some((body, content_type)) = body {
+            let headers = web_sys::Headers::new().map_err(failed)?;
+            headers.set("Content-Type", content_type).map_err(failed)?;
+            init.set_headers(&headers);
+            init.set_body(&js_sys::Uint8Array::from(body.as_slice()));
+        }
+        let window = web_sys::window().ok_or("no browser window")?;
+        let response: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(&path, &init))
+            .await
+            .map_err(failed)?
+            .dyn_into()
+            .map_err(failed)?;
+        let buffer = JsFuture::from(response.array_buffer().map_err(failed)?)
+            .await
+            .map_err(failed)?;
+        Ok(Response {
+            status: response.status(),
+            body: js_sys::Uint8Array::new(&buffer).to_vec(),
+        })
+    }))
+}
+
+/// rb web's change feed: the name of each review that changed.
+struct Events {
+    source: web_sys::EventSource,
+    _on_message: Closure<dyn FnMut(web_sys::MessageEvent)>,
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        self.source.close();
+    }
+}
+
+fn events() -> Option<(Events, tokio::sync::mpsc::UnboundedReceiver<String>)> {
+    let source = web_sys::EventSource::new("/api/events").ok()?;
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let on_message = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+        let name = event
+            .data()
+            .as_string()
+            .and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok())
+            .and_then(|v| v["review"].as_str().map(String::from));
+        if let Some(name) = name {
+            let _ = sender.send(name);
+        }
+    });
+    source.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    Some((
+        Events {
+            source,
+            _on_message: on_message,
+        },
+        receiver,
+    ))
+}
+
+/// The store wants `Send` futures; the browser's aren't. This build has one
+/// thread (no `atomics`), so nothing is ever sent across one.
+struct OneThread<F>(F);
+
+// SAFETY: wasm32-unknown-unknown without the `atomics` feature runs on a
+// single thread, so the future is only ever polled where it was made.
+#[cfg(not(target_feature = "atomics"))]
+unsafe impl<F> Send for OneThread<F> {}
+
+impl<F: Future> Future for OneThread<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        // SAFETY: the inner future is never moved out of the pin.
+        unsafe { self.map_unchecked_mut(|this| &mut this.0) }.poll(cx)
+    }
+}

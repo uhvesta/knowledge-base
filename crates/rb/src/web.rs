@@ -43,6 +43,17 @@ mod assets {
     include!("../web/dist/assets.rs");
 }
 
+/// The new editor, rb-app in the browser, which `--next` serves. Empty
+/// when rb was built without it.
+mod next {
+    include!(concat!(env!("OUT_DIR"), "/next_assets.rs"));
+}
+
+/// Whether this rb carries the new editor.
+pub fn has_next() -> bool {
+    !next::ASSETS.is_empty()
+}
+
 pub const DEFAULT_PORT: u16 = 7420;
 
 pub struct Options {
@@ -62,6 +73,8 @@ pub struct Options {
     pub path: Option<PathBuf>,
     /// VS Code in the browser instead of rb web's page.
     pub full: bool,
+    /// The new editor, built with GPUI, instead of rb web's page.
+    pub next: bool,
 }
 
 pub fn run(options: Options) -> Result<(), Error> {
@@ -70,6 +83,12 @@ pub fn run(options: Options) -> Result<(), Error> {
     }
     if options.full {
         return crate::full::run(&options);
+    }
+    if options.next && !has_next() {
+        return Err(Error::new(
+            "This rb was built without the new editor. rb's releases carry it: brew upgrade rb, \
+             or build it with scripts/build-web.sh and RB_WEB_DIST=target/web-rb.",
+        ));
     }
     git::NO_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = Store::open()?;
@@ -174,6 +193,7 @@ pub fn run(options: Options) -> Result<(), Error> {
         prints: Mutex::new(HashMap::new()),
         snapshots: Mutex::new(HashMap::new()),
         blobs: Mutex::new(Blobs::default()),
+        next: options.next,
     });
     let watcher = shared.clone();
     std::thread::spawn(move || watch(&watcher));
@@ -208,6 +228,8 @@ struct Shared {
     snapshots: Mutex<HashMap<String, (String, Snapshot)>>,
     /// Files as they are in a base commit, which never change.
     blobs: Mutex<Blobs>,
+    /// Serve the new editor instead of the page.
+    next: bool,
 }
 
 /// A review's files as git gave them.
@@ -800,13 +822,16 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
     if let Some(name) = path.strip_prefix("/plugins/") {
         return Ok(plugin(shared, name));
     }
-    let wanted = if path.starts_with("/assets/") {
-        path
+    let (files, wanted) = if shared.next {
+        let named = next::ASSETS.iter().any(|(p, _, _, _)| *p == path);
+        (next::ASSETS, if named { path } else { "/index.html" })
+    } else if path.starts_with("/assets/") {
+        (assets::ASSETS, path)
     } else {
         // Every other address is the page, which reads where it is.
-        "/index.html"
+        (assets::ASSETS, "/index.html")
     };
-    match assets::ASSETS.iter().find(|(p, _, _, _)| *p == wanted) {
+    match files.iter().find(|(p, _, _, _)| *p == wanted) {
         // The page asks whether its copy is still good each time it opens.
         Some((_, kind, etag, _)) if request.header("if-none-match") == Some(&format!("\"{etag}\"")) => Ok(Response {
             status: 304,
@@ -822,7 +847,9 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                 ("Content-Encoding", "gzip".into()),
                 (
                     "Cache-Control",
-                    if wanted == "/index.html" {
+                    // The new editor's files keep their names from build to
+                    // build, so the browser asks after them too.
+                    if wanted == "/index.html" || shared.next {
                         "no-cache".into()
                     } else {
                         "max-age=31536000, immutable".into()
@@ -830,7 +857,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                 ),
                 (
                     "Content-Security-Policy",
-                    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+                    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; \
                      img-src 'self' data:; font-src 'self' data:; worker-src 'self' blob:; \
                      connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
                         .into(),
@@ -1297,7 +1324,13 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
         "exec $SHELL -lc '{} web --port 0 --no-open --lifeline{}{} --json'",
         rb.replace('\'', ""),
         if token.is_some() { " --token-stdin" } else { "" },
-        if options.full { " --full" } else { "" }
+        if options.full {
+            " --full"
+        } else if options.next {
+            " --next"
+        } else {
+            ""
+        }
     );
     let keepalive = ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
     let local = options.port;

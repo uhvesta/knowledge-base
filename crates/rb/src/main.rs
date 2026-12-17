@@ -243,6 +243,10 @@ enum Command {
         /// Linux only; from a Mac, use it with --ssh).
         #[arg(long, conflicts_with = "token")]
         full: bool,
+        /// The new editor, built with GPUI and drawn on a canvas, instead of
+        /// rb web's page. It will become the default once it matches it.
+        #[arg(long, conflicts_with = "full")]
+        next: bool,
         /// Start it on this SSH host and forward it to this computer.
         #[arg(long, value_name = "HOST")]
         ssh: Option<String>,
@@ -327,6 +331,7 @@ fn run(cli: Cli) -> Result<(), Error> {
         Command::Web {
             port,
             full,
+            next,
             ssh,
             remote_rb,
             no_open,
@@ -338,6 +343,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             return web::run(web::Options {
                 port: port.unwrap_or(if *full { full::DEFAULT_PORT } else { web::DEFAULT_PORT }),
                 full: *full,
+                next: *next,
                 open: !no_open,
                 ssh: ssh.clone(),
                 remote_rb: remote_rb.clone(),

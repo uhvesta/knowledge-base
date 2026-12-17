@@ -1,0 +1,40 @@
+[package]
+name = "review-base-web"
+description = "rb web's editor in the browser: rb-app built to WebAssembly and served by rb web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "rb_web"
+crate-type = ["cdylib", "rlib"]
+
+# Everything here is for the browser; on the desktop the crate is empty so
+# `cargo test --workspace` still builds it.
+[target.'cfg(target_family = "wasm")'.dependencies]
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
+js-sys = "0.3.107"
+kb-app.workspace = true
+rb-app.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", default-features = false, features = ["sync"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = { version = "0.3.107", features = [
+    "Clipboard",
+    "Document",
+    "EventSource",
+    "Headers",
+    "Location",
+    "MessageEvent",
+    "Navigator",
+    "Request",
+    "RequestCredentials",
+    "RequestInit",
+    "Response",
+    "UrlSearchParams",
+    "Window",
+] }

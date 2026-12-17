@@ -17,3 +17,4 @@
 
 # The web app, copied here for a Bazel build of kb to embed
 /crates/kb-server/web/
+/crates/rb/next/

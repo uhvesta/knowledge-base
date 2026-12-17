@@ -24,6 +24,12 @@ if [ "${1:-}" != vscode ] && [ ! -f target/web/index.html ]; then
   exit 1
 fi
 export KB_WEB_DIST=$root/target/web
+# rb's new editor, for rb web --next, which scripts/build-web.sh builds too.
+if [ "${1:-}" != vscode ] && [ ! -f target/web-rb/index.html.gz ]; then
+  echo "package: build rb's editor first (scripts/build-web.sh)" >&2
+  exit 1
+fi
+export RB_WEB_DIST=$root/target/web-rb
 export MACOSX_DEPLOYMENT_TARGET=11.0
 
 exe() { case "$1" in *windows*) echo "$2.exe" ;; *) echo "$2" ;; esac; }
@@ -120,8 +126,10 @@ case "${1:-}" in
       exit 1
     fi
     # kb embeds the web app from crates/kb-server/web (its BUILD.bazel).
-    rm -rf crates/kb-server/web
+    rm -rf crates/kb-server/web crates/rb/next
     cp -R target/web crates/kb-server/web
+    # rb embeds its new editor from crates/rb/next (its BUILD.bazel).
+    cp -R target/web-rb crates/rb/next
     bins=$(mktemp -d)
     for target in aarch64-apple-darwin x86_64-apple-darwin; do
       case "$target" in

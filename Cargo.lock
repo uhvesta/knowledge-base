@@ -6480,6 +6480,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "review-base-web"
+version = "0.2.1"
+dependencies = [
+ "gpui-kit",
+ "js-sys",
+ "knowledge-base-app",
+ "review-base-app",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"

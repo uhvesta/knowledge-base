@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/kb-core", "crates/kb-server", "crates/kb", "crates/kb-app", "crates/kb-web", "crates/rb", "crates/rb-app", "crates/agent-setup"]
+members = ["crates/kb-core", "crates/kb-server", "crates/kb", "crates/kb-app", "crates/kb-web", "crates/rb", "crates/rb-app",
+    "crates/rb-web", "crates/agent-setup"]
 
 [workspace.package]
 version = "0.2.1"

@@ -1,8 +1,24 @@
 load("@cargo_meta//:defs.bzl", "VERSION")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test", "rust_test_suite")
 
 exports_files(["Cargo.toml"])
+
+# The new editor, rb-app built for the browser, when it is copied to
+# crates/rb/next (the release does this), is embedded in rb. Naming its
+# files makes them inputs, so a new build never reuses a cached old one.
+NEXT = glob(["next/**"], allow_empty = True)
+
+cargo_build_script(
+    name = "build_script",
+    srcs = ["build.rs"],
+    build_script_env = {"RB_WEB_DIST": "$${pwd}/crates/rb/next"} if NEXT else {},
+    crate_name = "build_script_build",
+    data = NEXT,
+    edition = "2024",
+    version = VERSION,
+)
 
 rust_binary(
     name = "rb",
@@ -13,11 +29,14 @@ rust_binary(
     compile_data = [
         "skill/SKILL.md",
         "//editors/nvim:plugin",
-    ] + glob(["web/dist/**"]),
+    ] + glob(["web/dist/**"]) + NEXT,
     proc_macro_deps = all_crate_deps(proc_macro = True),
     version = VERSION,
     visibility = ["//visibility:public"],
-    deps = all_crate_deps(normal = True) + ["//crates/agent-setup"],
+    deps = all_crate_deps(normal = True) + [
+        ":build_script",
+        "//crates/agent-setup",
+    ],
 )
 
 rust_test(

@@ -68,6 +68,7 @@ jobs:
   rb-web:
     name: rb web in Chrome
     runs-on: ubuntu-latest
+    needs: web
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
@@ -77,13 +78,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: The committed page matches its source
         run: scripts/build-rb-web.sh --check
-      - run: cargo build -p review-base --locked
+      - uses: actions/download-artifact@v5
+        with:
+          name: web-rb
+          path: target/web-rb
+      - run: RB_WEB_DIST=$PWD/target/web-rb cargo build -p review-base --locked
       - name: The page in Chrome, with a screenshot of each step
         run: RB=$PWD/target/debug/rb CHROME=$(command -v google-chrome) OUT=$PWD/target/rb-web node crates/rb/web/test/ui.mjs
       - name: rb web --full, downloading openvscode-server, in Chrome
         run: |
           scripts/package.sh vscode
           RB=$PWD/target/debug/rb RB_VSIX=$PWD/dist/review-base.vsix CHROME=$(command -v google-chrome) OUT=$PWD/target/rb-web node crates/rb/web/test/full.mjs
+      - name: rb web --next, the new editor, in Chrome
+        run: RB=$PWD/target/debug/rb CHROME=$(command -v google-chrome) OUT=$PWD/target/rb-web node crates/rb/web/test/next.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -112,12 +119,16 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@0.2.130
-      - run: cargo clippy -p knowledge-base-web -p knowledge-base-app --lib --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: cargo clippy -p knowledge-base-web -p knowledge-base-app -p review-base-web -p review-base-app --lib --target wasm32-unknown-unknown --locked -- -D warnings
       - run: scripts/build-web.sh
       - uses: actions/upload-artifact@v4
         with:
           name: web
           path: target/web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-rb
+          path: target/web-rb
 
   bazel:
     name: Bazel test (hermetic)
