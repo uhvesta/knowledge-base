@@ -2,7 +2,11 @@
 //! computer without your editor, or reviewing a box you reach over SSH.
 //!
 //! It serves one page, built into rb, and a small JSON API, on 127.0.0.1
-//! only and behind a token it makes when it starts. The page is Monaco, the
+//! only, so it's like a desktop app: open localhost:7420 and it's there.
+//! Other sites open in the same browser can't read it or post to it: it
+//! answers only to its own host name, takes changes only as JSON from its
+//! own origin, and turns away other sites' requests. On a computer other
+//! people log in to, `--token` puts it behind a token too. The page is Monaco, the
 //! editor inside VS Code, with file tabs and its diff editor, beside a
 //! folder tree that colours the review's changes the way the editor
 //! plugins do. Everything comes from the same reviews the plugins read,
@@ -43,6 +47,8 @@ pub struct Options {
     pub remote_rb: Option<String>,
     /// Quit when stdin closes; set by `--ssh` on the far side.
     pub lifeline: bool,
+    /// Only answer a browser that opened the address with a token.
+    pub token: bool,
     /// Read the token from stdin's first line instead of making one.
     pub token_stdin: bool,
     pub json: bool,
@@ -73,11 +79,16 @@ pub fn run(options: Options) -> Result<(), Error> {
         if given.len() < 32 || !given.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err(Error::new("The token on stdin isn't one rb made."));
         }
-        given
+        Some(given)
+    } else if options.token {
+        Some(token()?)
     } else {
-        token()?
+        None
     };
-    let url = format!("http://127.0.0.1:{port}/?t={token}");
+    let url = match &token {
+        Some(token) => format!("http://127.0.0.1:{port}/?t={token}"),
+        None => format!("http://127.0.0.1:{port}/"),
+    };
     let count = store.load().map(|s| s.reviews.len()).unwrap_or(0);
     if options.json {
         println!("{}", json!({ "port": port, "url": url, "checkouts": count }));
@@ -90,9 +101,14 @@ pub fn run(options: Options) -> Result<(), Error> {
             println!(
                 "You're on this computer over SSH. From your own computer, `rb web --ssh {}`\n\
                  starts this and forwards it for you, or forward it yourself:\n  ssh -N -L {port}:127.0.0.1:{port} {}\n\
-                 and open the address above with localhost in it.",
+                 and open http://localhost:{port}/ there.{}",
                 host_name(),
-                host_name()
+                host_name(),
+                if token.is_some() {
+                    ", adding the ?t= part of the address above"
+                } else {
+                    ""
+                }
             );
         }
         println!("Ctrl-C stops it.");
@@ -115,7 +131,10 @@ pub fn run(options: Options) -> Result<(), Error> {
 
     let shared = Arc::new(Shared {
         home: store.home.clone(),
-        cookie: format!("rb-{}", &hex(&Sha256::digest(token.as_bytes()))[..8]),
+        cookie: format!(
+            "rb-{}",
+            &hex(&Sha256::digest(token.as_deref().unwrap_or("").as_bytes()))[..8]
+        ),
         token,
         listeners: Mutex::new(Vec::new()),
         writing: Mutex::new(()),
@@ -134,7 +153,8 @@ pub fn run(options: Options) -> Result<(), Error> {
 
 struct Shared {
     home: PathBuf,
-    token: String,
+    /// The token a browser must bring, with `--token`.
+    token: Option<String>,
     /// The cookie's name, from the token, so two rb webs on one computer
     /// don't overwrite each other's.
     cookie: String,
@@ -379,10 +399,20 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
             Response::page(403, "rb web answers only at 127.0.0.1 or localhost."),
         );
     }
+    // Another site's page can send this browser here, but can't have it
+    // fetch, embed or post anything: browsers mark those requests.
+    let cross = matches!(request.header("sec-fetch-site"), Some("cross-site" | "same-site"));
+    let navigating = request.method == "GET" && request.header("sec-fetch-mode") == Some("navigate");
+    if cross && !navigating {
+        return send(&mut stream, Response::error(403, "rb web doesn't answer other sites."));
+    }
+    let Some(token) = &shared.token else {
+        return answer(stream, shared, &request, host);
+    };
     if request.method == "GET"
         && let Some(given) = request.param("t")
     {
-        if !same(given, &shared.token) {
+        if !same(given, token) {
             return send(
                 &mut stream,
                 Response::page(
@@ -411,7 +441,7 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
                     ("Location", to),
                     (
                         "Set-Cookie",
-                        format!("{}={}; Path=/; HttpOnly; SameSite=Strict", shared.cookie, shared.token),
+                        format!("{}={}; Path=/; HttpOnly; SameSite=Strict", shared.cookie, token),
                     ),
                     ("Cache-Control", "no-store".into()),
                 ],
@@ -424,7 +454,7 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         .unwrap_or_default()
         .split(';')
         .filter_map(|c| c.trim().split_once('='))
-        .any(|(k, v)| k == shared.cookie && same(v, &shared.token));
+        .any(|(k, v)| k == shared.cookie && same(v, token));
     if !signed_in {
         return send(
             &mut stream,
@@ -434,6 +464,12 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
             ),
         );
     }
+    answer(stream, shared, &request, host)
+}
+
+/// A request that's been let in: checks a change came from the page, then
+/// answers it.
+fn answer(mut stream: TcpStream, shared: &Shared, request: &Request, host: &str) -> std::io::Result<()> {
     if request.method == "POST" {
         // Another site can't post here: it would need this origin, and a
         // form can't send JSON.
@@ -451,7 +487,7 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     if request.method == "GET" && request.path == "/api/events" {
         return events(stream, shared);
     }
-    let response = route(&request, shared).unwrap_or_else(|e| Response::error(400, &e.to_string()));
+    let response = route(request, shared).unwrap_or_else(|e| Response::error(400, &e.to_string()));
     send(&mut stream, response)
 }
 
@@ -826,8 +862,8 @@ fn open_browser(url: &str) {
 }
 
 /// `rb web --ssh host`: runs rb web on the host, forwards its port to this
-/// computer's, and keeps both up until Ctrl-C. The token stays the same
-/// across reconnects, so an open page carries on.
+/// computer's, and keeps both up until Ctrl-C. With `--token` the token
+/// stays the same across reconnects, so an open page carries on.
 fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
     use std::process::{Command, Stdio};
 
@@ -841,16 +877,20 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
             options.port
         ))
     })?);
-    let token = token()?;
+    let token = if options.token { Some(token()?) } else { None };
     let rb = options.remote_rb.clone().unwrap_or_else(|| "rb".into());
     // A login shell, so rb is on PATH the way it is when you log in.
     let remote = format!(
-        "exec $SHELL -lc '{} web --port 0 --no-open --lifeline --token-stdin --json'",
-        rb.replace('\'', "")
+        "exec $SHELL -lc '{} web --port 0 --no-open --lifeline{} --json'",
+        rb.replace('\'', ""),
+        if token.is_some() { " --token-stdin" } else { "" }
     );
     let keepalive = ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
     let local = options.port;
-    let url = format!("http://localhost:{local}/?t={token}");
+    let mut url = match &token {
+        Some(token) => format!("http://localhost:{local}/?t={token}"),
+        None => format!("http://localhost:{local}/"),
+    };
     let mut first = true;
     loop {
         let mut server = Command::new("ssh")
@@ -862,8 +902,10 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
             .spawn()
             .map_err(|e| Error::new(format!("Couldn't run ssh: {e}")))?;
         let mut stdin = server.stdin.take().expect("piped");
-        let _ = writeln!(stdin, "{token}");
-        let _ = stdin.flush();
+        if let Some(token) = &token {
+            let _ = writeln!(stdin, "{token}");
+            let _ = stdin.flush();
+        }
         let mut out = BufReader::new(server.stdout.take().expect("piped"));
         let mut line = String::new();
         let _ = out.read_line(&mut line);
@@ -882,6 +924,16 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
             std::thread::sleep(Duration::from_secs(5));
             continue;
         };
+        // An rb on the host from before 0.3.10 always wants a token: use the
+        // one it made.
+        if token.is_none()
+            && let Some(query) = ready
+                .as_ref()
+                .and_then(|r| r["url"].as_str())
+                .and_then(|u| u.split_once('?'))
+        {
+            url = format!("http://localhost:{local}/?{}", query.1);
+        }
         std::thread::spawn(move || {
             let mut sink = String::new();
             while out.read_line(&mut sink).is_ok_and(|n| n > 0) {

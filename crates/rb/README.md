@@ -117,9 +117,13 @@ file, and Clear colors. It's read-only apart from comments and Clear; edit
 in your editor. It picks up new commits and comments, an agent's included,
 as they happen.
 
-It listens only on 127.0.0.1, port 7420 unless `--port` says otherwise, and
-only answers a browser that opened the address with its token, which it
-prints and opens. On a computer you reach over SSH, run it from here:
+It's at http://localhost:7420 (`--port` picks another), like a desktop app:
+no token to carry. It listens only on 127.0.0.1, and other sites open in
+the same browser can't read from it or post to it, since it answers only
+to its own address, turns away requests other sites' pages make, and takes
+changes only as JSON from its own page. On a computer other people log in
+to, `rb web --token` makes it answer only the browser that opened the
+address it prints. On a computer you reach over SSH, run it from here:
 
 ```sh
 rb web --ssh devbox                 # rb must be installed on devbox

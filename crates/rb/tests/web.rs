@@ -127,8 +127,14 @@ impl Drop for Server {
 
 impl Server {
     fn start(world: &World) -> Server {
+        Server::start_with(world, &[])
+    }
+
+    fn start_with(world: &World, extra: &[&str]) -> Server {
+        let mut args = vec!["web", "--port", "0", "--no-open", "--json"];
+        args.extend_from_slice(extra);
         let mut child = world
-            .command(&world.root, &["web", "--port", "0", "--no-open", "--json"])
+            .command(&world.root, &args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -147,7 +153,9 @@ impl Server {
             url,
             cookie: String::new(),
         };
-        let token = server.url.split("t=").nth(1).unwrap().to_string();
+        let Some(token) = server.url.split("t=").nth(1).map(str::to_string) else {
+            return server;
+        };
         let (status, head, _) = server.request("GET", &format!("/?t={token}"), None, &[]);
         assert_eq!(status, 302, "{head}");
         let cookie = head
@@ -296,32 +304,41 @@ fn comments_follow_their_line_and_come_back_with_their_replies() {
 }
 
 #[test]
-fn rb_web_serves_only_this_computer_and_only_with_its_token() {
+fn rb_web_opens_at_a_plain_address_and_only_for_this_computer() {
     let world = World::new();
     world.review();
     let server = Server::start(&world);
-    let anon = Server {
-        child: None,
-        port: server.port,
-        url: String::new(),
-        cookie: String::new(),
-    };
-    let (status, _, _) = anon.request("GET", "/api/reviews", None, &[]);
-    assert_eq!(status, 401);
-    let (status, _, _) = anon.request("GET", "/?t=0000", None, &[]);
-    assert_eq!(status, 401);
+    assert_eq!(server.url, format!("http://127.0.0.1:{}/", server.port));
+    let (status, _, _) = server.request("GET", "/api/reviews", None, &[]);
+    assert_eq!(status, 200);
 
-    // Another site that points its name at 127.0.0.1 isn't let in.
+    // Another site that points its own name at 127.0.0.1 isn't let in.
     let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
     write!(
         stream,
-        "GET /api/reviews HTTP/1.1\r\nHost: evil.example:{}\r\nCookie: {}\r\n\r\n",
-        server.port, server.cookie
+        "GET /api/reviews HTTP/1.1\r\nHost: evil.example:{}\r\n\r\n",
+        server.port
     )
     .unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+
+    // A page on another site can link here, but can't fetch from here.
+    let (status, _, _) = server.request(
+        "GET",
+        "/api/reviews",
+        None,
+        &["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: cors"],
+    );
+    assert_eq!(status, 403);
+    let (status, _, _) = server.request(
+        "GET",
+        "/",
+        None,
+        &["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate"],
+    );
+    assert_eq!(status, 200);
 
     // Changes come only as JSON from the page's own origin.
     let body = json!({ "review": "widgets", "paths": [] });
@@ -332,6 +349,13 @@ fn rb_web_serves_only_this_computer_and_only_with_its_token() {
         "/api/clear",
         Some(&body),
         &["Origin: http://evil.example", "Content-Type: application/json"],
+    );
+    assert_eq!(status, 403);
+    let (status, _, _) = server.request(
+        "POST",
+        "/api/clear",
+        Some(&body),
+        &["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate"],
     );
     assert_eq!(status, 403);
 
@@ -345,7 +369,28 @@ fn rb_web_serves_only_this_computer_and_only_with_its_token() {
     assert_eq!(status, 200);
     let (status, _, _) = server.request("GET", "/assets/nothing.js", None, &[]);
     assert_eq!(status, 404);
-    assert!(server.url.starts_with("http://127.0.0.1:"));
+}
+
+#[test]
+fn rb_web_with_a_token_answers_only_the_browser_that_brought_it() {
+    let world = World::new();
+    world.review();
+    // start_with signs in with the printed address, as the browser would.
+    let server = Server::start_with(&world, &["--token"]);
+    assert!(server.url.contains("/?t="), "{}", server.url);
+    assert_eq!(server.get("/api/reviews")["reviews"][0]["name"], "widgets");
+    let anon = Server {
+        child: None,
+        port: server.port,
+        url: String::new(),
+        cookie: String::new(),
+    };
+    let (status, _, _) = anon.request("GET", "/api/reviews", None, &[]);
+    assert_eq!(status, 401);
+    let (status, _, _) = anon.request("GET", "/?t=0000", None, &[]);
+    assert_eq!(status, 401);
+    let (status, _, _) = anon.request("GET", "/", None, &[]);
+    assert_eq!(status, 401);
 }
 
 #[test]
@@ -564,11 +609,12 @@ fn rb_web_over_ssh_forwards_a_port_and_keeps_it_up() {
     assert_eq!(ready["port"], free);
     assert_eq!(ready["host"], "devbox");
     let url = ready["url"].as_str().unwrap().to_string();
-    assert!(url.starts_with(&format!("http://localhost:{free}/?t=")), "{url}");
+    assert_eq!(url, format!("http://localhost:{free}/"));
 
-    // The cookie works through the forward, and keeps working after
-    // the forward and then the server are lost and brought back.
-    let mut server = Server {
+    // The page works through the forward, and comes back after the
+    // forward and then the server are lost and brought back.
+
+    let server = Server {
         child: Some(child),
         port: free,
         url,
@@ -586,23 +632,12 @@ fn rb_web_over_ssh_forwards_a_port_and_keeps_it_up() {
         }
         panic!("the forward never came up");
     };
-    let token = server.url.split("t=").nth(1).unwrap().to_string();
     for _ in 0..60 {
         if TcpStream::connect(("127.0.0.1", free)).is_ok() {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    let (status, head, _) = server.request("GET", &format!("/?t={token}"), None, &[]);
-    assert_eq!(status, 302, "{head}");
-    server.cookie = head
-        .lines()
-        .find_map(|l| l.strip_prefix("Set-Cookie: "))
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
     assert_eq!(server.get("/api/reviews")["reviews"][0]["name"], "widgets");
 
     let kill = |file: &str| {

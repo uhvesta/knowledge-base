@@ -173,9 +173,10 @@ enum Command {
         r#in: Option<String>,
     },
     /// Read your reviews in a browser: Monaco with file tabs and diffs, and
-    /// the folder tree coloured as in your editor. It listens on 127.0.0.1
-    /// only, behind a token it prints. Over SSH, run `rb web --ssh HOST` on
-    /// your own computer: it starts rb web there and forwards it here.
+    /// the folder tree coloured as in your editor, at localhost:7420. It
+    /// listens on 127.0.0.1 only and turns other sites away. Over SSH, run
+    /// `rb web --ssh HOST` on your own computer: it starts rb web there and
+    /// forwards it here.
     Web {
         /// The port, on 127.0.0.1. With --ssh, the port on this computer.
         #[arg(long, default_value_t = web::DEFAULT_PORT)]
@@ -190,6 +191,10 @@ enum Command {
         /// Don't open a browser.
         #[arg(long)]
         no_open: bool,
+        /// Only answer a browser that opens the address with a token, which
+        /// it prints. For a computer other people log in to.
+        #[arg(long)]
+        token: bool,
         #[arg(long, hide = true)]
         lifeline: bool,
         #[arg(long, hide = true)]
@@ -258,6 +263,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             ssh,
             remote_rb,
             no_open,
+            token,
             lifeline,
             token_stdin,
         } => {
@@ -266,6 +272,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                 open: !no_open,
                 ssh: ssh.clone(),
                 remote_rb: remote_rb.clone(),
+                token: *token,
                 lifeline: *lifeline,
                 token_stdin: *token_stdin,
                 json: cli.json,
