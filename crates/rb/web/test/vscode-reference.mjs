@@ -52,6 +52,9 @@ writeFileSync(
   join(data, "User/settings.json"),
   JSON.stringify({
     "workbench.startupEditor": "none",
+    "workbench.colorTheme": "Default Dark Modern",
+    "workbench.secondarySideBar.defaultVisibility": "hidden",
+    "terminal.integrated.defaultProfile.linux": "bash",
     "security.workspace.trust.enabled": false,
     "workbench.tips.enabled": false,
     "chat.disableAIFeatures": true,
