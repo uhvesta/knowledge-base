@@ -33,6 +33,8 @@ pub const WIDGET: u32 = 0x202020;
 pub const ADDED: u32 = 0x73C991;
 pub const MODIFIED: u32 = 0xE2C08D;
 pub const DELETED: u32 = 0xF14C4C;
+/// What waits on the reviewer: a self-review to accept or dismiss.
+pub const WAITING: u32 = 0xCCA700;
 pub const LINK: u32 = 0x4daafc;
 pub const BUBBLE: u32 = 0x2B2B2B;
 pub const BUBBLE_MINE: u32 = 0x0E3A5C;

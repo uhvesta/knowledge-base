@@ -72,6 +72,14 @@ impl Fake {
                 "body": "My own change: `times` of 0 still runs `work` once. Should it run zero times instead?",
                 "at": AT + 300,
             }),
+            json!({
+                "id": 3, "path": "src/sync.rs", "line": 14, "author": "jeff",
+                "body": "Does `scan` follow symlinks?", "at": AT + 400,
+            }),
+            json!({
+                "id": 4, "path": "src/lib.rs", "line": 1, "author": "jeff", "resolved": true,
+                "body": "Keep `retry` private?", "at": AT + 500,
+            }),
         ];
         let context = vec![
             json!({
@@ -91,7 +99,7 @@ impl Fake {
                 comments,
                 context,
                 seen: Vec::new(),
-                next: 3,
+                next: 5,
                 calls: Vec::new(),
             })),
         }

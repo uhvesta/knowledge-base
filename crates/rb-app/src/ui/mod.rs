@@ -870,6 +870,13 @@ impl Workbench {
                                     .when(status == Some(crate::api::Status::Deleted), |d| d.line_through())
                                     .child(title),
                             )
+                            .when_some(
+                                match tab {
+                                    Tab::File(path) => Some(tree::talk_for(state, path)),
+                                    Tab::Context => None,
+                                },
+                                |d, talk| d.child(tree::marker(talk, false)),
+                            )
                             .when_some(status, |d, status| {
                                 d.child(
                                     div()

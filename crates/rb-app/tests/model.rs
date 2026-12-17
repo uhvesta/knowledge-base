@@ -220,8 +220,8 @@ fn replies_and_resolving_go_to_the_thread() {
     store.send(Action::Resolve(1, true), |_| {});
     store.receive_matching("Written", |a| matches!(a, Action::Written(Ok(()))), |_| {});
     store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
-    // The self-review comment on another file is still open.
-    assert_eq!(store.state().open_comments(), 1);
+    // The self-review comment and the one on sync.rs are still open.
+    assert_eq!(store.state().open_comments(), 2);
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn copying_the_prompt_says_how_many_comments_it_holds() {
     store.send(Action::Copied, |s| s.prompt = None);
     assert_eq!(
         store.state().notice.as_deref(),
-        Some("Copied 1 open comment as a prompt. Paste it into your agent.")
+        Some("Copied 2 open comments as a prompt. Paste it into your agent.")
     );
 }
 
@@ -298,7 +298,7 @@ fn a_self_review_comment_is_accepted_or_dismissed() {
     store.receive_matching("Written", |a| matches!(a, Action::Written(Ok(()))), |_| {});
     store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
     assert_eq!(waiting(store.state()), (true, Some(Verdict::Dismissed), false));
-    assert_eq!(store.state().open_comments(), 1, "dismissed folds away");
+    assert_eq!(store.state().open_comments(), 2, "dismissed folds away");
 }
 
 #[test]

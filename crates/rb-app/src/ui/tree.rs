@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{SIDEBAR_WIDTH, Workbench, icons};
-use crate::api::Status;
+use crate::api::{Comment, Status};
 use crate::model::{Action, State, TreeRow, tree_rows};
 use crate::theme::*;
 
@@ -43,6 +43,8 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         }
         tinted
     });
+    // The comments on each file, and rolled up onto each folder above it.
+    let talk: Rc<HashMap<String, Talk>> = Rc::new(tally(detail.map(|d| d.comments.as_slice()).unwrap_or_default()));
     let shown = state.shown_path().map(String::from);
     let name = detail.map(|d| d.review.name.clone()).unwrap_or_else(|| "Review".into());
     let has_context = detail.is_some_and(|d| !d.context.is_empty());
@@ -138,6 +140,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                         let folder = row.folder;
                         let me = me.clone();
                         let indent = row.depth as f32 * INDENT;
+                        let talk = talk.get(&row.path).copied().unwrap_or_default();
                         let item = div()
                             .id(SharedString::from(format!("tree-{}", row.path)))
                             .test_support()
@@ -202,6 +205,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                                     .when(status == Some(Status::Deleted) && !row.folder, |d| d.line_through())
                                     .child(row.name.clone()),
                             )
+                            .child(marker(talk, row.folder))
                             .when_some(status.filter(|_| !row.folder), |d, status| {
                                 d.child(
                                     div()
@@ -240,3 +244,143 @@ const INDENT: f32 = 8.;
 const LABEL: f32 = 30.;
 /// Where the first folder's guide line is.
 const GUIDE: f32 = 16.;
+
+/// How many comments a file or folder holds, by where they stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Talk {
+    /// Open threads: the reviewer's, or ones already accepted.
+    pub open: usize,
+    /// An agent's self-review comments waiting for accept or dismiss.
+    pub waiting: usize,
+    pub resolved: usize,
+}
+
+/// The comment marker beside a name, left of its git letter: a speech
+/// bubble and how many threads are open. Amber when some wait on you to
+/// accept or dismiss, blue otherwise, a faint bubble with no number when
+/// every thread is resolved. Folders show the total of what's inside,
+/// a little dimmer.
+pub fn marker(talk: Talk, folder: bool) -> AnyElement {
+    let live = talk.open + talk.waiting;
+    if live == 0 && talk.resolved == 0 {
+        return div().into_any_element();
+    }
+    let (icon, ink) = if talk.waiting > 0 {
+        ("comment-discussion", WAITING)
+    } else if live > 0 {
+        ("comment", LINK)
+    } else {
+        ("comment", FAINT)
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .ml(px(6.))
+        .when(folder, |d| d.opacity(0.75))
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(ink))
+        .child(icons::glyph(icon, ink).size(px(14.)))
+        .when(live > 0, |d| d.child(live.to_string()))
+        .into_any_element()
+}
+
+/// How many comments each file holds, with every folder above it holding
+/// the total of what's inside.
+pub fn tally(comments: &[Comment]) -> HashMap<String, Talk> {
+    let mut talk: HashMap<String, Talk> = HashMap::new();
+    for c in comments {
+        let mut add = |at: &str| {
+            let t = talk.entry(at.to_string()).or_default();
+            if c.resolved {
+                t.resolved += 1;
+            } else if c.suggested && c.verdict.is_none() {
+                t.waiting += 1;
+            } else {
+                t.open += 1;
+            }
+        };
+        add(&c.path);
+        let mut dir = c.path.as_str();
+        while let Some((up, _)) = dir.rsplit_once('/') {
+            add(up);
+            dir = up;
+        }
+    }
+    talk
+}
+
+/// The comments on one file, for its tab.
+pub fn talk_for(state: &State, path: &str) -> Talk {
+    let comments = state.detail().map(|d| d.comments.as_slice()).unwrap_or_default();
+    let mine: Vec<Comment> = comments.iter().filter(|c| c.path == path).cloned().collect();
+    tally(&mine).get(path).copied().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Talk, tally};
+    use crate::api::Comment;
+
+    fn comment(path: &str, resolved: bool, suggested: bool, verdict: Option<&str>) -> Comment {
+        serde_json::from_value(serde_json::json!({
+            "id": 1, "path": path, "line": 1, "author": "a", "body": "b", "at": 0,
+            "resolved": resolved, "suggested": suggested, "verdict": verdict,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn counts_roll_up_onto_every_folder_above() {
+        let talk = tally(&[
+            comment("src/net/sync.rs", false, false, None),
+            comment("src/net/sync.rs", false, true, None),
+            comment("src/net/sync.rs", false, true, Some("accepted")),
+            comment("src/lib.rs", true, false, None),
+            comment("README.md", false, false, None),
+        ]);
+        assert_eq!(
+            talk["src/net/sync.rs"],
+            Talk {
+                open: 2,
+                waiting: 1,
+                resolved: 0
+            }
+        );
+        assert_eq!(
+            talk["src/net"],
+            Talk {
+                open: 2,
+                waiting: 1,
+                resolved: 0
+            }
+        );
+        assert_eq!(
+            talk["src"],
+            Talk {
+                open: 2,
+                waiting: 1,
+                resolved: 1
+            }
+        );
+        assert_eq!(
+            talk["src/lib.rs"],
+            Talk {
+                open: 0,
+                waiting: 0,
+                resolved: 1
+            }
+        );
+        assert_eq!(
+            talk["README.md"],
+            Talk {
+                open: 1,
+                waiting: 0,
+                resolved: 0
+            }
+        );
+        assert_eq!(talk.len(), 5);
+    }
+}
