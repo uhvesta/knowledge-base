@@ -193,6 +193,13 @@ fn undo_and_redo_step_through_changes_to_the_vault(cx: &mut TestAppContext) {
             window.click(SharedString::from(format!("set-{status}")), cx)
         });
         app.until_file(cx, "Sync engine design", &format!("status: {status}"));
+        // The file lands before its commit; an undo before then would
+        // step back past it.
+        app.until(cx, "the change's commit", |_, _| {
+            app.vault().log(None, 1).unwrap()[0]
+                .summary
+                .ends_with(&format!("-> {status}"))
+        });
     };
     set(&app, cx, "blocked");
     set(&app, cx, "done");
