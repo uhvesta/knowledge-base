@@ -93,15 +93,22 @@ class Folder {
       }
       return;
     }
+    // VS Code fixes a source control's label when it's made, so a review
+    // with a new name or title gets a new one.
+    const label = review.title ? `${review.name}: ${review.title}` : review.name;
+    if (this.sc && this.scLabel !== label) {
+      this.sc.dispose();
+      this.sc = null;
+    }
     if (!this.sc) {
-      this.sc = vscode.scm.createSourceControl("reviewBase", "Review", vscode.Uri.file(review.path));
+      this.scLabel = label;
+      this.sc = vscode.scm.createSourceControl("reviewBase", label, vscode.Uri.file(review.path));
       this.sc.quickDiffProvider = {
         provideOriginalResource: (uri) => (this.state.files.has(uri.fsPath) || insideReview(uri, review) ? baseUri(uri, review) : undefined),
       };
       this.group = this.sc.createResourceGroup("changes", "To review");
       this.group.hideWhenEmpty = false;
     }
-    this.sc.label = review.title ? `${review.name}: ${review.title}` : review.name;
     this.sc.count = this.state.files.size;
     this.group.resourceStates = [...this.state.files.entries()]
       .sort(([a], [b]) => a.localeCompare(b))

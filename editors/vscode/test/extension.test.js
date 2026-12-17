@@ -93,7 +93,8 @@ function fakeVscode(folder, settings) {
     },
     scm: {
       createSourceControl: (id, label, root) => {
-        const sc = { id, label, root, groups: [], createResourceGroup: (gid, glabel) => { const g = { id: gid, label: glabel, resourceStates: [] }; sc.groups.push(g); return g; }, dispose() {} };
+        // As in VS Code, a source control's id, label and root can't be set.
+        const sc = { get id() { return id; }, get label() { return label; }, get rootUri() { return root; }, root, groups: [], createResourceGroup: (gid, glabel) => { const g = { id: gid, label: glabel, resourceStates: [] }; sc.groups.push(g); return g; }, dispose() {} };
         registered.sc.push(sc);
         return sc;
       },
@@ -149,6 +150,8 @@ test("the Explorer colours a review's files, and Mark as Seen takes the colour o
   assert.strictEqual(bar.text, "$(git-pull-request) 3 files to review");
 
   // The Source Control view lists them, a deletion struck through.
+  assert.strictEqual(registered.sc.length, 1);
+  assert.ok(registered.sc[0].label, "the Source Control view names the review");
   const states = registered.sc[0].groups[0].resourceStates;
   assert.deepStrictEqual(states.map((s) => path.relative(repo, s.resourceUri.fsPath)), ["gone.txt", "src/a.txt", "src/new.txt"]);
   assert.strictEqual(states[0].decorations.strikeThrough, true);
