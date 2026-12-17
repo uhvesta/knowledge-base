@@ -449,7 +449,20 @@ fn an_agent_reviews_its_own_change_and_pull_gives_back_what_the_reviewer_kept() 
     );
     assert!(!prompt.contains("Off by one?"), "{prompt}");
     let listed = world.rb(&mine, &["comments"]);
-    assert!(listed.contains("[self-review, waiting for you]"), "{listed}");
+    assert!(listed.contains("[new, self-review, waiting for you]"), "{listed}");
+    // Acking a thread takes it off the new count, and undo puts it back.
+    world.rb(&mine, &["ack", "2"]);
+    let listed = world.rb(&mine, &["comments"]);
+    assert!(
+        listed.contains("2 change.txt:2 [self-review, waiting for you]"),
+        "{listed}"
+    );
+    world.rb(&mine, &["ack", "2", "--undo"]);
+    assert!(
+        world
+            .rb(&mine, &["comments"])
+            .contains("2 change.txt:2 [new, self-review")
+    );
 
     world.rb(&mine, &["accept", "1"]);
     world.rb(&mine, &["dismiss", "4"]);

@@ -253,6 +253,17 @@ enum Command {
         #[arg(long, value_name = "REVIEW")]
         r#in: Option<String>,
     },
+    /// Mark threads as read, so they stop counting as new in the editors
+    /// and rb web until someone else answers them.
+    Ack {
+        #[arg(required = true)]
+        ids: Vec<u64>,
+        /// Count them as new again.
+        #[arg(long)]
+        undo: bool,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
     /// Resolve comments, which folds them away in the editors and rb web.
     Resolve {
         #[arg(required = true)]
@@ -704,6 +715,9 @@ fn run(cli: Cli) -> Result<(), Error> {
                 for c in &list {
                     let side = if c["side"] == "base" { " (base)" } else { "" };
                     let mut marks = Vec::new();
+                    if c["new"] == true {
+                        marks.push("new");
+                    }
                     if c["resolved"] == true {
                         marks.push("resolved");
                     }
@@ -772,6 +786,18 @@ fn run(cli: Cli) -> Result<(), Error> {
                     Some(store::Verdict::Accepted) => format!("Accepted {what}. `rb pull` gives them to the agent."),
                     Some(store::Verdict::Dismissed) => format!("Dismissed {what}."),
                 });
+            }
+        }
+        Command::Ack { ids, undo, r#in } => {
+            let i = pick(&state, r#in.as_deref(), &here)?;
+            let count = comments::ack(&mut state, i, &ids, undo)?;
+            store.save(&state)?;
+            if cli.json {
+                say(pretty(&json!({ "acked": !undo, "count": count })));
+            } else if undo {
+                say(format!("Marked {} as new again.", plural_comments(count)));
+            } else {
+                say(format!("Marked {} as read.", plural_comments(count)));
             }
         }
         Command::Resolve { ids, undo, r#in } => {

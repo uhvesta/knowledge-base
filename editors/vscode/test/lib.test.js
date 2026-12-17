@@ -45,3 +45,11 @@ test("only paths whose colour changed are redrawn", () => {
   assert.deepStrictEqual(lib.changedPaths(before, after), [path.join("/r/pr-7", "src", "a.rs")]);
   assert.strictEqual(lib.summary(after), "3 files to review");
 });
+
+test("a thread's context value says where it stands and whether it's new", () => {
+  assert.strictEqual(lib.threadContext({}), "rbOpen");
+  assert.strictEqual(lib.threadContext({ new: true }), "rbOpen rbNew");
+  assert.strictEqual(lib.threadContext({ resolved: true }), "rbResolved");
+  assert.strictEqual(lib.threadContext({ suggested: true, new: true }), "rbSuggested rbNew");
+  assert.strictEqual(lib.threadContext({ suggested: true, verdict: "accepted" }), "rbOpen");
+});

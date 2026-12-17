@@ -31,6 +31,7 @@
       { "command": "reviewBase.remove", "title": "Remove Review…", "category": "Review" },
       { "command": "reviewBase.refresh", "title": "Refresh", "category": "Review", "icon": "$(refresh)" },
       { "command": "reviewBase.comment", "title": "Comment", "category": "Review" },
+      { "command": "reviewBase.ack", "title": "Ack", "category": "Review", "icon": "$(eye)" },
       { "command": "reviewBase.resolve", "title": "Resolve", "category": "Review", "icon": "$(check)" },
       { "command": "reviewBase.reopen", "title": "Open Again", "category": "Review", "icon": "$(discard)" },
       { "command": "reviewBase.copyPrompt", "title": "Copy Comments as Prompt", "category": "Review", "icon": "$(copy)" },
@@ -60,13 +61,15 @@
         { "command": "reviewBase.comment", "when": "commentController == reviewBase", "group": "inline" }
       ],
       "comments/commentThread/title": [
-        { "command": "reviewBase.resolve", "when": "commentController == reviewBase && commentThread == rbOpen", "group": "inline" },
-        { "command": "reviewBase.reopen", "when": "commentController == reviewBase && commentThread == rbResolved", "group": "inline" },
-        { "command": "reviewBase.accept", "when": "commentController == reviewBase && commentThread == rbSuggested", "group": "inline@1" },
-        { "command": "reviewBase.dismiss", "when": "commentController == reviewBase && commentThread == rbSuggested", "group": "inline@2" }
+        { "command": "reviewBase.ack", "when": "commentController == reviewBase && commentThread =~ /\\brbNew\\b/", "group": "inline@0" },
+        { "command": "reviewBase.resolve", "when": "commentController == reviewBase && commentThread =~ /\\brbOpen\\b/", "group": "inline" },
+        { "command": "reviewBase.reopen", "when": "commentController == reviewBase && commentThread =~ /\\brbResolved\\b/", "group": "inline" },
+        { "command": "reviewBase.accept", "when": "commentController == reviewBase && commentThread =~ /\\brbSuggested\\b/", "group": "inline@1" },
+        { "command": "reviewBase.dismiss", "when": "commentController == reviewBase && commentThread =~ /\\brbSuggested\\b/", "group": "inline@2" }
       ],
       "commandPalette": [
         { "command": "reviewBase.comment", "when": "false" },
+        { "command": "reviewBase.ack", "when": "false" },
         { "command": "reviewBase.resolve", "when": "false" },
         { "command": "reviewBase.reopen", "when": "false" },
         { "command": "reviewBase.accept", "when": "false" },

@@ -632,6 +632,19 @@ fn thread(
                 .text_color(color(MUTED))
                 .child(format!("{} · {}", comment.path, comment.place()))
                 .when(comment.outdated, |d| d.child("· outdated"))
+                .when(comment.new, |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("new-{id}")))
+                            .test_support()
+                            .aria_label("New to you")
+                            .px(px(6.))
+                            .rounded(px(3.))
+                            .bg(alpha(LINK, 0.18))
+                            .text_color(color(LINK))
+                            .child("New"),
+                    )
+                })
                 .when(comment.suggested, |d| {
                     let (label, tone) = match comment.verdict {
                         Some(Verdict::Accepted) => ("Self-review · accepted", ADDED),
@@ -685,7 +698,10 @@ fn thread(
                         format!("reply-button-{id}"),
                         "Reply",
                         send(Action::StartReply(id)),
-                    )),
+                    ))
+                    .when(comment.new, |d| {
+                        d.child(button(format!("ack-{id}"), "Ack", send(Action::Ack(id, false))))
+                    }),
             ),
             _ => d.child(
                 div()
@@ -696,6 +712,9 @@ fn thread(
                         "Reply",
                         send(Action::StartReply(id)),
                     ))
+                    .when(comment.new, |d| {
+                        d.child(button(format!("ack-{id}"), "Ack", send(Action::Ack(id, false))))
+                    })
                     .child(button(
                         format!("resolve-{id}"),
                         "Resolve",

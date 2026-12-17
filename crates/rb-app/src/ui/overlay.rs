@@ -6,7 +6,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{QUICK_INPUT, SWITCHER, Workbench, icons};
+use super::{CONFIRM, QUICK_INPUT, SWITCHER, Workbench, icons};
 use crate::model::{Action, Overlay, Row, State};
 use crate::theme::*;
 
@@ -22,6 +22,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         Some(Overlay::Reviews { .. }) => ("Switch to a review", true),
         _ => ("", false),
     };
+    let confirm = matches!(state.overlay, Some(Overlay::Remove { .. }));
     let first = selected.saturating_sub(MOST - 1);
     let count = rows.len();
     let shown: Vec<(usize, Row)> = rows.into_iter().enumerate().skip(first).take(MOST).collect();
@@ -33,8 +34,21 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         .id("quick-input")
         .test_support()
         .role(Role::Dialog)
-        .aria_label(if typed { placeholder } else { "Open editors" })
-        .key_context(if typed { QUICK_INPUT } else { SWITCHER })
+        .aria_label(if typed {
+            placeholder
+        } else if confirm {
+            "Remove this review?"
+        } else {
+            "Open editors"
+        })
+        .key_context(if typed {
+            QUICK_INPUT
+        } else if confirm {
+            CONFIRM
+        } else {
+            SWITCHER
+        })
+        .when(confirm, |d| d.track_focus(&workbench.confirm))
         .absolute()
         .top(px(6.))
         .left(relative(0.5))
@@ -53,7 +67,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         .shadow_lg()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         // ⌃Tab's list picks the editor when Ctrl comes up, as VS Code's.
-        .when(!typed, |d| {
+        .when(!typed && !confirm, |d| {
             d.on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
                 if !event.modifiers.control && !event.modifiers.alt {
                     this.send(Action::Choose, cx);
@@ -74,7 +88,11 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                     .py(px(2.))
                     .text_size(px(11.5))
                     .text_color(color(MUTED))
-                    .child("Open editors, most recent first"),
+                    .child(if confirm {
+                        "Remove this review?"
+                    } else {
+                        "Open editors, most recent first"
+                    }),
             )
         })
         .child(
@@ -84,9 +102,17 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                 .children(shown.into_iter().map(|(i, row)| {
                     let picked = i == selected;
                     let keys = matches!(row.pick, crate::model::Pick::Command(_));
+                    // A review can be removed from the switcher, after asking.
+                    let removable = match &row.pick {
+                        crate::model::Pick::Review(name) => Some(name.clone()),
+                        _ => None,
+                    };
                     let icon = match &row.pick {
-                        crate::model::Pick::File(path) => Some(icons::file(path)),
-                        crate::model::Pick::Editor(_, crate::model::Tab::File(path)) => Some(icons::file(path)),
+                        crate::model::Pick::File(path) => Some(icons::file(path).into_any_element()),
+                        crate::model::Pick::Editor(_, crate::model::Tab::File(path)) => {
+                            Some(icons::file(path).into_any_element())
+                        }
+                        crate::model::Pick::Remove(_) => Some(icons::glyph("trash", DELETED).into_any_element()),
                         _ => None,
                     };
                     div()
@@ -128,6 +154,29 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                                 .when(keys, |d| d.flex().justify_end())
                                 .child(row.detail),
                         )
+                        .when_some(removable, |d, name| {
+                            let group = SharedString::from(format!("quick-row-{i}"));
+                            d.group(group.clone()).child(
+                                div()
+                                    .id(SharedString::from(format!("remove-review-{i}")))
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label(format!("Remove {name}"))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(20.))
+                                    .rounded(px(4.))
+                                    .when(!picked, |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+                                    .hover(|s| s.bg(alpha(0xFFFFFF, 0.1)))
+                                    .child(icons::glyph("trash", if picked { BRIGHT } else { ICON }))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.send(Action::AskRemove(name.clone()), cx)
+                                    })),
+                            )
+                        })
                 }))
                 .when(count == 0, |d| {
                     d.child(

@@ -19,6 +19,8 @@ struct Review {
     comments: Vec<Value>,
     context: Vec<Value>,
     seen: Vec<String>,
+    /// Reviews taken off with Remove Review.
+    removed: Vec<String>,
     next: u64,
     /// Calls made, as `METHOD path`, for tests to look at.
     calls: Vec<String>,
@@ -99,6 +101,7 @@ impl Fake {
                 comments,
                 context,
                 seen: Vec::new(),
+                removed: Vec::new(),
                 next: 5,
                 calls: Vec::new(),
             })),
@@ -126,17 +129,23 @@ impl Fake {
         };
         let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         match (method, route) {
-            ("GET", "/api/reviews") => ok(json!({
-                "host": "devbox", "version": "0.3.12",
-                "reviews": [
-                    { "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync", "pr": 42,
+            ("GET", "/api/reviews") => {
+                let reviews: Vec<Value> = [
+                    json!({ "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync", "pr": 42,
                       "title": "Retry failed copies", "branch": "retry", "base": "main", "open": 4,
-                      "comments": review.comments.iter().filter(|c| c["resolved"] != true).count() },
-                    { "name": "sync-41", "path": "/home/jeff/rb/sync-41", "repo": "acme/sync", "pr": 41,
-                      "title": "Faster scans", "branch": "scan", "base": "main", "open": 0, "comments": 0 },
-                ],
-            })),
-            ("GET", "/api/review") if param("r").as_deref() == Some("sync-42") => {
+                      "comments": review.comments.iter().filter(|c| c["resolved"] != true).count(),
+                      "new": review.comments.iter().filter(|c| fresh(c)).count() }),
+                    json!({ "name": "sync-41", "path": "/home/jeff/rb/sync-41", "repo": "acme/sync", "pr": 41,
+                      "title": "Faster scans", "branch": "scan", "base": "main", "open": 0, "comments": 0 }),
+                ]
+                .into_iter()
+                .filter(|r| !review.removed.iter().any(|n| r["name"] == *n))
+                .collect();
+                ok(json!({ "host": "devbox", "version": "0.3.12", "reviews": reviews }))
+            }
+            ("GET", "/api/review")
+                if param("r").as_deref() == Some("sync-42") && !review.removed.contains(&"sync-42".to_string()) =>
+            {
                 let mut tree: Vec<String> = review.head.keys().cloned().collect();
                 tree.push("src/old.rs".into());
                 tree.sort();
@@ -159,7 +168,12 @@ impl Fake {
                 ok(json!({
                     "review": { "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync",
                                 "pr": 42, "title": "Retry failed copies", "branch": "retry", "base": "main" },
-                    "files": files, "tree": tree, "comments": review.comments, "context": review.context,
+                    "files": files, "tree": tree, "context": review.context,
+                    "comments": review.comments.iter().map(|c| {
+                        let mut c = c.clone();
+                        c["new"] = json!(fresh(&c));
+                        c
+                    }).collect::<Vec<_>>(),
                 }))
             }
             ("GET", "/api/review") => Response {
@@ -216,9 +230,26 @@ impl Fake {
                 let id = body["id"].as_u64().unwrap_or(0);
                 for c in review.comments.iter_mut().filter(|c| c["id"] == id) {
                     c["verdict"] = body["verdict"].clone();
+                    c["acked"] = json!(messages(c));
                     c["resolved"] = json!(body["verdict"] == "dismissed");
                 }
                 ok(json!({ "id": id }))
+            }
+            ("POST", "/api/ack") => {
+                let id = body["id"].as_u64().unwrap_or(0);
+                for c in review.comments.iter_mut().filter(|c| c["id"] == id) {
+                    c["acked"] = if body["undo"] == true {
+                        Value::Null
+                    } else {
+                        json!(messages(c))
+                    };
+                }
+                ok(json!({ "id": id }))
+            }
+            ("POST", "/api/remove") => {
+                let name = body["review"].as_str().unwrap_or_default().to_string();
+                review.removed.push(name.clone());
+                ok(json!({ "removed": name }))
             }
             ("GET", "/api/self-review") => ok(json!({ "prompt": "Review your own change." })),
             ("POST", "/api/clear") => {
@@ -261,6 +292,21 @@ impl Transport for Fake {
         let response = self.answer("POST", &path, &body);
         Box::pin(async move { Ok(response) })
     }
+}
+
+/// The comment and its replies.
+fn messages(c: &Value) -> u64 {
+    1 + c["replies"].as_array().map_or(0, |r| r.len() as u64)
+}
+
+/// As rb decides it: open, someone other than jeff said the last word, and
+/// jeff hasn't acked it since.
+fn fresh(c: &Value) -> bool {
+    let last = c["replies"]
+        .as_array()
+        .and_then(|r| r.last())
+        .map_or(&c["author"], |r| &r["author"]);
+    c["resolved"] != true && last != "jeff" && c["acked"].as_u64().is_none_or(|n| n < messages(c))
 }
 
 fn decode(text: &str) -> String {

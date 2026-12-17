@@ -91,6 +91,7 @@ rb context add --kb "Retry policy"   # attach a Knowledge Base note (or --url, -
 rb context rm 3               # take something off
 rb comments                   # open comments, each on the line it belongs to now
 rb reply 3 Fixed in the next commit.
+rb ack 3                      # mark a thread read; it's new again when someone else answers
 rb resolve 3                  # and --undo to open it again
 rb pull                       # the open comments as one prompt for an agent
 

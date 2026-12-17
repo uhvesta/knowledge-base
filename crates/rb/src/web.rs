@@ -866,6 +866,13 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                 comments::reply(state, i, id, who, body["body"].as_str().unwrap_or_default().to_string())?;
                 Ok(json!({ "id": id }))
             }),
+            ("POST", "/api/ack") => change(shared, &body, |state, i| {
+                let id = body["id"].as_u64().ok_or_else(|| Error::new("Which comment?"))?;
+                let undo = body["undo"].as_bool().unwrap_or(false);
+                comments::ack(state, i, &[id], undo)?;
+                Ok(json!({ "id": id, "acked": !undo }))
+            }),
+            ("POST", "/api/remove") => remove(shared, &body),
             ("POST", "/api/resolve") => change(shared, &body, |state, i| {
                 let id = body["id"].as_u64().ok_or_else(|| Error::new("Which comment?"))?;
                 let resolved = body["resolved"].as_bool().unwrap_or(true);
@@ -987,6 +994,21 @@ fn change(
     Ok(Response::json(&answer))
 }
 
+/// Removes a review as `rb rm` does: a pull request's checkout and what rb
+/// fetched for it, or only rb's marks and comments for a repository of
+/// your own. The page asks first.
+fn remove(shared: &Shared, body: &Value) -> Result<Response, Error> {
+    let _held = shared.writing.lock().unwrap_or_else(|e| e.into_inner());
+    let store = shared.store();
+    let mut state = store.load()?;
+    let name = body["review"].as_str().ok_or_else(|| Error::new("Which review?"))?;
+    let i = index(&state, name)?;
+    review::remove(&store, &mut state, i)?;
+    store.save(&state)?;
+    shared.tell(&json!({ "review": name, "removed": true }));
+    Ok(Response::json(&json!({ "removed": name })))
+}
+
 fn index(state: &State, name: &str) -> Result<usize, Error> {
     state
         .reviews
@@ -1013,6 +1035,7 @@ fn reviews(shared: &Shared) -> Result<Response, Error> {
                 let mut about = review::about_at(r, snapshot.as_ref().map(|s| s.base.as_str()));
                 about["open"] = json!(snapshot.map(|s| s.changes.iter().filter(|c| !c.seen).count()));
                 about["comments"] = json!(r.comments.iter().filter(|c| !c.resolved).count());
+                about["new"] = json!(comments::new_count(r));
                 about
             })
             .collect()

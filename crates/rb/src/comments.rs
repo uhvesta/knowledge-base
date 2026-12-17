@@ -84,6 +84,7 @@ pub fn add(state: &mut State, i: usize, new: New) -> Result<u64, Error> {
         replies: Vec::new(),
         suggested: new.suggested,
         verdict: None,
+        acked: None,
     });
     Ok(id)
 }
@@ -123,10 +124,41 @@ pub fn judge(state: &mut State, i: usize, ids: &[u64], verdict: Option<Verdict>)
             )));
         }
         comment.verdict = verdict;
+        // Accepting or dismissing it answers it, as an ack does.
+        comment.acked = verdict.map(|_| messages(comment));
         // A dismissed comment folds away like a resolved one.
         comment.resolved = verdict == Some(Verdict::Dismissed);
     }
     Ok(ids.len())
+}
+
+/// Marks threads as read, so they stop counting as new until someone else
+/// answers them, or with `undo` counts them again.
+pub fn ack(state: &mut State, i: usize, ids: &[u64], undo: bool) -> Result<usize, Error> {
+    for id in ids {
+        let comment = find(&mut state.reviews[i], *id)?;
+        comment.acked = if undo { None } else { Some(messages(comment)) };
+    }
+    Ok(ids.len())
+}
+
+/// The comment and its replies.
+fn messages(c: &Comment) -> usize {
+    1 + c.replies.len()
+}
+
+/// Whether a thread is new to the reviewer, `me`: it's open, someone else
+/// said the last word, and the reviewer hasn't acked it since. Their own
+/// reply or an ack takes it off; an agent's reply or question puts it back.
+pub fn needs_you(c: &Comment, me: &str) -> bool {
+    let last = c.replies.last().map_or(&c.author, |r| &r.author);
+    !c.resolved && last != me && c.acked.is_none_or(|n| n < messages(c))
+}
+
+/// How many of a review's threads are new to its reviewer.
+pub fn new_count(review: &Review) -> usize {
+    let me = default_author(review);
+    review.comments.iter().filter(|c| needs_you(c, &me)).count()
 }
 
 /// Whether a comment goes to the agent with `rb pull`: the reviewer's own
@@ -173,6 +205,7 @@ pub fn pulled(review: &Review) -> Vec<Value> {
 }
 
 fn values(review: &Review, keep: impl Fn(&Comment) -> bool) -> Vec<Value> {
+    let me = default_author(review);
     let mut cache: std::collections::HashMap<(String, Side), Vec<String>> = Default::default();
     review
         .comments
@@ -191,6 +224,7 @@ fn values(review: &Review, keep: impl Fn(&Comment) -> bool) -> Vec<Value> {
                 value["from"] = json!(line.saturating_sub(span).max(1));
             }
             value["side"] = json!(c.side);
+            value["new"] = json!(needs_you(c, &me));
             if outdated {
                 value["outdated"] = json!(true);
             }
@@ -382,6 +416,7 @@ mod tests {
             replies: Vec::new(),
             suggested: false,
             verdict: None,
+            acked: None,
         }
     }
 
@@ -412,6 +447,33 @@ mod tests {
         own.verdict = Some(Verdict::Accepted);
         own.replies.clear();
         assert!(wanted(&own));
+    }
+
+    #[test]
+    fn a_thread_is_new_until_the_reviewer_answers_or_acks_it_and_again_when_someone_else_answers() {
+        let mut mine = comment(1, "x");
+        assert!(!needs_you(&mine, "me"), "my own comment isn't news to me");
+        mine.replies.push(reply("Claude"));
+        assert!(needs_you(&mine, "me"), "the agent answered");
+        mine.replies.push(reply("me"));
+        assert!(!needs_you(&mine, "me"), "I answered back");
+        mine.replies.push(reply("Claude"));
+        assert!(needs_you(&mine, "me"), "the agent answered my answer");
+        mine.acked = Some(messages(&mine));
+        assert!(!needs_you(&mine, "me"), "acked");
+        mine.replies.push(reply("Claude"));
+        assert!(needs_you(&mine, "me"), "a reply after the ack");
+        mine.resolved = true;
+        assert!(!needs_you(&mine, "me"), "resolved threads never count");
+
+        let mut theirs = Comment {
+            author: "Claude".into(),
+            suggested: true,
+            ..comment(1, "x")
+        };
+        assert!(needs_you(&theirs, "me"), "a self-review comment waits for me");
+        theirs.acked = Some(messages(&theirs));
+        assert!(!needs_you(&theirs, "me"));
     }
 
     fn lines(text: &str) -> Vec<String> {

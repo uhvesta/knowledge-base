@@ -54,6 +54,7 @@ const WORKBENCH: &str = "Workbench";
 const QUICK_INPUT: &str = "QuickInput";
 const COMPOSER: &str = "Composer";
 const SWITCHER: &str = "Switcher";
+const CONFIRM: &str = "Confirm";
 const FIND: &str = "Find";
 
 pub const TITLEBAR_HEIGHT: f32 = 35.;
@@ -125,6 +126,9 @@ pub fn init(mac: bool, cx: &mut App) {
         KeyBinding::new("up", SelectUp, Some(SWITCHER)),
         KeyBinding::new("down", SelectDown, Some(SWITCHER)),
         KeyBinding::new("enter", Choose, Some(SWITCHER)),
+        KeyBinding::new("up", SelectUp, Some(CONFIRM)),
+        KeyBinding::new("down", SelectDown, Some(CONFIRM)),
+        KeyBinding::new("enter", Choose, Some(CONFIRM)),
         KeyBinding::new(p("enter"), SendComment, Some(COMPOSER)),
         KeyBinding::new("escape", Dismiss, Some(COMPOSER)),
         KeyBinding::new(p("f"), Find, Some(WORKBENCH)),
@@ -184,6 +188,8 @@ type Found = (usize, String, String, i64);
 pub struct Workbench {
     store: LocalStore<Watched>,
     focus: FocusHandle,
+    /// The question asked before a review is removed.
+    confirm: FocusHandle,
     /// The quick input's field.
     query: Entity<InputState>,
     /// The find bar's field.
@@ -268,6 +274,7 @@ impl Workbench {
         Workbench {
             store,
             focus,
+            confirm: cx.focus_handle(),
             query,
             find,
             find_shown: false,
@@ -350,10 +357,18 @@ impl Workbench {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The quick input: cleared and focused as it opens.
         let kind = self.read(|s| s.overlay.as_ref().map(std::mem::discriminant));
-        let typed = self.read(|s| !matches!(s.overlay, Some(Overlay::Editors { .. }) | None));
+        let typed = self.read(|s| {
+            !matches!(
+                s.overlay,
+                Some(Overlay::Editors { .. }) | Some(Overlay::Remove { .. }) | None
+            )
+        });
+        let confirm = self.read(|s| matches!(s.overlay, Some(Overlay::Remove { .. })));
         if kind != self.overlay_kind {
             self.overlay_kind = kind;
-            if kind.is_some() && typed {
+            if confirm {
+                self.confirm.focus(window, cx);
+            } else if kind.is_some() && typed {
                 self.query.update(cx, |q, cx| {
                     q.set_value("", window, cx);
                     q.focus(window, cx);
@@ -706,6 +721,7 @@ impl Workbench {
         let branch = detail.and_then(|d| d.review.branch.clone());
         let changed = detail.map_or(0, |d| d.files.len());
         let comments = state.open_comments();
+        let new = state.new_comments();
         let host = match &state.reviews {
             Some(Ok(r)) if !r.host.is_empty() => Some(r.host.clone()),
             _ => None,
@@ -768,7 +784,11 @@ impl Workbench {
                 item(
                     "status-comments",
                     Some("comment"),
-                    crate::model::plural(comments, "open comment"),
+                    if new > 0 {
+                        format!("{new} new · {}", crate::model::plural(comments, "open comment"))
+                    } else {
+                        crate::model::plural(comments, "open comment")
+                    },
                 )
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Run(Command::CopyPrompt), cx))),

@@ -344,3 +344,57 @@ fn scores_prefer_runs_and_word_starts() {
     assert!(score("xyz", "src/sync.rs").is_none());
     assert_eq!(score("", "anything"), Some(0));
 }
+
+#[test]
+fn a_thread_is_new_until_you_ack_or_answer_it() {
+    let (fake, mut store) = open();
+    // Claude answered jeff's first comment, and its self-review waits on
+    // him; his own question on sync.rs and the resolved one aren't news.
+    assert_eq!(store.state().new_comments(), 2);
+    store.send(Action::Ack(1, false), |_| {});
+    store.receive_matching("Written", |a| matches!(a, Action::Written(Ok(()))), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    assert!(fake.calls().contains(&"POST /api/ack".to_string()));
+    assert_eq!(store.state().new_comments(), 1);
+    // Accepting the self-review comment answers it too.
+    store.send(Action::Judge(2, Some(Verdict::Accepted)), |_| {});
+    store.receive_matching("Written", |a| matches!(a, Action::Written(Ok(()))), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    assert_eq!(store.state().new_comments(), 0);
+    store.send(Action::Ack(1, true), |_| {});
+    store.receive_matching("Written", |a| matches!(a, Action::Written(Ok(()))), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    assert_eq!(store.state().new_comments(), 1, "undo counts it again");
+}
+
+#[test]
+fn removing_a_review_asks_first_then_opens_the_next() {
+    let (fake, mut store) = open();
+    store.send(Action::Run(Command::RemoveReview), |s| {
+        s.overlay = Some(Overlay::Remove {
+            review: "sync-42".into(),
+            selected: 1,
+        })
+    });
+    let rows = store.state().rows();
+    assert_eq!(rows[0].label, "Remove #42 Retry failed copies");
+    assert_eq!(rows[0].detail, "Deletes its folder, with any changes you made in it");
+    // Enter alone keeps it.
+    store.send(Action::Choose, |s| s.overlay = None);
+    assert!(!fake.calls().contains(&"POST /api/remove".to_string()));
+
+    store.send(Action::AskRemove("sync-42".into()), |_| {});
+    store.send(Action::Move(-1), |_| {});
+    store.send(Action::Choose, |s| s.overlay = None);
+    store.receive_matching(
+        "Removed",
+        |a| matches!(a, Action::Removed(_, Ok(()))),
+        |s| {
+            s.notice = Some("Removed #42 Retry failed copies.".into());
+        },
+    );
+    assert!(fake.calls().contains(&"POST /api/remove".to_string()));
+    assert_eq!(store.state().review, None);
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    assert_eq!(store.state().review.as_deref(), Some("sync-41"));
+}

@@ -54,6 +54,16 @@ function decoration(file, review) {
   };
 }
 
+/**
+ * A comment thread's context value, which picks its buttons: rbOpen,
+ * rbResolved or rbSuggested (a self-review waiting for Accept or
+ * Dismiss), then rbNew when someone else answered since you last did.
+ */
+function threadContext(c) {
+  const state = c.resolved ? "rbResolved" : c.suggested && !c.verdict ? "rbSuggested" : "rbOpen";
+  return c.new ? `${state} rbNew` : state;
+}
+
 /** The status bar's words for a review. */
 function summary(state) {
   if (!state.review) return null;
@@ -72,4 +82,4 @@ function changedPaths(before, after) {
   return [...out];
 }
 
-module.exports = { parse, decoration, summary, changedPaths, LETTER };
+module.exports = { parse, decoration, summary, changedPaths, threadContext, LETTER };

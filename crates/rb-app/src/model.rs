@@ -59,6 +59,9 @@ pub enum Overlay {
     Reviews { query: String, selected: usize },
     /// ⌃Tab: the open editors, most recent first.
     Editors { selected: usize },
+    /// Asks before a review is removed, since a pull request's checkout goes
+    /// with any changes made in it.
+    Remove { review: String, selected: usize },
 }
 
 /// A comment or reply being written.
@@ -91,6 +94,7 @@ pub enum Command {
     CopySelfReview,
     Refresh,
     Find,
+    RemoveReview,
 }
 
 impl Command {
@@ -109,6 +113,7 @@ impl Command {
         Command::CopySelfReview,
         Command::Refresh,
         Command::Find,
+        Command::RemoveReview,
     ];
 
     pub fn label(self) -> &'static str {
@@ -127,6 +132,7 @@ impl Command {
             Command::CopySelfReview => "Copy Self-Review Prompt",
             Command::Refresh => "Refresh",
             Command::Find => "Find in File",
+            Command::RemoveReview => "Remove This Review…",
         }
     }
 
@@ -281,6 +287,9 @@ impl State {
                             if let Some(open) = r.open.filter(|n| *n > 0) {
                                 bits.push(format!("{open} to look at"));
                             }
+                            if r.new > 0 {
+                                bits.push(format!("{} new", r.new));
+                            }
                             if r.comments > 0 {
                                 bits.push(plural(r.comments, "comment"));
                             }
@@ -289,6 +298,25 @@ impl State {
                         pick: Pick::Review(r.name.clone()),
                     })
                     .collect()
+            }
+            Some(Overlay::Remove { review, .. }) => {
+                let row = self.review_row(review);
+                vec![
+                    Row {
+                        label: format!("Remove {}", row.map_or_else(|| review.clone(), |r| r.label())),
+                        detail: if row.is_some_and(|r| r.local) {
+                            "Only rb's marks and comments go; your files stay".into()
+                        } else {
+                            "Deletes its folder, with any changes you made in it".into()
+                        },
+                        pick: Pick::Remove(review.clone()),
+                    },
+                    Row {
+                        label: "Cancel".into(),
+                        detail: String::new(),
+                        pick: Pick::Cancel,
+                    },
+                ]
             }
             Some(Overlay::Editors { .. }) => self
                 .editors()
@@ -315,9 +343,23 @@ impl State {
             Some(Overlay::Commands { selected, .. })
             | Some(Overlay::Files { selected, .. })
             | Some(Overlay::Reviews { selected, .. })
-            | Some(Overlay::Editors { selected }) => *selected,
+            | Some(Overlay::Editors { selected })
+            | Some(Overlay::Remove { selected, .. }) => *selected,
             None => 0,
         }
+    }
+
+    /// The switcher's row for a review.
+    pub fn review_row(&self, name: &str) -> Option<&crate::api::ReviewRow> {
+        match &self.reviews {
+            Some(Ok(r)) => r.reviews.iter().find(|r| r.name == name),
+            _ => None,
+        }
+    }
+
+    /// Threads someone else answered since you last did, or acked.
+    pub fn new_comments(&self) -> usize {
+        self.detail().map_or(0, |d| d.comments.iter().filter(|c| c.new).count())
     }
 
     pub fn open_comments(&self) -> usize {
@@ -367,6 +409,8 @@ pub enum Pick {
     File(String),
     Review(String),
     Editor(usize, Tab),
+    Remove(String),
+    Cancel,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -431,6 +475,13 @@ pub enum Action {
     Resolve(u64, bool),
     /// Accept or dismiss a comment from a self-review, or take the call back.
     Judge(u64, Option<Verdict>),
+    /// Marks a thread as read, or as new again.
+    Ack(u64, bool),
+    /// Asks before removing a review.
+    AskRemove(String),
+    /// Removes a review, once asked.
+    RemoveReview(String),
+    Removed(String, Result<(), String>),
     MarkSeen(Vec<String>, bool),
     AttachNote {
         title: String,
@@ -610,6 +661,10 @@ impl Editor {
             }
             Command::Refresh => self.reduce(state, Action::Load),
             Command::Find => self.reduce(state, Action::ShowFind),
+            Command::RemoveReview => match state.review.clone() {
+                Some(name) => self.reduce(state, Action::AskRemove(name)),
+                None => Effect::none(),
+            },
         }
     }
 }
@@ -879,7 +934,8 @@ impl Reducer for Editor {
                     Overlay::Commands { selected, .. }
                     | Overlay::Files { selected, .. }
                     | Overlay::Reviews { selected, .. }
-                    | Overlay::Editors { selected },
+                    | Overlay::Editors { selected }
+                    | Overlay::Remove { selected, .. },
                 ) = &mut state.overlay
                     && count > 0
                 {
@@ -901,6 +957,8 @@ impl Reducer for Editor {
                     Pick::Command(command) => self.run(state, command),
                     Pick::File(path) => self.open(state, Tab::File(path)),
                     Pick::Review(name) => self.reduce(state, Action::OpenReview(name)),
+                    Pick::Remove(name) => self.reduce(state, Action::RemoveReview(name)),
+                    Pick::Cancel => Effect::none(),
                     Pick::Editor(pane, tab) => {
                         let index = state
                             .panes
@@ -1018,6 +1076,42 @@ impl Reducer for Editor {
             }
             Action::Resolve(id, resolved) => self.write(state, Write::Resolve { id, resolved }),
             Action::Judge(id, verdict) => self.write(state, Write::Judge { id, verdict }),
+            Action::Ack(id, undo) => self.write(state, Write::Ack { id, undo }),
+            Action::AskRemove(review) => {
+                // Cancel is picked to start with, so Enter alone keeps it.
+                state.overlay = Some(Overlay::Remove { review, selected: 1 });
+                Effect::none()
+            }
+            Action::RemoveReview(name) => {
+                state.overlay = None;
+                let api = self.api.clone();
+                Effect::future(async move {
+                    let done = api.write(&name, &Write::RemoveReview).await.map(|_| ());
+                    Action::Removed(name, done)
+                })
+            }
+            Action::Removed(name, result) => {
+                match result {
+                    Ok(()) => {
+                        let label = state.review_row(&name).map_or_else(|| name.clone(), |r| r.label());
+                        state.notice = Some(format!("Removed {label}."));
+                        if state.review.as_deref() == Some(name.as_str()) {
+                            // The next review opens once the list comes back.
+                            state.review = None;
+                            state.detail = None;
+                            state.texts.clear();
+                            state.panes = vec![Pane::default()];
+                            state.focused = 0;
+                            state.recent.clear();
+                            state.composer = None;
+                            state.open_folders.clear();
+                            state.find = None;
+                        }
+                    }
+                    Err(error) => state.notice = Some(error),
+                }
+                self.load_reviews()
+            }
             Action::MarkSeen(paths, undo) => self.write(state, Write::Clear { paths, undo }),
             Action::AttachNote { title, body } => self.write(
                 state,

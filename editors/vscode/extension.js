@@ -59,8 +59,16 @@ class Folder {
     this.said = said;
     this.threads.forEach((t) => t.dispose());
     this.threads = [];
-    if (!said) return;
-    for (const c of JSON.parse(said).comments) {
+    this.fresh = 0;
+    if (!said) {
+      this.ext.status();
+      return;
+    }
+    const all = JSON.parse(said).comments;
+    // Threads someone else answered since you last did, or acked.
+    this.fresh = all.filter((c) => c.new).length;
+    this.ext.status();
+    for (const c of all) {
       const file = vscode.Uri.file(path.join(review.path, c.path));
       const uri = c.side === "base" ? baseUri(file, review) : file;
       const line = Math.max(0, c.line - 1);
@@ -76,9 +84,9 @@ class Folder {
       ]);
       thread.rb = { id: c.id, review: review.path };
       const verdict = c.suggested ? `Self-review: ${c.verdict || "waiting for you"}` : undefined;
-      thread.label = [verdict, c.outdated ? "Its line has changed" : undefined].filter(Boolean).join(" · ") || undefined;
+      thread.label = [c.new ? "New" : undefined, verdict, c.outdated ? "Its line has changed" : undefined].filter(Boolean).join(" · ") || undefined;
       thread.canReply = true;
-      thread.contextValue = c.resolved ? "rbResolved" : c.suggested && !c.verdict ? "rbSuggested" : "rbOpen";
+      thread.contextValue = lib.threadContext(c);
       if (vscode.CommentThreadState) thread.state = c.resolved ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
       thread.collapsibleState = c.resolved ? vscode.CommentThreadCollapsibleState.Collapsed : vscode.CommentThreadCollapsibleState.Expanded;
       this.threads.push(thread);
@@ -191,6 +199,7 @@ class Extension {
     command("reviewBase.refresh", () => this.refreshAll());
     command("reviewBase.comment", (reply) => this.comment(reply));
     command("reviewBase.resolve", (thread) => this.resolve(thread, true));
+    command("reviewBase.ack", (thread) => this.ack(thread));
     command("reviewBase.reopen", (thread) => this.resolve(thread, false));
     command("reviewBase.copyPrompt", () => this.copyPrompt());
     command("reviewBase.accept", (thread) => this.judge(thread, "accept"));
@@ -295,6 +304,17 @@ class Extension {
     await this.refreshComments(thread.rb.review);
   }
 
+  /** Marks a thread as read, so it stops counting as new until someone else answers. */
+  async ack(thread) {
+    if (!thread || !thread.rb) return;
+    try {
+      await rb(["ack", String(thread.rb.id), "--in", thread.rb.review], thread.rb.review);
+    } catch (err) {
+      return failed(err);
+    }
+    await this.refreshComments(thread.rb.review);
+  }
+
   /** Accepts or dismisses a comment an agent left in a self-review. */
   async judge(thread, verb) {
     if (!thread || !thread.rb) return;
@@ -316,7 +336,8 @@ class Extension {
     if (!reviewing.length) return this.bar.hide();
     const files = reviewing.reduce((n, f) => n + f.state.files.size, 0);
     const words = lib.summary({ review: true, files: { size: files } });
-    this.bar.text = `$(git-pull-request) ${words}`;
+    const fresh = reviewing.reduce((n, f) => n + (f.fresh || 0), 0);
+    this.bar.text = `$(git-pull-request) ${words}` + (fresh ? ` $(comment) ${fresh} new` : "");
     this.bar.tooltip = reviewing.map((f) => f.state.review.name + (f.state.review.title ? `: ${f.state.review.title}` : "")).join("\n");
     this.bar.show();
   }

@@ -27,6 +27,8 @@ pub struct ReviewRow {
     pub open: Option<usize>,
     /// Open comments.
     pub comments: usize,
+    /// Threads someone else answered since the reviewer last did.
+    pub new: usize,
 }
 
 impl ReviewRow {
@@ -122,6 +124,9 @@ pub struct Comment {
     pub verdict: Option<Verdict>,
     /// The lines it was on are gone.
     pub outdated: bool,
+    /// Someone else said the last word, and the reviewer hasn't answered
+    /// or acked it since.
+    pub new: bool,
 }
 
 impl Comment {
@@ -266,6 +271,13 @@ pub enum Write {
     RemoveContext {
         id: u64,
     },
+    /// Marks a thread as read, or as new again.
+    Ack {
+        id: u64,
+        undo: bool,
+    },
+    /// Takes the review off, as `rb rm` does.
+    RemoveReview,
 }
 
 impl Write {
@@ -306,6 +318,8 @@ impl Write {
                 json!({ "review": review, "kind": kind, "target": target, "title": title, "body": body }),
             ),
             Write::RemoveContext { id } => ("/api/context/remove", json!({ "review": review, "id": id })),
+            Write::Ack { id, undo } => ("/api/ack", json!({ "review": review, "id": id, "undo": undo })),
+            Write::RemoveReview => ("/api/remove", json!({ "review": review })),
         }
     }
 }

@@ -70,11 +70,13 @@ require("neo-tree").setup({
 | `:Rb comment text` | Comment on the cursor's line |
 | `:Rb comments` | Open comments, in the quickfix list |
 | `:Rb reply 3 text` | Reply to comment 3 |
+| `:Rb ack 3` | Mark thread 3 as read until someone else answers it |
 | `:Rb resolve 3` | Resolve comment 3; `:Rb reopen 3` opens it again |
 | `:Rb pull` | Copy the open comments as one prompt for an agent |
 
 Open comments, an agent's included, show under their lines with a ◆ in
-the sign column. They're the same comments as `rb comments` and `rb web`;
+the sign column, or a ● with "new" when someone else answered since you
+last did, until you reply or `:Rb ack` it. They're the same comments as `rb comments` and `rb web`;
 `comments = false` in `setup()` hides them.
 
 `require("review-base").status(path)` returns `"modified"`, `"added"`,

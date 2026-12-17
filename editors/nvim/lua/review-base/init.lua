@@ -41,6 +41,7 @@ local function set_highlights()
   set("RbRenamed", { link = "RbModified" })
   set("RbCommentAuthor", { link = "Title" })
   set("RbComment", { link = "Comment" })
+  set("RbCommentNew", { link = "DiagnosticInfo" })
 end
 
 M.highlight = {
@@ -177,10 +178,18 @@ function M.draw(buf)
           })
         end
       end
-      local lead = ("#%d %s:"):format(c.id, c.author)
+      local notes = {}
+      local waiting = c.suggested == true and c.verdict == nil
       if c.suggested == true then
-        local verdict = c.verdict or "waiting for you, :Rb accept or :Rb dismiss"
-        lead = ("#%d %s (self-review, %s):"):format(c.id, c.author, verdict)
+        table.insert(notes, "self-review, " .. (c.verdict or "waiting for you, :Rb accept or :Rb dismiss"))
+      end
+      -- Someone else answered since you last did: new until you answer or ack it.
+      if c.new == true and not waiting then
+        table.insert(notes, ("new, :Rb ack %d"):format(c.id))
+      end
+      local lead = ("#%d %s:"):format(c.id, c.author)
+      if #notes > 0 then
+        lead = ("#%d %s (%s):"):format(c.id, c.author, table.concat(notes, ", "))
       end
       add(lead, c.body)
       for _, r in ipairs(c.replies or {}) do
@@ -191,8 +200,8 @@ function M.draw(buf)
       end
       pcall(vim.api.nvim_buf_set_extmark, buf, ns, math.max(0, math.min(c.line, count) - 1), 0, {
         virt_lines = lines,
-        sign_text = "◆",
-        sign_hl_group = "RbCommentAuthor",
+        sign_text = c.new == true and "●" or "◆",
+        sign_hl_group = c.new == true and "RbCommentNew" or "RbCommentAuthor",
       })
     end
   end
@@ -434,7 +443,7 @@ local function arg_paths(args)
   return paths
 end
 
---- `:Rb {pr|local|status|clear|undo|diff|ls|rm|refresh} ...`
+--- `:Rb {pr|local|status|clear|undo|diff|ls|rm|refresh|ack} ...`
 function M.command(opts)
   local args = vim.deepcopy(opts.fargs)
   local sub = table.remove(args, 1) or "status"
@@ -506,6 +515,11 @@ function M.command(opts)
       table.insert(cmd, "--undo")
     end
     run(vim.list_extend(cmd, args))
+  elseif sub == "ack" then
+    if #args == 0 then
+      return notify("Which comment? :Rb ack 3", vim.log.levels.WARN)
+    end
+    run(vim.list_extend({ "ack" }, args))
   elseif sub == "accept" or sub == "dismiss" then
     if #args == 0 then
       return notify("Which comment? :Rb " .. sub .. " 3", vim.log.levels.WARN)
@@ -527,7 +541,7 @@ function M.command(opts)
       local items = {}
       for _, c in ipairs(comments) do
         if c.resolved ~= true then
-          local text = ("#%d %s: %s"):format(c.id, c.author, (c.body:gsub("\n.*", " …")))
+          local text = ("#%d %s%s: %s"):format(c.id, c.author, c.new == true and " (new)" or "", (c.body:gsub("\n.*", " …")))
           if c.side == "base" then
             text = text .. " (on the base)"
           end
@@ -539,7 +553,7 @@ function M.command(opts)
     end)
   else
     notify(
-      "Rb doesn't know " .. sub .. ". Try pr, local, status, clear, undo, diff, ls, rm, comment, comments, reply, resolve, accept, dismiss, self-review, pull.",
+      "Rb doesn't know " .. sub .. ". Try pr, local, status, clear, undo, diff, ls, rm, comment, comments, reply, ack, resolve, accept, dismiss, self-review, pull.",
       vim.log.levels.WARN
     )
   end

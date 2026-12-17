@@ -185,7 +185,7 @@ test("comments show under their lines, and the editor's comment box adds, answer
   execFileSync(RB, ["local", "--base", "main"], { cwd: repo });
   execFileSync(RB, ["comment", "a.txt:2", "--as", "Claude Code", "Why upper case?"], { cwd: repo });
 
-  const { vscode, registered } = fakeVscode(repo, { rbPath: RB, refreshSeconds: 0 });
+  const { vscode, registered, bar } = fakeVscode(repo, { rbPath: RB, refreshSeconds: 0 });
   require.cache.vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
   delete require.cache[require.resolve("../extension")];
   const extension = require("../extension");
@@ -200,7 +200,17 @@ test("comments show under their lines, and the editor's comment box adds, answer
   assert.strictEqual(thread.range.start.line, 1);
   assert.strictEqual(thread.comments[0].author.name, "Claude Code");
   assert.strictEqual(thread.comments[0].body.value, "Why upper case?");
-  assert.strictEqual(thread.contextValue, "rbOpen");
+  // Claude's comment is new to you until you answer or ack it.
+  assert.strictEqual(thread.contextValue, "rbOpen rbNew");
+  assert.strictEqual(thread.label, "New");
+  assert.match(bar.text, /\$\(comment\) 1 new$/);
+  await registered.commands["reviewBase.ack"](thread);
+  assert.strictEqual(registered.error, undefined);
+  assert.strictEqual(live()[0].contextValue, "rbOpen");
+  assert.doesNotMatch(bar.text, /new/);
+  execFileSync(RB, ["ack", "1", "--undo"], { cwd: repo });
+  await registered.commands["reviewBase.refresh"]();
+  assert.strictEqual(live()[0].contextValue, "rbOpen rbNew");
 
   // Any line of a file in the review can take a comment; others can't.
   const doc = (p) => ({ uri: vscode.Uri.file(p), lineCount: 3 });
@@ -239,8 +249,8 @@ test("comments show under their lines, and the editor's comment box adds, answer
   execFileSync(RB, ["comment", "a.txt:3", "--self-review", "--as", "Claude Code", "Is three right?"], { cwd: repo });
   await registered.commands["reviewBase.refresh"]();
   const own = live().find((t) => t.comments[0].body.value === "Is three right?");
-  assert.strictEqual(own.contextValue, "rbSuggested");
-  assert.strictEqual(own.label, "Self-review: waiting for you");
+  assert.strictEqual(own.contextValue, "rbSuggested rbNew");
+  assert.strictEqual(own.label, "New · Self-review: waiting for you");
   await registered.commands["reviewBase.accept"](own);
   const accepted = live().find((t) => t.comments[0].body.value === "Is three right?");
   assert.strictEqual(accepted.contextValue, "rbOpen");

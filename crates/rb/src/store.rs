@@ -135,6 +135,10 @@ pub struct Comment {
     /// What the reviewer made of a self-review comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
+    /// How many messages the thread held, the comment and its replies,
+    /// when the reviewer acked it, so a later reply makes it new again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acked: Option<usize>,
 }
 
 /// The reviewer's call on a comment an agent left in a self-review.

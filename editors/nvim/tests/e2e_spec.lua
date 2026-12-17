@@ -54,7 +54,12 @@ local function shown()
   end
   return out
 end
-check("#1 Claude Code: Why a new file?", shown()[1], "the agent's comment under its line")
+check("#1 Claude Code (new, :Rb ack 1): Why a new file?", shown()[1], "the agent's comment under its line, new to you")
+vim.cmd("Rb ack 1")
+vim.wait(10000, function()
+  return shown()[1] == "#1 Claude Code: Why a new file?"
+end)
+check("#1 Claude Code: Why a new file?", shown()[1], ":Rb ack")
 vim.cmd("Rb comment It holds c.")
 vim.wait(10000, function()
   return #shown() == 2

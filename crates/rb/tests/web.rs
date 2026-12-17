@@ -548,6 +548,16 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
             .contains("> Ada: Return a constant?\n> Ada: Yes.")
     );
 
+    // A thread is new to the reviewer once someone else answers it, until
+    // they ack it.
+    let new = |server: &Server| server.get("/api/review?r=widgets")["comments"][0]["new"].clone();
+    assert_eq!(new(&server), false, "Ada said the last word");
+    world.rb(&repo, &["reply", "1", "Done", "--as", "Claude"]);
+    assert_eq!(new(&server), true);
+    assert_eq!(server.get("/api/reviews")["reviews"][0]["new"], 1);
+    server.post("/api/ack", json!({ "review": "widgets", "id": 1 }));
+    assert_eq!(new(&server), false);
+
     let cleared = server.post("/api/clear", json!({ "review": "widgets", "paths": ["src/lib.rs"] }));
     assert_eq!(cleared["cleared"], 1);
     let status = world.json(&repo, &["status"]);
@@ -620,6 +630,15 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
         server.text("/api/file?r=widgets&p=src/new.rs&side=head"),
         "fn new() { /* more, and more */ }\n"
     );
+
+    // Removing a review of your own repository takes rb's marks and leaves
+    // the files.
+    assert_eq!(
+        server.post("/api/remove", json!({ "review": "widgets" }))["removed"],
+        "widgets"
+    );
+    assert!(server.get("/api/reviews")["reviews"].as_array().unwrap().is_empty());
+    assert!(repo.join("src/new.rs").exists());
 }
 
 #[test]

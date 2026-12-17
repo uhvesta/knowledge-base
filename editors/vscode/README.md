@@ -15,6 +15,8 @@ It needs the `rb` command (see [review-base](../../crates/rb/README.md)).
 - **Comments**: rb's comments show under their lines, an agent's
   included. Click the gutter beside a line to add one; reply and resolve in
   the thread. They're the same comments as `rb comments` and `rb web`.
+  A thread someone else answered since you last did says **New**, and the
+  status bar counts them; reply or press **Ack** (the eye) to mark it read.
 
 The Source Control view lists the files left to review, deletions struck
 through, and the gutter shows each file's changes against the base.

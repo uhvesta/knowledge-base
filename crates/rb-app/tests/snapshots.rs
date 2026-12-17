@@ -332,6 +332,11 @@ fn screens() {
     screen.act(|window, cx| window.press("cmd-r", cx));
     screen.until("the reviews", |window, _| window.try_find("quick-row-1").is_some());
     screen.shoot(&mut snapshots, "reviews");
+    // Its trash button asks before the review goes.
+    screen.act(|window, cx| window.click("remove-review-0", cx));
+    screen.settle();
+    assert!(screen.state(|s| matches!(s.overlay, Some(rb_app::model::Overlay::Remove { .. }))));
+    screen.shoot(&mut snapshots, "remove");
     screen.act(|window, cx| window.press("escape", cx));
 
     // ⌃` opens a shell in the review's folder on the right, with --terminal.
