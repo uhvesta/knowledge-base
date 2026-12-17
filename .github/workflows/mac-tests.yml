@@ -23,3 +23,34 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  full:
+    name: rb web --full on a Mac
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci --prefix crates/rb/web
+      - run: cargo build -p review-base --locked
+      - name: rb web --full, downloading code-server, in Chrome
+        run: |
+          scripts/package.sh vscode
+          RB=$PWD/target/debug/rb RB_VSIX=$PWD/dist/review-base.vsix CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" OUT=$PWD/target/rb-web node crates/rb/web/test/full.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rb-web-full-mac
+          path: target/rb-web
+      - name: The screenshots, as text, for reading from the log
+        if: always()
+        run: |
+          shopt -s nullglob
+          for f in target/rb-web/*.png; do
+            echo "::group::$(basename "$f")"
+            base64 -b 60000 -i "$f" | sed "s|^|SCREEN $(basename "$f") |"
+            echo "::endgroup::"
+          done

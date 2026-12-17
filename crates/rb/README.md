@@ -190,13 +190,17 @@ files, `c` comments on the cursor's line, `x` clears the file, `i`, `s` and
 
 `rb web --full` serves VS Code itself in the browser, with the rb extension
 in it: the same colours in the explorer, diffs against the base and comments
-as your own VS Code, plus search, a terminal and your themes. It runs
-[openvscode-server](https://github.com/gitpod-io/openvscode-server), the
-open-source VS Code server, which rb downloads once into `~/.rb/openvscode`
-(about 75 MB) and checks against the SHA-256 it was built with. It listens
-at http://localhost:7421, so it can run beside the light page.
+as your own VS Code, plus search, a terminal and your themes. On Linux it
+runs [openvscode-server](https://github.com/gitpod-io/openvscode-server)
+(MIT), the open-source VS Code server, about 75 MB; on a Mac, which that
+isn't built for, it runs Coder's
+[code-server](https://github.com/coder/code-server) (MIT), the same VS Code
+with Node included, about 220 MB. rb downloads it once into `~/.rb/openvscode`
+and checks it against the SHA-256 it was built with. It listens at
+http://localhost:7421, so it can run beside the light page. On a Mac,
+code-server listens on a socket only you can open, and rb answers the port
+in front of it.
 
-openvscode-server is built for Linux only, so on a Mac use it with `--ssh`:
 `rb web --full --ssh devbox` runs it on devbox and forwards it here. It
 works in cmux the same way as `rb web`.
 

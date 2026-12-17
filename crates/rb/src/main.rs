@@ -275,9 +275,8 @@ enum Command {
         #[arg(long)]
         port: Option<u16>,
         /// The whole of VS Code in the browser, with rb's extension, instead
-        /// of rb web's light page. It runs openvscode-server, the
-        /// open-source VS Code server, which rb downloads once (about 75 MB,
-        /// Linux only; from a Mac, use it with --ssh).
+        /// of rb web's light page. rb downloads VS Code's server once:
+        /// openvscode-server on Linux, code-server on a Mac.
         #[arg(long, conflicts_with = "token")]
         full: bool,
         /// rb web's earlier page, built on Monaco, instead of the editor

@@ -1,4 +1,5 @@
-// `rb web --full` for real: rb downloads openvscode-server, checks it,
+// `rb web --full` for real: rb downloads VS Code's server (openvscode-server
+// on Linux, code-server on a Mac), checks it,
 // installs the rb extension from RB_VSIX and serves VS Code for a review,
 // which this opens in Chrome. Saves screenshots in $OUT as full-*.png.
 //
