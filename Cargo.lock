@@ -6464,6 +6464,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "review-base-app"
+version = "0.2.1"
+dependencies = [
+ "gpui-kit",
+ "image",
+ "jiff 0.2.46",
+ "knowledge-base-app",
+ "knowledge-base-core",
+ "serde",
+ "serde_json",
+ "similar",
+ "tca-rust",
+ "tokio",
+]
+
+[[package]]
 name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"

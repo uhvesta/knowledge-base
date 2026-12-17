@@ -1,0 +1,258 @@
+//! A review in memory that answers as `rb web` does, for tests and for
+//! drawing the screens.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use kb_app::backend::Reply;
+use kb_app::remote::{Response, Transport};
+use serde_json::{Value, json};
+
+#[derive(Clone)]
+pub struct Fake {
+    state: Arc<Mutex<Review>>,
+}
+
+struct Review {
+    head: BTreeMap<String, String>,
+    base: BTreeMap<String, String>,
+    comments: Vec<Value>,
+    context: Vec<Value>,
+    seen: Vec<String>,
+    next: u64,
+    /// Calls made, as `METHOD path`, for tests to look at.
+    calls: Vec<String>,
+}
+
+const AT: u64 = 1_765_900_000;
+
+impl Default for Fake {
+    fn default() -> Self {
+        Fake::new()
+    }
+}
+
+impl Fake {
+    pub fn new() -> Fake {
+        let base: BTreeMap<String, String> = [
+            ("README.md", "# Sync\n\nKeeps two folders the same.\n"),
+            (
+                "src/sync.rs",
+                "use std::time::Duration;\n\n/// Copies what changed.\npub fn sync(from: &str, to: &str) -> Result<(), String> {\n    let changes = scan(from)?;\n    for change in changes {\n        copy(&change, to)?;\n    }\n    Ok(())\n}\n\nfn scan(dir: &str) -> Result<Vec<String>, String> {\n    Ok(vec![dir.to_string()])\n}\n\nfn copy(path: &str, to: &str) -> Result<(), String> {\n    let _ = (path, to);\n    Ok(())\n}\n",
+            ),
+            ("src/old.rs", "// Gone in this change.\npub fn old() {}\n"),
+            ("src/lib.rs", "pub mod sync;\npub mod old;\n"),
+            ("Cargo.toml", "[package]\nname = \"sync\"\nversion = \"0.1.0\"\n"),
+        ]
+        .into_iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect();
+        let mut head = base.clone();
+        head.remove("src/old.rs");
+        head.insert(
+            "src/sync.rs".into(),
+            "use std::time::Duration;\n\nuse crate::retry::retry;\n\n/// Copies what changed, trying each copy again when it fails.\npub fn sync(from: &str, to: &str) -> Result<(), String> {\n    let changes = scan(from)?;\n    for change in changes {\n        retry(3, Duration::from_millis(200), || copy(&change, to))?;\n    }\n    Ok(())\n}\n\nfn scan(dir: &str) -> Result<Vec<String>, String> {\n    Ok(vec![dir.to_string()])\n}\n\nfn copy(path: &str, to: &str) -> Result<(), String> {\n    let _ = (path, to);\n    Ok(())\n}\n".into(),
+        );
+        head.insert(
+            "src/retry.rs".into(),
+            "use std::time::Duration;\n\n/// Runs `work` up to `times` times, waiting `pause` between tries.\npub fn retry<T, E>(times: u32, pause: Duration, mut work: impl FnMut() -> Result<T, E>) -> Result<T, E> {\n    let mut left = times;\n    loop {\n        match work() {\n            Ok(value) => return Ok(value),\n            Err(e) if left <= 1 => return Err(e),\n            Err(_) => {\n                left -= 1;\n                std::thread::sleep(pause);\n            }\n        }\n    }\n}\n".into(),
+        );
+        head.insert("src/lib.rs".into(), "pub mod retry;\npub mod sync;\n".into());
+        let comments = vec![json!({
+            "id": 1, "path": "src/sync.rs", "line": 9, "from": 8, "author": "jeff",
+            "body": "Should this back off?\n\n- 200 ms feels short for a network drive\n- maybe `Duration::from_secs(1)`",
+            "at": AT, "replies": [{
+                "author": "Claude", "at": AT + 120,
+                "body": "It could. I'd make the pause grow each time:\n\n```rust\nlet pause = base * 2u32.pow(tries);\n```",
+            }],
+        })];
+        let context = vec![
+            json!({
+                "id": 1, "kind": "description", "title": "Retry failed copies", "author": "GitHub",
+                "target": "https://github.com/acme/sync/pull/42", "at": AT,
+                "body": "Copies over a flaky network drive fail now and then. This tries each copy again, up to three times.\n\n- adds `retry`\n- removes the old module nobody calls",
+            }),
+            json!({
+                "id": 2, "kind": "note", "title": "Why", "author": "Claude", "at": AT + 60,
+                "body": "The nightly sync job failed twice last week on one file each time.",
+            }),
+        ];
+        Fake {
+            state: Arc::new(Mutex::new(Review {
+                head,
+                base,
+                comments,
+                context,
+                seen: Vec::new(),
+                next: 3,
+                calls: Vec::new(),
+            })),
+        }
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.state.lock().unwrap().calls.clone()
+    }
+
+    fn answer(&self, method: &str, path: &str, body: &[u8]) -> Response {
+        let mut review = self.state.lock().unwrap();
+        review.calls.push(format!("{method} {path}"));
+        let (route, query) = path.split_once('?').unwrap_or((path, ""));
+        let param = |name: &str| {
+            query
+                .split('&')
+                .filter_map(|p| p.split_once('='))
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| decode(v))
+        };
+        let ok = |value: Value| Response {
+            status: 200,
+            body: value.to_string().into_bytes(),
+        };
+        let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        match (method, route) {
+            ("GET", "/api/reviews") => ok(json!({
+                "host": "devbox", "version": "0.3.12",
+                "reviews": [
+                    { "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync", "pr": 42,
+                      "title": "Retry failed copies", "branch": "retry", "base": "main", "open": 4,
+                      "comments": review.comments.iter().filter(|c| c["resolved"] != true).count() },
+                    { "name": "sync-41", "path": "/home/jeff/rb/sync-41", "repo": "acme/sync", "pr": 41,
+                      "title": "Faster scans", "branch": "scan", "base": "main", "open": 0, "comments": 0 },
+                ],
+            })),
+            ("GET", "/api/review") if param("r").as_deref() == Some("sync-42") => {
+                let mut tree: Vec<String> = review.head.keys().cloned().collect();
+                tree.push("src/old.rs".into());
+                tree.sort();
+                let status = |path: &str| match (review.base.get(path), review.head.get(path)) {
+                    (None, Some(_)) => Some("added"),
+                    (Some(_), None) => Some("deleted"),
+                    (Some(a), Some(b)) if a != b => Some("modified"),
+                    _ => None,
+                };
+                let files: Vec<Value> = tree
+                    .iter()
+                    .filter_map(|p| {
+                        let s = status(p)?;
+                        Some(json!({
+                            "path": p, "status": s, "seen": review.seen.contains(p),
+                            "hash": format!("{}", review.head.get(p).map_or(0, |t| t.len())),
+                        }))
+                    })
+                    .collect();
+                ok(json!({
+                    "review": { "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync",
+                                "pr": 42, "title": "Retry failed copies", "branch": "retry", "base": "main" },
+                    "files": files, "tree": tree, "comments": review.comments, "context": review.context,
+                }))
+            }
+            ("GET", "/api/review") => Response {
+                status: 404,
+                body: json!({ "error": "No such review." }).to_string().into_bytes(),
+            },
+            ("GET", "/api/file") => {
+                let path = param("p").unwrap_or_default();
+                let side = if param("side").as_deref() == Some("base") {
+                    &review.base
+                } else {
+                    &review.head
+                };
+                match side.get(&path).or_else(|| review.base.get(&path)) {
+                    Some(text) => Response {
+                        status: 200,
+                        body: text.clone().into_bytes(),
+                    },
+                    None => Response {
+                        status: 404,
+                        body: json!({ "error": format!("{path} isn't there.") })
+                            .to_string()
+                            .into_bytes(),
+                    },
+                }
+            }
+            ("GET", "/api/prompt") => ok(json!({ "prompt": "Answer each review comment.", "count": 1 })),
+            ("POST", "/api/comment") => {
+                let id = review.next;
+                review.next += 1;
+                review.comments.push(json!({
+                    "id": id, "path": body["path"], "line": body["line"], "from": body["from"],
+                    "author": "jeff", "body": body["body"], "at": AT + 600,
+                }));
+                ok(json!({ "id": id }))
+            }
+            ("POST", "/api/reply") => {
+                let id = body["id"].as_u64().unwrap_or(0);
+                for c in review.comments.iter_mut().filter(|c| c["id"] == id) {
+                    let mut replies = c["replies"].as_array().cloned().unwrap_or_default();
+                    replies.push(json!({ "author": "jeff", "body": body["body"], "at": AT + 700 }));
+                    c["replies"] = Value::Array(replies);
+                }
+                ok(json!({ "id": id }))
+            }
+            ("POST", "/api/resolve") => {
+                let id = body["id"].as_u64().unwrap_or(0);
+                for c in review.comments.iter_mut().filter(|c| c["id"] == id) {
+                    c["resolved"] = body["resolved"].clone();
+                }
+                ok(json!({ "id": id }))
+            }
+            ("POST", "/api/clear") => {
+                let paths: Vec<String> = body["paths"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                review.seen.extend(paths);
+                ok(json!({ "cleared": 1 }))
+            }
+            ("POST", "/api/context") => {
+                let id = review.next;
+                review.next += 1;
+                review.context.push(json!({
+                    "id": id, "kind": body["kind"], "title": body["title"], "target": body["target"],
+                    "body": body["body"], "author": "jeff", "at": AT + 800,
+                }));
+                ok(json!({ "id": id }))
+            }
+            ("POST", "/api/context/remove") => {
+                let id = body["id"].as_u64().unwrap_or(0);
+                review.context.retain(|c| c["id"] != id);
+                ok(json!({ "id": id }))
+            }
+            _ => Response {
+                status: 404,
+                body: json!({ "error": "rb web has no such call." }).to_string().into_bytes(),
+            },
+        }
+    }
+}
+
+impl Transport for Fake {
+    fn get(&self, path: String) -> Reply<Response> {
+        let response = self.answer("GET", &path, &[]);
+        Box::pin(async move { Ok(response) })
+    }
+
+    fn post(&self, path: String, body: Vec<u8>, _content_type: &'static str) -> Reply<Response> {
+        let response = self.answer("POST", &path, &body);
+        Box::pin(async move { Ok(response) })
+    }
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(b) = text.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}

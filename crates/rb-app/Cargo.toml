@@ -1,0 +1,30 @@
+[package]
+name = "review-base-app"
+description = "rb web's editor: the review's folders and files, comments and context, drawn with GPUI on tca-rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "rb_app"
+
+[dependencies]
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
+# Its fonts, icons, syntax colours and markdown, so the two apps look alike.
+kb-app.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+tca-rust.workspace = true
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+[dev-dependencies]
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Only to stop the clock, so "2 hours ago" reads the same on every run.
+kb-core.workspace = true
+tokio.workspace = true

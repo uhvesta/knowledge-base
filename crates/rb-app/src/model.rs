@@ -1,0 +1,1123 @@
+//! The editor's state and everything that changes it. Views read the state
+//! and send actions; nothing here knows about GPUI, so it's tested with
+//! tca-rust's TestStore.
+
+use std::collections::{BTreeSet, HashMap};
+
+use tca::{Effect, Reducer};
+
+use crate::api::{Api, ContextItem, Detail, Reviews, Side, Write};
+
+/// What a tab shows.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Tab {
+    File(String),
+    /// About this review: the description and what's attached.
+    Context,
+}
+
+impl Tab {
+    pub fn title(&self) -> String {
+        match self {
+            Tab::File(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
+            Tab::Context => "About this review".into(),
+        }
+    }
+}
+
+/// One editor group: its tabs, and which shows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Pane {
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+}
+
+impl Pane {
+    pub fn shown(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+}
+
+/// A file's text, as it is now and at the base, as far as it's read.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Text {
+    pub head: Option<Result<String, String>>,
+    pub base: Option<Result<String, String>>,
+    /// The review's hash for the file when it was read, to read it again
+    /// when it changes.
+    pub hash: String,
+}
+
+/// What floats over the editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Overlay {
+    /// ⇧⌘P: commands.
+    Commands { query: String, selected: usize },
+    /// ⇧⌘O or ⌘P: a file by name.
+    Files { query: String, selected: usize },
+    /// The review switcher.
+    Reviews { query: String, selected: usize },
+    /// ⌃Tab: the open editors, most recent first.
+    Editors { selected: usize },
+}
+
+/// A comment or reply being written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Composer {
+    pub path: String,
+    pub side: Side,
+    pub from: u32,
+    pub line: u32,
+    /// The comment this answers.
+    pub reply_to: Option<u64>,
+    pub text: String,
+    pub sending: bool,
+}
+
+/// What the palette runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    OpenFile,
+    SwitchReview,
+    About,
+    SplitRight,
+    CloseEditor,
+    ToggleSidebar,
+    ToggleTerminal,
+    NextChange,
+    MarkSeen,
+    MarkAllSeen,
+    CopyPrompt,
+    Refresh,
+}
+
+impl Command {
+    pub const ALL: &[Command] = &[
+        Command::OpenFile,
+        Command::SwitchReview,
+        Command::About,
+        Command::SplitRight,
+        Command::CloseEditor,
+        Command::ToggleSidebar,
+        Command::ToggleTerminal,
+        Command::NextChange,
+        Command::MarkSeen,
+        Command::MarkAllSeen,
+        Command::CopyPrompt,
+        Command::Refresh,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Command::OpenFile => "Go to File…",
+            Command::SwitchReview => "Switch Review…",
+            Command::About => "Show About This Review",
+            Command::SplitRight => "Split Editor Right",
+            Command::CloseEditor => "Close Editor",
+            Command::ToggleSidebar => "Toggle Folders",
+            Command::ToggleTerminal => "Toggle Terminal",
+            Command::NextChange => "Go to Next Changed File",
+            Command::MarkSeen => "Mark File as Seen",
+            Command::MarkAllSeen => "Mark All Files as Seen",
+            Command::CopyPrompt => "Copy Comments as Prompt",
+            Command::Refresh => "Refresh",
+        }
+    }
+
+    /// Its keys, as the palette shows them, with ⌘ for Ctrl off a Mac.
+    pub fn keys(self, mac: bool) -> &'static str {
+        match (self, mac) {
+            (Command::OpenFile, true) => "⇧⌘O",
+            (Command::OpenFile, false) => "Ctrl+Shift+O",
+            (Command::SwitchReview, true) => "⌘R",
+            (Command::SwitchReview, false) => "Ctrl+R",
+            (Command::SplitRight, true) => "⌘\\",
+            (Command::SplitRight, false) => "Ctrl+\\",
+            (Command::CloseEditor, true) => "⌘W",
+            (Command::CloseEditor, false) => "Ctrl+W",
+            (Command::ToggleSidebar, true) => "⌘B",
+            (Command::ToggleSidebar, false) => "Ctrl+B",
+            (Command::ToggleTerminal, _) => "⌃`",
+            _ => "",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct State {
+    pub reviews: Option<Result<Reviews, String>>,
+    /// The review that's open.
+    pub review: Option<String>,
+    pub detail: Option<Result<Detail, String>>,
+    pub texts: HashMap<String, Text>,
+    pub panes: Vec<Pane>,
+    pub focused: usize,
+    /// Open editors, most recently shown first.
+    pub recent: Vec<(usize, Tab)>,
+    /// Folders open in the tree.
+    pub open_folders: BTreeSet<String>,
+    pub sidebar: bool,
+    pub overlay: Option<Overlay>,
+    pub composer: Option<Composer>,
+    /// Lines picked to comment on, before the composer opens.
+    pub notice: Option<String>,
+    /// The terminal shows, when rb web was started with --terminal.
+    pub terminal: bool,
+    /// rb web lets this page open a terminal.
+    pub terminal_allowed: bool,
+    /// The comments as a prompt, for the window to copy.
+    pub prompt: Option<String>,
+    pub mac: bool,
+}
+
+impl State {
+    pub fn new(mac: bool) -> State {
+        State {
+            panes: vec![Pane::default()],
+            sidebar: true,
+            mac,
+            ..State::default()
+        }
+    }
+
+    pub fn detail(&self) -> Option<&Detail> {
+        self.detail.as_ref().and_then(|d| d.as_ref().ok())
+    }
+
+    pub fn shown(&self) -> Option<&Tab> {
+        self.panes.get(self.focused).and_then(Pane::shown)
+    }
+
+    pub fn shown_path(&self) -> Option<&str> {
+        match self.shown()? {
+            Tab::File(path) => Some(path),
+            Tab::Context => None,
+        }
+    }
+
+    /// The overlay's rows, as they show.
+    pub fn rows(&self) -> Vec<Row> {
+        match &self.overlay {
+            Some(Overlay::Commands { query, .. }) => {
+                let mut hits: Vec<(i64, Command)> = Command::ALL
+                    .iter()
+                    .filter_map(|c| score(query, c.label()).map(|s| (s, *c)))
+                    .collect();
+                hits.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+                hits.into_iter()
+                    .map(|(_, c)| Row {
+                        label: c.label().into(),
+                        detail: c.keys(self.mac).into(),
+                        pick: Pick::Command(c),
+                    })
+                    .collect()
+            }
+            Some(Overlay::Files { query, .. }) => {
+                let Some(detail) = self.detail() else {
+                    return Vec::new();
+                };
+                let changed: HashMap<&str, &str> = detail
+                    .files
+                    .iter()
+                    .map(|c| (c.path.as_str(), c.status.letter()))
+                    .collect();
+                let mut hits: Vec<(i64, &String)> = detail
+                    .tree
+                    .iter()
+                    .filter_map(|path| {
+                        let name = path.rsplit('/').next().unwrap_or(path);
+                        let best = score(query, name).map(|s| s + 1000).or_else(|| score(query, path))?;
+                        // Changed files first when nothing's typed.
+                        let bonus = if changed.contains_key(path.as_str()) { 500 } else { 0 };
+                        Some((best + bonus, path))
+                    })
+                    .collect();
+                hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+                hits.into_iter()
+                    .take(200)
+                    .map(|(_, path)| Row {
+                        label: path.rsplit('/').next().unwrap_or(path).to_string(),
+                        detail: format!(
+                            "{}{}",
+                            path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or(""),
+                            changed.get(path.as_str()).map(|l| format!("  {l}")).unwrap_or_default()
+                        ),
+                        pick: Pick::File(path.clone()),
+                    })
+                    .collect()
+            }
+            Some(Overlay::Reviews { query, .. }) => {
+                let Some(Ok(reviews)) = &self.reviews else {
+                    return Vec::new();
+                };
+                reviews
+                    .reviews
+                    .iter()
+                    .filter(|r| score(query, &format!("{} {}", r.label(), r.name)).is_some())
+                    .map(|r| Row {
+                        label: r.label(),
+                        detail: {
+                            let mut bits = vec![r.name.clone()];
+                            if let Some(open) = r.open.filter(|n| *n > 0) {
+                                bits.push(format!("{open} to look at"));
+                            }
+                            if r.comments > 0 {
+                                bits.push(plural(r.comments, "comment"));
+                            }
+                            bits.join(" · ")
+                        },
+                        pick: Pick::Review(r.name.clone()),
+                    })
+                    .collect()
+            }
+            Some(Overlay::Editors { .. }) => self
+                .editors()
+                .iter()
+                .map(|(pane, tab)| Row {
+                    label: tab.title(),
+                    detail: match tab {
+                        Tab::File(path) => path.clone(),
+                        Tab::Context => String::new(),
+                    } + &if self.panes.len() > 1 {
+                        format!("  · group {}", pane + 1)
+                    } else {
+                        String::new()
+                    },
+                    pick: Pick::Editor(*pane, tab.clone()),
+                })
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn selected(&self) -> usize {
+        match &self.overlay {
+            Some(Overlay::Commands { selected, .. })
+            | Some(Overlay::Files { selected, .. })
+            | Some(Overlay::Reviews { selected, .. })
+            | Some(Overlay::Editors { selected }) => *selected,
+            None => 0,
+        }
+    }
+
+    pub fn open_comments(&self) -> usize {
+        self.detail()
+            .map_or(0, |d| d.comments.iter().filter(|c| !c.resolved).count())
+    }
+
+    /// Open editors, the most recently shown first, as ⌃Tab lists them.
+    pub fn editors(&self) -> Vec<(usize, Tab)> {
+        let mut all = self.recent.clone();
+        for (i, pane) in self.panes.iter().enumerate() {
+            for tab in &pane.tabs {
+                let at = (i, tab.clone());
+                if !all.contains(&at) {
+                    all.push(at);
+                }
+            }
+        }
+        all
+    }
+
+    fn remember(&mut self) {
+        let Some(tab) = self.shown().cloned() else { return };
+        let at = (self.focused, tab);
+        self.recent.retain(|r| *r != at);
+        self.recent.insert(0, at);
+    }
+
+    fn forget_missing(&mut self) {
+        let panes = self.panes.clone();
+        self.recent
+            .retain(|(pane, tab)| panes.get(*pane).is_some_and(|p| p.tabs.contains(tab)));
+    }
+}
+
+/// A row the overlay lists, and what picking it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub label: String,
+    pub detail: String,
+    pub pick: Pick,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    Command(Command),
+    File(String),
+    Review(String),
+    Editor(usize, Tab),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+// A review's detail rides in an action once, as it arrives; boxing it buys nothing.
+#[allow(clippy::large_enum_variant)]
+pub enum Action {
+    Load,
+    Loaded(Result<Reviews, String>),
+    /// rb web says a review changed.
+    Changed(String),
+    OpenReview(String),
+    DetailLoaded(String, Result<Detail, String>),
+    TextLoaded {
+        review: String,
+        path: String,
+        side: Side,
+        hash: String,
+        text: Result<String, String>,
+    },
+    ToggleFolder(String),
+    /// Opens a file in the focused group, or shows it where it's open.
+    OpenFile(String),
+    ShowAbout,
+    ShowTab {
+        pane: usize,
+        index: usize,
+    },
+    CloseTab {
+        pane: usize,
+        index: usize,
+    },
+    CloseEditor,
+    SplitRight,
+    FocusPane(usize),
+    ToggleSidebar,
+    ToggleTerminal,
+    AllowTerminal(bool),
+    NextChange,
+    /// Opens an overlay; ⌃Tab again moves down its list.
+    ShowCommands,
+    ShowFiles,
+    ShowReviews,
+    ShowEditors,
+    Query(String),
+    Move(i32),
+    Choose,
+    /// Picks a row by its place in the list.
+    ChooseRow(usize),
+    Run(Command),
+    Dismiss,
+    /// Starts a comment on lines of a file.
+    StartComment {
+        path: String,
+        side: Side,
+        from: u32,
+        line: u32,
+    },
+    StartReply(u64),
+    Compose(String),
+    Send,
+    Written(Result<(), String>),
+    Resolve(u64, bool),
+    MarkSeen(Vec<String>, bool),
+    AttachNote {
+        title: String,
+        body: String,
+    },
+    AttachLink(String),
+    Detach(u64),
+    PromptLoaded(Result<String, String>),
+    /// The window copied the prompt.
+    Copied,
+}
+
+/// The editor's reducer, over `rb web`'s API.
+pub struct Editor {
+    api: Api,
+}
+
+impl Editor {
+    pub fn new(api: Api) -> Editor {
+        Editor { api }
+    }
+
+    fn load_reviews(&self) -> Effect<Action> {
+        let api = self.api.clone();
+        Effect::future(async move { Action::Loaded(api.reviews().await) }).cancellable("reviews", true)
+    }
+
+    fn load_detail(&self, name: String) -> Effect<Action> {
+        let api = self.api.clone();
+        Effect::future(async move {
+            let detail = api.review(&name).await;
+            Action::DetailLoaded(name, detail)
+        })
+        .cancellable("detail", true)
+    }
+
+    /// Reads what's missing of the files the panes show.
+    fn read_shown(&self, state: &mut State) -> Effect<Action> {
+        let Some(review) = state.review.clone() else {
+            return Effect::none();
+        };
+        let Some(detail) = state.detail().cloned() else {
+            return Effect::none();
+        };
+        let shown: BTreeSet<String> = state
+            .panes
+            .iter()
+            .filter_map(|p| match p.shown()? {
+                Tab::File(path) => Some(path.clone()),
+                Tab::Context => None,
+            })
+            .collect();
+        let mut effects = Vec::new();
+        for path in shown {
+            let change = detail.change(&path);
+            let hash = change.map(|c| c.hash.clone()).unwrap_or_default();
+            let text = state.texts.entry(path.clone()).or_default();
+            if text.hash != hash {
+                *text = Text {
+                    hash: hash.clone(),
+                    ..Text::default()
+                };
+            }
+            let deleted = change.is_some_and(|c| c.status == crate::api::Status::Deleted);
+            let added = change.is_some_and(|c| c.status == crate::api::Status::Added);
+            let mut want = Vec::new();
+            if text.head.is_none() {
+                if deleted {
+                    text.head = Some(Ok(String::new()));
+                } else {
+                    want.push((Side::Head, path.clone()));
+                }
+            }
+            if text.base.is_none() {
+                // A file the review doesn't change has no base to read.
+                match change {
+                    None => {}
+                    Some(_) if added => text.base = Some(Ok(String::new())),
+                    Some(c) => want.push((Side::Base, c.from.clone().unwrap_or_else(|| path.clone()))),
+                }
+            }
+            for (side, at) in want {
+                let api = self.api.clone();
+                let (review, path, hash) = (review.clone(), path.clone(), hash.clone());
+                effects.push(Effect::future(async move {
+                    let text = api.file(&review, &at, side).await;
+                    Action::TextLoaded {
+                        review,
+                        path,
+                        side,
+                        hash,
+                        text,
+                    }
+                }));
+            }
+        }
+        Effect::merge(effects)
+    }
+
+    fn write(&self, state: &State, write: Write) -> Effect<Action> {
+        let Some(review) = state.review.clone() else {
+            return Effect::none();
+        };
+        let api = self.api.clone();
+        Effect::future(async move { Action::Written(api.write(&review, &write).await.map(|_| ())) })
+    }
+
+    fn open(&self, state: &mut State, tab: Tab) -> Effect<Action> {
+        if state.panes.is_empty() {
+            state.panes.push(Pane::default());
+        }
+        state.focused = state.focused.min(state.panes.len() - 1);
+        let pane = &mut state.panes[state.focused];
+        match pane.tabs.iter().position(|t| *t == tab) {
+            Some(i) => pane.active = i,
+            None => {
+                let at = (pane.active + 1).min(pane.tabs.len());
+                pane.tabs.insert(at, tab.clone());
+                pane.active = at;
+            }
+        }
+        if let Tab::File(path) = &tab {
+            // Its folders open in the tree, as VS Code reveals a file.
+            let mut dir = String::new();
+            for part in path.split('/').collect::<Vec<_>>().iter().rev().skip(1).rev() {
+                if !dir.is_empty() {
+                    dir.push('/');
+                }
+                dir.push_str(part);
+                state.open_folders.insert(dir.clone());
+            }
+        }
+        state.overlay = None;
+        state.remember();
+        self.read_shown(state)
+    }
+
+    fn run(&self, state: &mut State, command: Command) -> Effect<Action> {
+        state.overlay = None;
+        match command {
+            Command::OpenFile => self.reduce(state, Action::ShowFiles),
+            Command::SwitchReview => self.reduce(state, Action::ShowReviews),
+            Command::About => self.reduce(state, Action::ShowAbout),
+            Command::SplitRight => self.reduce(state, Action::SplitRight),
+            Command::CloseEditor => self.reduce(state, Action::CloseEditor),
+            Command::ToggleSidebar => self.reduce(state, Action::ToggleSidebar),
+            Command::ToggleTerminal => self.reduce(state, Action::ToggleTerminal),
+            Command::NextChange => self.reduce(state, Action::NextChange),
+            Command::MarkSeen => match state.shown_path() {
+                Some(path) => {
+                    let path = path.to_string();
+                    self.reduce(state, Action::MarkSeen(vec![path], false))
+                }
+                None => Effect::none(),
+            },
+            Command::MarkAllSeen => self.reduce(state, Action::MarkSeen(Vec::new(), false)),
+            Command::CopyPrompt => {
+                let Some(review) = state.review.clone() else {
+                    return Effect::none();
+                };
+                let api = self.api.clone();
+                Effect::future(async move { Action::PromptLoaded(api.prompt(&review).await) })
+            }
+            Command::Refresh => self.reduce(state, Action::Load),
+        }
+    }
+}
+
+impl Reducer for Editor {
+    type State = State;
+    type Action = Action;
+
+    fn reduce(&self, state: &mut State, action: Action) -> Effect<Action> {
+        match action {
+            Action::Load => {
+                let mut effect = self.load_reviews();
+                if let Some(name) = state.review.clone() {
+                    effect = effect.and(self.load_detail(name));
+                }
+                effect
+            }
+            Action::Loaded(reviews) => {
+                let first = reviews
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.reviews.first())
+                    .map(|r| r.name.clone());
+                let gone = match (&reviews, &state.review) {
+                    (Ok(r), Some(name)) => !r.reviews.iter().any(|x| &x.name == name),
+                    _ => false,
+                };
+                state.reviews = Some(reviews);
+                if state.review.is_none() || gone {
+                    if let Some(name) = first {
+                        return self.reduce(state, Action::OpenReview(name));
+                    }
+                    if gone {
+                        state.review = None;
+                        state.detail = None;
+                    }
+                }
+                Effect::none()
+            }
+            Action::Changed(name) => {
+                let mut effect = self.load_reviews();
+                if state.review.as_deref() == Some(name.as_str()) {
+                    effect = effect.and(self.load_detail(name));
+                }
+                effect
+            }
+            Action::OpenReview(name) => {
+                state.overlay = None;
+                if state.review.as_deref() == Some(name.as_str()) {
+                    return Effect::none();
+                }
+                state.review = Some(name.clone());
+                state.detail = None;
+                state.texts.clear();
+                state.panes = vec![Pane::default()];
+                state.focused = 0;
+                state.recent.clear();
+                state.composer = None;
+                state.open_folders.clear();
+                self.load_detail(name)
+            }
+            Action::DetailLoaded(name, detail) => {
+                if state.review.as_deref() != Some(name.as_str()) {
+                    return Effect::none();
+                }
+                let first = state.detail.is_none();
+                state.detail = Some(detail);
+                if first && state.panes.iter().all(|p| p.tabs.is_empty()) {
+                    // A review opens on what it's about, then its first change.
+                    let about = state.detail().is_some_and(|d| !d.context.is_empty());
+                    let change = state
+                        .detail()
+                        .and_then(|d| d.files.iter().find(|c| !c.seen).or(d.files.first()))
+                        .map(|c| c.path.clone());
+                    if let Some(path) = change {
+                        let effect = self.open(state, Tab::File(path));
+                        if about {
+                            state.panes[0].tabs.insert(0, Tab::Context);
+                            state.panes[0].active = 1;
+                        }
+                        return effect;
+                    }
+                    if about {
+                        return self.open(state, Tab::Context);
+                    }
+                }
+                self.read_shown(state)
+            }
+            Action::TextLoaded {
+                review,
+                path,
+                side,
+                hash,
+                text,
+            } => {
+                if state.review.as_deref() != Some(review.as_str()) {
+                    return Effect::none();
+                }
+                if let Some(entry) = state.texts.get_mut(&path)
+                    && entry.hash == hash
+                {
+                    match side {
+                        Side::Head => entry.head = Some(text),
+                        Side::Base => entry.base = Some(text),
+                    }
+                }
+                Effect::none()
+            }
+            Action::ToggleFolder(path) => {
+                if !state.open_folders.remove(&path) {
+                    state.open_folders.insert(path);
+                }
+                Effect::none()
+            }
+            Action::OpenFile(path) => self.open(state, Tab::File(path)),
+            Action::ShowAbout => self.open(state, Tab::Context),
+            Action::ShowTab { pane, index } => {
+                if let Some(p) = state.panes.get_mut(pane)
+                    && index < p.tabs.len()
+                {
+                    p.active = index;
+                    state.focused = pane;
+                    state.remember();
+                }
+                self.read_shown(state)
+            }
+            Action::CloseTab { pane, index } => {
+                let Some(p) = state.panes.get_mut(pane) else {
+                    return Effect::none();
+                };
+                if index >= p.tabs.len() {
+                    return Effect::none();
+                }
+                p.tabs.remove(index);
+                if p.active >= p.tabs.len() || p.active > index {
+                    p.active = p.active.saturating_sub(1);
+                }
+                if p.tabs.is_empty() && state.panes.len() > 1 {
+                    state.panes.remove(pane);
+                    state.recent = state
+                        .recent
+                        .drain(..)
+                        .filter(|(p, _)| *p != pane)
+                        .map(|(p, t)| (if p > pane { p - 1 } else { p }, t))
+                        .collect();
+                    state.focused = state.focused.min(state.panes.len() - 1);
+                }
+                state.forget_missing();
+                self.read_shown(state)
+            }
+            Action::CloseEditor => {
+                let pane = state.focused;
+                let index = state.panes.get(pane).map_or(0, |p| p.active);
+                self.reduce(state, Action::CloseTab { pane, index })
+            }
+            Action::SplitRight => {
+                let Some(tab) = state.shown().cloned() else {
+                    return Effect::none();
+                };
+                let at = state.focused + 1;
+                state.panes.insert(
+                    at,
+                    Pane {
+                        tabs: vec![tab],
+                        active: 0,
+                    },
+                );
+                for (pane, _) in state.recent.iter_mut() {
+                    if *pane >= at {
+                        *pane += 1;
+                    }
+                }
+                state.focused = at;
+                state.remember();
+                Effect::none()
+            }
+            Action::FocusPane(pane) => {
+                if pane < state.panes.len() {
+                    state.focused = pane;
+                    state.remember();
+                }
+                Effect::none()
+            }
+            Action::ToggleSidebar => {
+                state.sidebar = !state.sidebar;
+                Effect::none()
+            }
+            Action::ToggleTerminal => {
+                if state.terminal_allowed {
+                    state.terminal = !state.terminal;
+                } else {
+                    state.notice =
+                        Some("The terminal is off. Start rb web with --terminal to open one in the review.".into());
+                }
+                Effect::none()
+            }
+            Action::AllowTerminal(allowed) => {
+                state.terminal_allowed = allowed;
+                Effect::none()
+            }
+            Action::NextChange => {
+                let Some(detail) = state.detail() else {
+                    return Effect::none();
+                };
+                let files: Vec<String> = detail.files.iter().map(|c| c.path.clone()).collect();
+                if files.is_empty() {
+                    return Effect::none();
+                }
+                let now = state.shown_path().and_then(|p| files.iter().position(|f| f == p));
+                let next = now.map_or(0, |i| (i + 1) % files.len());
+                self.open(state, Tab::File(files[next].clone()))
+            }
+            Action::ShowCommands => {
+                state.overlay = Some(Overlay::Commands {
+                    query: String::new(),
+                    selected: 0,
+                });
+                Effect::none()
+            }
+            Action::ShowFiles => {
+                state.overlay = Some(Overlay::Files {
+                    query: String::new(),
+                    selected: 0,
+                });
+                Effect::none()
+            }
+            Action::ShowReviews => {
+                let selected = match (&state.reviews, &state.review) {
+                    (Some(Ok(r)), Some(name)) => r.reviews.iter().position(|x| &x.name == name).unwrap_or(0),
+                    _ => 0,
+                };
+                state.overlay = Some(Overlay::Reviews {
+                    query: String::new(),
+                    selected,
+                });
+                self.load_reviews()
+            }
+            Action::ShowEditors => {
+                let count = state.editors().len().max(1);
+                match &mut state.overlay {
+                    Some(Overlay::Editors { selected }) => {
+                        *selected = (*selected + 1) % count;
+                    }
+                    _ => {
+                        state.overlay = Some(Overlay::Editors {
+                            selected: usize::from(count > 1),
+                        })
+                    }
+                }
+                Effect::none()
+            }
+            Action::Query(text) => {
+                match &mut state.overlay {
+                    Some(Overlay::Commands { query, selected })
+                    | Some(Overlay::Files { query, selected })
+                    | Some(Overlay::Reviews { query, selected }) => {
+                        *query = text;
+                        *selected = 0;
+                    }
+                    _ => {}
+                }
+                Effect::none()
+            }
+            Action::Move(by) => {
+                let count = state.rows().len();
+                if let Some(
+                    Overlay::Commands { selected, .. }
+                    | Overlay::Files { selected, .. }
+                    | Overlay::Reviews { selected, .. }
+                    | Overlay::Editors { selected },
+                ) = &mut state.overlay
+                    && count > 0
+                {
+                    *selected = (*selected as i64 + i64::from(by)).rem_euclid(count as i64) as usize;
+                }
+                Effect::none()
+            }
+            Action::Choose => {
+                let at = state.selected();
+                self.reduce(state, Action::ChooseRow(at))
+            }
+            Action::ChooseRow(at) => {
+                let Some(row) = state.rows().into_iter().nth(at) else {
+                    state.overlay = None;
+                    return Effect::none();
+                };
+                state.overlay = None;
+                match row.pick {
+                    Pick::Command(command) => self.run(state, command),
+                    Pick::File(path) => self.open(state, Tab::File(path)),
+                    Pick::Review(name) => self.reduce(state, Action::OpenReview(name)),
+                    Pick::Editor(pane, tab) => {
+                        let index = state
+                            .panes
+                            .get(pane)
+                            .and_then(|p| p.tabs.iter().position(|t| *t == tab));
+                        match index {
+                            Some(index) => self.reduce(state, Action::ShowTab { pane, index }),
+                            None => Effect::none(),
+                        }
+                    }
+                }
+            }
+            Action::Run(command) => self.run(state, command),
+            Action::Dismiss => {
+                if state.overlay.take().is_none() && state.composer.take().is_none() {
+                    state.notice = None;
+                }
+                Effect::none()
+            }
+            Action::StartComment { path, side, from, line } => {
+                state.composer = Some(Composer {
+                    path,
+                    side,
+                    from: from.min(line),
+                    line: line.max(from),
+                    reply_to: None,
+                    text: String::new(),
+                    sending: false,
+                });
+                Effect::none()
+            }
+            Action::StartReply(id) => {
+                let Some(comment) = state.detail().and_then(|d| d.comments.iter().find(|c| c.id == id)) else {
+                    return Effect::none();
+                };
+                state.composer = Some(Composer {
+                    path: comment.path.clone(),
+                    side: comment.side,
+                    from: comment.first(),
+                    line: comment.line,
+                    reply_to: Some(id),
+                    text: String::new(),
+                    sending: false,
+                });
+                Effect::none()
+            }
+            Action::Compose(text) => {
+                if let Some(composer) = &mut state.composer {
+                    composer.text = text;
+                }
+                Effect::none()
+            }
+            Action::Send => {
+                let Some(composer) = state.composer.as_mut() else {
+                    return Effect::none();
+                };
+                let body = composer.text.trim().to_string();
+                if body.is_empty() || composer.sending {
+                    return Effect::none();
+                }
+                composer.sending = true;
+                let write = match composer.reply_to {
+                    Some(id) => Write::Reply { id, body },
+                    None => Write::Comment {
+                        path: composer.path.clone(),
+                        from: composer.from,
+                        line: composer.line,
+                        side: composer.side,
+                        body,
+                    },
+                };
+                self.write(state, write)
+            }
+            Action::Written(result) => {
+                match result {
+                    Ok(()) => {
+                        if state.composer.as_ref().is_some_and(|c| c.sending) {
+                            state.composer = None;
+                        }
+                        state.notice = None;
+                    }
+                    Err(error) => {
+                        if let Some(composer) = &mut state.composer {
+                            composer.sending = false;
+                        }
+                        state.notice = Some(error);
+                    }
+                }
+                match state.review.clone() {
+                    Some(name) => self.load_detail(name).and(self.load_reviews()),
+                    None => Effect::none(),
+                }
+            }
+            Action::Resolve(id, resolved) => self.write(state, Write::Resolve { id, resolved }),
+            Action::MarkSeen(paths, undo) => self.write(state, Write::Clear { paths, undo }),
+            Action::AttachNote { title, body } => self.write(
+                state,
+                Write::AddContext {
+                    kind: "note".into(),
+                    target: None,
+                    title: Some(title).filter(|t| !t.trim().is_empty()),
+                    body: Some(body),
+                },
+            ),
+            Action::AttachLink(url) => self.write(
+                state,
+                Write::AddContext {
+                    kind: "url".into(),
+                    target: Some(url),
+                    title: None,
+                    body: None,
+                },
+            ),
+            Action::Detach(id) => self.write(state, Write::RemoveContext { id }),
+            Action::PromptLoaded(prompt) => {
+                match prompt {
+                    Ok(prompt) => state.prompt = Some(prompt),
+                    Err(error) => state.notice = Some(error),
+                }
+                Effect::none()
+            }
+            Action::Copied => {
+                if state.prompt.take().is_some() {
+                    let count = state.open_comments();
+                    state.notice = Some(format!(
+                        "Copied {} as a prompt. Paste it into your agent.",
+                        plural(count, "open comment")
+                    ));
+                }
+                Effect::none()
+            }
+        }
+    }
+}
+
+/// How well `query` matches `text`: its letters in order, with more for
+/// runs and word starts. `None` when they aren't all there.
+pub fn score(query: &str, text: &str) -> Option<i64> {
+    let query: Vec<char> = query
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if query.is_empty() {
+        return Some(0);
+    }
+    let raw: Vec<char> = text.chars().collect();
+    let lower: Vec<char> = raw.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    // The best of the matches that start at each place the first letter is.
+    (0..lower.len())
+        .filter(|i| lower[*i] == query[0])
+        .filter_map(|start| from(&query, &lower, &raw, start))
+        .max()
+        .map(|s| s - lower.len() as i64 / 4)
+}
+
+fn from(query: &[char], lower: &[char], raw: &[char], start: usize) -> Option<i64> {
+    let mut score = 0i64;
+    let mut at = start;
+    let mut last: Option<usize> = None;
+    for q in query {
+        let found = (at..lower.len()).find(|i| lower[*i] == *q)?;
+        score += 10;
+        if last == Some(found.wrapping_sub(1)) {
+            score += 15;
+        }
+        let word = found == 0 || matches!(raw.get(found - 1), Some('/' | '_' | '-' | '.' | ' '));
+        if word || raw[found].is_uppercase() {
+            score += 20;
+        }
+        score -= (found - at) as i64;
+        last = Some(found);
+        at = found + 1;
+    }
+    Some(score)
+}
+
+pub fn plural(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
+}
+
+/// The folders and files of the tree, as rows in order: folders first,
+/// then files, each by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeRow {
+    pub path: String,
+    pub name: String,
+    pub depth: usize,
+    pub folder: bool,
+    pub open: bool,
+}
+
+pub fn tree_rows(paths: &[String], open: &BTreeSet<String>) -> Vec<TreeRow> {
+    #[derive(Default)]
+    struct Node {
+        folders: std::collections::BTreeMap<String, Node>,
+        files: BTreeSet<String>,
+    }
+    let mut root = Node::default();
+    for path in paths {
+        let mut node = &mut root;
+        let parts: Vec<&str> = path.split('/').collect();
+        for part in &parts[..parts.len() - 1] {
+            node = node.folders.entry((*part).to_string()).or_default();
+        }
+        node.files.insert(parts[parts.len() - 1].to_string());
+    }
+    fn walk(node: &Node, prefix: &str, depth: usize, open: &BTreeSet<String>, rows: &mut Vec<TreeRow>) {
+        for (name, child) in &node.folders {
+            let path = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let is_open = open.contains(&path);
+            rows.push(TreeRow {
+                path: path.clone(),
+                name: name.clone(),
+                depth,
+                folder: true,
+                open: is_open,
+            });
+            if is_open {
+                walk(child, &path, depth + 1, open, rows);
+            }
+        }
+        for name in &node.files {
+            let path = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            rows.push(TreeRow {
+                path,
+                name: name.clone(),
+                depth,
+                folder: false,
+                open: false,
+            });
+        }
+    }
+    let mut rows = Vec::new();
+    walk(&root, "", 0, open, &mut rows);
+    rows
+}
+
+/// What's attached to the review, the description first.
+pub fn context(detail: &Detail) -> Vec<&ContextItem> {
+    let mut items: Vec<&ContextItem> = detail.context.iter().collect();
+    items.sort_by_key(|c| (c.kind != "description", c.at));
+    items
+}

@@ -1,0 +1,353 @@
+//! What `rb web` answers, and how the editor asks it. The browser build
+//! asks with `fetch`; tests answer from a fixture.
+
+use std::sync::Arc;
+
+use kb_app::backend::Reply;
+use kb_app::remote::{Response, Transport};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+/// One review, as the switcher lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct ReviewRow {
+    pub name: String,
+    pub path: String,
+    pub repo: Option<String>,
+    pub pr: Option<u64>,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub branch: Option<String>,
+    pub base: String,
+    pub kb: Option<String>,
+    pub local: bool,
+    /// Files changed and not yet marked as seen.
+    pub open: Option<usize>,
+    /// Open comments.
+    pub comments: usize,
+}
+
+impl ReviewRow {
+    /// What the switcher and the title bar call it.
+    pub fn label(&self) -> String {
+        match (&self.title, self.pr) {
+            (Some(title), Some(pr)) => format!("#{pr} {title}"),
+            (Some(title), None) => title.clone(),
+            (None, _) => self.name.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Reviews {
+    pub reviews: Vec<ReviewRow>,
+    pub host: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    #[default]
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+}
+
+impl Status {
+    pub fn letter(self) -> &'static str {
+        match self {
+            Status::Modified => "M",
+            Status::Added => "A",
+            Status::Deleted => "D",
+            Status::Renamed => "R",
+        }
+    }
+}
+
+/// A file the review changes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Change {
+    pub path: String,
+    pub status: Status,
+    /// A renamed file's old path.
+    pub from: Option<String>,
+    /// A deleted file rb wrote back so it can be opened.
+    pub ghost: bool,
+    /// Marked as seen, and unchanged since.
+    pub seen: bool,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    #[default]
+    Head,
+    Base,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Answer {
+    pub author: String,
+    pub body: String,
+    pub at: u64,
+}
+
+/// A comment and its replies: a thread on lines of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Comment {
+    pub id: u64,
+    pub path: String,
+    /// The last line it's on, where the thread shows.
+    pub line: u32,
+    /// The first, for a comment on several lines.
+    pub from: Option<u32>,
+    pub side: Side,
+    pub author: String,
+    pub body: String,
+    pub at: u64,
+    pub resolved: bool,
+    pub replies: Vec<Answer>,
+    /// The lines it was on are gone.
+    pub outdated: bool,
+}
+
+impl Comment {
+    pub fn first(&self) -> u32 {
+        self.from.unwrap_or(self.line).min(self.line)
+    }
+
+    /// "line 14" or "lines 14 to 20".
+    pub fn place(&self) -> String {
+        if self.first() == self.line {
+            format!("line {}", self.line)
+        } else {
+            format!("lines {} to {}", self.first(), self.line)
+        }
+    }
+}
+
+/// Something attached to say what the review is about.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct ContextItem {
+    pub id: u64,
+    /// description, kb, url, file or note.
+    pub kind: String,
+    pub title: Option<String>,
+    pub target: Option<String>,
+    pub body: Option<String>,
+    pub author: String,
+    pub at: u64,
+    /// An attached file's text, as it is now.
+    pub text: Option<String>,
+}
+
+impl ContextItem {
+    pub fn heading(&self) -> String {
+        self.title
+            .clone()
+            .or_else(|| self.target.clone())
+            .unwrap_or_else(|| match self.kind.as_str() {
+                "description" => "Description".into(),
+                other => other.to_string(),
+            })
+    }
+
+    /// What it is and who attached it, under its heading.
+    pub fn byline(&self) -> String {
+        let what = match self.kind.as_str() {
+            "description" => "Pull request description".to_string(),
+            "kb" => "Knowledge Base note".to_string(),
+            "url" => self.target.clone().unwrap_or_else(|| "Link".into()),
+            "file" => format!("File {}", self.target.clone().unwrap_or_default()),
+            _ => "Note".to_string(),
+        };
+        format!("{what} · {}", self.author)
+    }
+
+    /// The text to show under it.
+    pub fn text(&self) -> &str {
+        self.text.as_deref().or(self.body.as_deref()).unwrap_or("")
+    }
+}
+
+/// Everything about the open review.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Detail {
+    pub review: ReviewRow,
+    pub files: Vec<Change>,
+    /// Every file in the checkout, the review's own included.
+    pub tree: Vec<String>,
+    pub comments: Vec<Comment>,
+    pub context: Vec<ContextItem>,
+}
+
+impl Detail {
+    pub fn change(&self, path: &str) -> Option<&Change> {
+        self.files.iter().find(|c| c.path == path)
+    }
+}
+
+/// A new comment, a reply or a resolve, as the page sends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Write {
+    Comment {
+        path: String,
+        from: u32,
+        line: u32,
+        side: Side,
+        body: String,
+    },
+    Reply {
+        id: u64,
+        body: String,
+    },
+    Resolve {
+        id: u64,
+        resolved: bool,
+    },
+    Clear {
+        paths: Vec<String>,
+        undo: bool,
+    },
+    AddContext {
+        kind: String,
+        target: Option<String>,
+        title: Option<String>,
+        body: Option<String>,
+    },
+    RemoveContext {
+        id: u64,
+    },
+}
+
+impl Write {
+    fn call(&self, review: &str) -> (&'static str, Value) {
+        match self {
+            Write::Comment {
+                path,
+                from,
+                line,
+                side,
+                body,
+            } => (
+                "/api/comment",
+                json!({
+                    "review": review, "path": path, "line": line,
+                    "from": (from < line).then_some(from),
+                    "side": if *side == Side::Base { "base" } else { "head" },
+                    "body": body,
+                }),
+            ),
+            Write::Reply { id, body } => ("/api/reply", json!({ "review": review, "id": id, "body": body })),
+            Write::Resolve { id, resolved } => (
+                "/api/resolve",
+                json!({ "review": review, "id": id, "resolved": resolved }),
+            ),
+            Write::Clear { paths, undo } => ("/api/clear", json!({ "review": review, "paths": paths, "undo": undo })),
+            Write::AddContext {
+                kind,
+                target,
+                title,
+                body,
+            } => (
+                "/api/context",
+                json!({ "review": review, "kind": kind, "target": target, "title": title, "body": body }),
+            ),
+            Write::RemoveContext { id } => ("/api/context/remove", json!({ "review": review, "id": id })),
+        }
+    }
+}
+
+/// `rb web`'s API, over whatever carries the requests.
+#[derive(Clone)]
+pub struct Api {
+    transport: Arc<dyn Transport>,
+}
+
+impl Api {
+    pub fn new(transport: impl Transport) -> Api {
+        Api {
+            transport: Arc::new(transport),
+        }
+    }
+
+    fn get<T: DeserializeOwned + 'static>(&self, path: String) -> Reply<T> {
+        let reply = self.transport.get(path);
+        Box::pin(async move { read(reply.await?) })
+    }
+
+    pub fn reviews(&self) -> Reply<Reviews> {
+        self.get("/api/reviews".into())
+    }
+
+    pub fn review(&self, name: &str) -> Reply<Detail> {
+        self.get(format!("/api/review?r={}", encode(name)))
+    }
+
+    /// A file's text as it is now, or at the base. `None` for a file that
+    /// isn't text.
+    pub fn file(&self, review: &str, path: &str, side: Side) -> Reply<String> {
+        let mut url = format!("/api/file?r={}&p={}", encode(review), encode(path));
+        if side == Side::Base {
+            url.push_str("&side=base");
+        }
+        let reply = self.transport.get(url);
+        Box::pin(async move {
+            let response = reply.await?;
+            if response.status != 200 {
+                return Err(failure(&response));
+            }
+            String::from_utf8(response.body).map_err(|_| "This file isn't text.".to_string())
+        })
+    }
+
+    pub fn prompt(&self, review: &str) -> Reply<String> {
+        let reply = self.get::<Value>(format!("/api/prompt?r={}", encode(review)));
+        Box::pin(async move { Ok(reply.await?["prompt"].as_str().unwrap_or_default().to_string()) })
+    }
+
+    pub fn write(&self, review: &str, write: &Write) -> Reply<Value> {
+        let (path, body) = write.call(review);
+        let reply = self
+            .transport
+            .post(path.to_string(), body.to_string().into_bytes(), "application/json");
+        Box::pin(async move { read(reply.await?) })
+    }
+}
+
+fn read<T: DeserializeOwned>(response: Response) -> Result<T, String> {
+    if response.status != 200 {
+        return Err(failure(&response));
+    }
+    serde_json::from_slice(&response.body).map_err(|e| format!("rb web answered with something unexpected ({e})."))
+}
+
+fn failure(response: &Response) -> String {
+    serde_json::from_slice::<Value>(&response.body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(String::from))
+        .unwrap_or_else(|| format!("rb web answered {}.", response.status))
+}
+
+/// Encodes a query parameter.
+pub fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}

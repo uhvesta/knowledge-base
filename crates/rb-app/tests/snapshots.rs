@@ -1,0 +1,314 @@
+//! Snapshot tests: rb web's editor, driven with keys, clicks and typing
+//! over a review in memory, rendered offscreen and compared with the
+//! reference images in `tests/snapshots/`.
+//!
+//! Every run writes what it rendered to `target/snapshots/`, and a
+//! `<name>.diff.png` beside any screen that changed. To accept the new
+//! look, run `RB_UPDATE_SNAPSHOTS=1 cargo test -p review-base-app --test
+//! snapshots` and commit the images.
+//!
+//! Linux only, as the app's own: the references are drawn with Inter and
+//! DejaVu Sans Mono by the wgpu renderer.
+
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, HeadlessAppContext, Window, px, size};
+use image::{Rgba, RgbaImage};
+use rb_app::api::{Api, Side};
+use rb_app::fixture::Fake;
+use rb_app::model::{Action, Editor, State};
+use rb_app::ui::{self, Workbench};
+
+const CHANNEL_TOLERANCE: u8 = 40;
+const PIXEL_TOLERANCE: usize = 60;
+
+fn references() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots")
+}
+
+fn output() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots")
+}
+
+struct Snapshots {
+    update: bool,
+    failures: Vec<String>,
+}
+
+impl Snapshots {
+    fn new() -> Snapshots {
+        std::fs::create_dir_all(output()).unwrap();
+        std::fs::create_dir_all(references()).unwrap();
+        Snapshots {
+            update: std::env::var_os("RB_UPDATE_SNAPSHOTS").is_some(),
+            failures: Vec::new(),
+        }
+    }
+
+    fn check(&mut self, name: &str, image: RgbaImage) {
+        // The app's own snapshots share the folder, so these are rb-.
+        image.save(output().join(format!("rb-{name}.png"))).unwrap();
+        let reference = references().join(format!("{name}.png"));
+        if self.update {
+            save_small(&image, &reference);
+            return;
+        }
+        let Ok(expected) = image::open(&reference) else {
+            self.failures
+                .push(format!("{name}: no reference image, run with RB_UPDATE_SNAPSHOTS=1"));
+            return;
+        };
+        let expected = expected.to_rgba8();
+        if expected.dimensions() != image.dimensions() {
+            self.failures.push(format!(
+                "{name}: {:?} now, {:?} in the reference",
+                image.dimensions(),
+                expected.dimensions()
+            ));
+            return;
+        }
+        let mut diff = RgbaImage::new(image.width(), image.height());
+        let mut changed = 0;
+        for (x, y, now) in image.enumerate_pixels() {
+            let was = expected.get_pixel(x, y);
+            if now.0.iter().zip(was.0).any(|(a, b)| a.abs_diff(b) > CHANNEL_TOLERANCE) {
+                changed += 1;
+                diff.put_pixel(x, y, Rgba([230, 30, 30, 255]));
+            } else {
+                let [r, g, b, _] = now.0;
+                let grey = ((u16::from(r) + u16::from(g) + u16::from(b)) / 3) as u8;
+                diff.put_pixel(x, y, Rgba([grey, grey, grey, 60]));
+            }
+        }
+        if changed > PIXEL_TOLERANCE {
+            diff.save(output().join(format!("rb-{name}.diff.png"))).unwrap();
+            self.failures.push(format!("{name}: {changed} pixels changed"));
+        }
+    }
+
+    fn finish(self) {
+        assert!(
+            self.failures.is_empty(),
+            "screens differ from tests/snapshots/ (see target/snapshots/):\n{}",
+            self.failures.join("\n")
+        );
+    }
+}
+
+struct Screen<'a> {
+    cx: &'a mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    workbench: Entity<Workbench>,
+}
+
+impl Screen<'_> {
+    #[track_caller]
+    fn until(&mut self, what: &str, mut ready: impl FnMut(&mut Window, &mut App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.cx.run_until_parked();
+            let done = self
+                .cx
+                .update_window(self.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    ready(window, cx)
+                })
+                .unwrap();
+            if done {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+            self.cx.advance_clock(Duration::from_millis(10));
+        }
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                act(window, cx);
+            })
+            .unwrap();
+    }
+
+    fn send(&mut self, action: Action) {
+        let workbench = self.workbench.clone();
+        self.cx.update(|cx| workbench.update(cx, |w, cx| w.send(action, cx)));
+    }
+
+    fn state<T>(&mut self, read: impl FnOnce(&State) -> T) -> T {
+        let workbench = self.workbench.clone();
+        self.cx.update(|cx| workbench.read(cx).read(read))
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(20));
+            self.cx
+                .update_window(self.window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+    }
+
+    fn shoot(&mut self, snapshots: &mut Snapshots, name: &str) {
+        self.settle();
+        let image = self.cx.capture_screenshot(self.window).expect("offscreen rendering");
+        snapshots.check(name, image);
+    }
+}
+
+fn save_small(image: &RgbaImage, path: &Path) {
+    use image::ImageEncoder as _;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    PngEncoder::new_with_quality(file, CompressionType::Best, FilterType::Adaptive)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+}
+
+fn pin_fonts() {
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kb-app/fonts");
+    let output = output();
+    std::fs::create_dir_all(&output).unwrap();
+    let config = output.join("rb-fonts.conf");
+    std::fs::write(
+        &config,
+        format!(
+            "<?xml version=\"1.0\"?>\n<fontconfig>\n  <dir>{}</dir>\n  \
+             <alias><family>sans-serif</family><prefer><family>Inter</family></prefer></alias>\n  \
+             <alias><family>monospace</family><prefer><family>DejaVu Sans Mono</family></prefer></alias>\n\
+             </fontconfig>\n",
+            fonts.display()
+        ),
+    )
+    .unwrap();
+    // SAFETY: set before the app or any thread that reads the environment
+    // starts; this test is the only one in its binary.
+    unsafe { std::env::set_var("FONTCONFIG_FILE", &config) };
+}
+
+#[test]
+fn screens() {
+    pin_fonts();
+    // Two hours after the fixture's comments were written.
+    kb_core::clock::freeze(jiff::Timestamp::from_second(1_765_900_000 + 2 * 3600).unwrap());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_kit::platform::current_platform(true).text_system(),
+        Arc::new(kb_app::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        kb_app::fonts::register(cx);
+        ui::init(true, cx);
+    });
+    let handle = runtime.handle().clone();
+    let mut opened = None;
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(1280.), px(800.)), |window, cx| {
+            let editor = Editor::new(Api::new(Fake::new()));
+            let workbench =
+                cx.new(|cx| Workbench::new(editor, State::new(true), kb_app::spawn_on(&handle), window, cx));
+            opened = Some(workbench.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(workbench, window, cx))
+        })
+        .expect("open an offscreen window")
+        .into();
+    let mut screen = Screen {
+        cx: &mut cx,
+        window,
+        workbench: opened.unwrap(),
+    };
+    let mut snapshots = Snapshots::new();
+
+    // The review opens on its first change, with its context beside it.
+    screen.until("the first change", |window, _| window.try_find("tab-0-1").is_some());
+    screen.until("its text", |_, _| true);
+    let loaded = |s: &State| s.texts.values().all(|t| t.head.is_some());
+    while !screen.state(loaded) {
+        screen.settle();
+    }
+
+    // A file with a thread on two lines, where an agent answered.
+    screen.act(|window, cx| window.click("tree-src/sync.rs", cx));
+    while !screen.state(|s| {
+        s.texts
+            .get("src/sync.rs")
+            .is_some_and(|t| t.base.is_some() && t.head.is_some())
+    }) {
+        screen.settle();
+    }
+    screen.shoot(&mut snapshots, "main");
+
+    // A new comment on three lines, written in markdown.
+    screen.send(Action::StartComment {
+        path: "src/sync.rs".into(),
+        side: Side::Head,
+        from: 6,
+        line: 7,
+    });
+    screen.settle();
+    screen.act(|window, cx| window.input("Does `scan` need the retry too?", cx));
+    screen.shoot(&mut snapshots, "comment");
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.settle();
+    assert!(screen.state(|s| s.composer.is_none()), "escape closes the comment");
+
+    // About this review: the PR's description and a note.
+    screen.act(|window, cx| window.click("tab-0-0", cx));
+    screen.shoot(&mut snapshots, "about");
+
+    // Two groups side by side.
+    screen.act(|window, cx| window.click("tab-0-2", cx));
+    screen.act(|window, cx| window.press("cmd-\\", cx));
+    screen.act(|window, cx| window.click("tree-src/retry.rs", cx));
+    while !screen.state(|s| s.texts.get("src/retry.rs").is_some_and(|t| t.head.is_some())) {
+        screen.settle();
+    }
+    screen.shoot(&mut snapshots, "panes");
+
+    // ⇧⌘O finds a file by its letters.
+    screen.act(|window, cx| window.press("cmd-shift-o", cx));
+    screen.settle();
+    screen.act(|window, cx| window.input("lib", cx));
+    screen.shoot(&mut snapshots, "quick-open");
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.settle();
+    assert!(screen.state(|s| s.overlay.is_none()), "escape closes quick open");
+
+    // ⇧⌘P lists the commands with their keys.
+    screen.act(|window, cx| window.press("cmd-shift-p", cx));
+    screen.shoot(&mut snapshots, "palette");
+    screen.act(|window, cx| window.press("escape", cx));
+
+    // ⌃Tab lists the open editors, the last one shown first.
+    screen.act(|window, cx| window.press("ctrl-tab", cx));
+    screen.shoot(&mut snapshots, "switcher");
+    screen.act(|window, cx| window.press("escape", cx));
+
+    // The review switcher.
+    screen.act(|window, cx| window.press("cmd-r", cx));
+    screen.until("the reviews", |window, _| window.try_find("quick-row-1").is_some());
+    screen.shoot(&mut snapshots, "reviews");
+    screen.act(|window, cx| window.press("escape", cx));
+
+    snapshots.finish();
+}

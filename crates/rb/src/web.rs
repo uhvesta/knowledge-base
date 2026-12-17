@@ -766,6 +766,28 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                 comments::resolve(state, i, &[id], resolved)?;
                 Ok(json!({ "id": id, "resolved": resolved }))
             }),
+            ("POST", "/api/context") => change(shared, &body, |state, i| {
+                let word = body["kind"].as_str().unwrap_or("note");
+                let kind = crate::context::kind(word)?;
+                let text = |key: &str| body[key].as_str().map(String::from);
+                let id = crate::context::add(
+                    state,
+                    i,
+                    crate::context::New {
+                        kind,
+                        target: text("target"),
+                        title: text("title"),
+                        body: text("body"),
+                        author: author(state, i),
+                    },
+                )?;
+                Ok(json!({ "id": id }))
+            }),
+            ("POST", "/api/context/remove") => change(shared, &body, |state, i| {
+                let id = body["id"].as_u64().ok_or_else(|| Error::new("Which item?"))?;
+                crate::context::remove(state, i, id)?;
+                Ok(json!({ "id": id }))
+            }),
             (_, _) if !get && !matches!(request.method.as_str(), "POST") => {
                 Ok(Response::error(405, "rb web takes GET and POST."))
             }
@@ -906,6 +928,7 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
         }).collect::<Vec<_>>(),
         "tree": *snapshot.tree,
         "comments": comments::list(review, true),
+        "context": crate::context::list(review),
     })))
 }
 

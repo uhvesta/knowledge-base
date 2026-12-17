@@ -1,0 +1,664 @@
+//! The window, as VS Code draws it: the review's folders on the left, its
+//! files in tabs in the middle, split into groups, and the comments under
+//! the lines they're on. ⇧⌘P lists commands, ⇧⌘O opens a file, ⌃Tab moves
+//! between open editors, and the title bar switches reviews.
+
+mod about;
+mod code;
+pub mod markdown;
+mod overlay;
+mod tree;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use tca::{Effect, LocalStore, Reducer};
+use tokio::sync::Notify;
+
+use crate::model::{Action, Command, Editor, Overlay, Pane, State, Tab};
+use crate::theme::*;
+
+actions!(
+    rb,
+    [
+        ShowCommands,
+        ShowFiles,
+        ShowReviews,
+        ShowEditors,
+        ToggleSidebar,
+        ToggleTerminal,
+        SplitRight,
+        CloseEditor,
+        NextChange,
+        Dismiss,
+        SelectUp,
+        SelectDown,
+        Choose,
+        SendComment,
+        CopyPrompt
+    ]
+);
+
+const WORKBENCH: &str = "Workbench";
+const QUICK_INPUT: &str = "QuickInput";
+const COMPOSER: &str = "Composer";
+const SWITCHER: &str = "Switcher";
+
+pub const TITLEBAR_HEIGHT: f32 = 35.;
+pub const STATUSBAR_HEIGHT: f32 = 22.;
+pub const TABS_HEIGHT: f32 = 35.;
+pub const SIDEBAR_WIDTH: f32 = 260.;
+
+/// A key with `cmd-` on a Mac, `ctrl-` elsewhere.
+fn primary(mac: bool, key: &str) -> &'static str {
+    // Bound once, when the window opens.
+    Box::leak(
+        if mac {
+            format!("cmd-{key}")
+        } else {
+            format!("ctrl-{key}")
+        }
+        .into_boxed_str(),
+    )
+}
+
+/// Sets the editor up after `gpui_kit::init`: the dark theme, the app's
+/// fonts in it, and the keys. `mac` says whether ⌘ or Ctrl is the
+/// command key.
+pub fn init(mac: bool, cx: &mut App) {
+    component::Theme::change(component::ThemeMode::Dark, None, cx);
+    let theme = component::Theme::global_mut(cx);
+    theme.mono_font_family = kb_app::theme::mono().into();
+    theme.font_family = kb_app::theme::sans().into();
+    theme.background = color(EDITOR).into();
+    theme.foreground = color(TEXT).into();
+    theme.border = color(BORDER).into();
+    theme.input = color(0x3C3C3C).into();
+    theme.ring = color(FOCUS).into();
+    theme.caret = color(0xAEAFAD).into();
+    theme.selection = alpha(0x264F78, 1.0);
+    let p = |key: &str| primary(mac, key);
+    cx.bind_keys([
+        KeyBinding::new(p("shift-p"), ShowCommands, Some(WORKBENCH)),
+        KeyBinding::new("f1", ShowCommands, Some(WORKBENCH)),
+        KeyBinding::new(p("shift-o"), ShowFiles, Some(WORKBENCH)),
+        KeyBinding::new(p("p"), ShowFiles, Some(WORKBENCH)),
+        KeyBinding::new(p("r"), ShowReviews, Some(WORKBENCH)),
+        // ⌃Tab, as VS Code; browsers keep ⌃Tab for their own tabs, so
+        // ⌥Tab (Alt+Tab off a Mac is the system's) and ⌃` do it there too.
+        KeyBinding::new("ctrl-tab", ShowEditors, Some(WORKBENCH)),
+        KeyBinding::new("alt-`", ShowEditors, Some(WORKBENCH)),
+        KeyBinding::new("ctrl-tab", ShowEditors, Some(SWITCHER)),
+        KeyBinding::new("alt-`", ShowEditors, Some(SWITCHER)),
+        KeyBinding::new(p("b"), ToggleSidebar, Some(WORKBENCH)),
+        KeyBinding::new("ctrl-`", ToggleTerminal, Some(WORKBENCH)),
+        KeyBinding::new(p("\\"), SplitRight, Some(WORKBENCH)),
+        KeyBinding::new(p("w"), CloseEditor, Some(WORKBENCH)),
+        KeyBinding::new("alt-f5", NextChange, Some(WORKBENCH)),
+        KeyBinding::new(p("alt-c"), CopyPrompt, Some(WORKBENCH)),
+        KeyBinding::new("escape", Dismiss, Some(WORKBENCH)),
+        KeyBinding::new("up", SelectUp, Some(QUICK_INPUT)),
+        KeyBinding::new("down", SelectDown, Some(QUICK_INPUT)),
+        KeyBinding::new("ctrl-p", SelectUp, Some(QUICK_INPUT)),
+        KeyBinding::new("ctrl-n", SelectDown, Some(QUICK_INPUT)),
+        KeyBinding::new("enter", Choose, Some(QUICK_INPUT)),
+        KeyBinding::new("escape", Dismiss, Some(QUICK_INPUT)),
+        KeyBinding::new("up", SelectUp, Some(SWITCHER)),
+        KeyBinding::new("down", SelectDown, Some(SWITCHER)),
+        KeyBinding::new("enter", Choose, Some(SWITCHER)),
+        KeyBinding::new(p("enter"), SendComment, Some(COMPOSER)),
+        KeyBinding::new("escape", Dismiss, Some(COMPOSER)),
+    ]);
+}
+
+/// The reducer, with a nudge to draw the window again after each change.
+pub struct Watched {
+    editor: Editor,
+    wake: Arc<Notify>,
+}
+
+impl Reducer for Watched {
+    type State = State;
+    type Action = Action;
+
+    fn reduce(&self, state: &mut State, action: Action) -> Effect<Action> {
+        let effect = self.editor.reduce(state, action);
+        self.wake.notify_one();
+        effect
+    }
+}
+
+/// A file's diff as a pane draws it, made again when the file changes.
+struct Shown {
+    key: String,
+    state: Entity<DiffState>,
+}
+
+use gpui_kit::component::diff::DiffState;
+
+/// The comment being written, and its field.
+struct ComposerField {
+    key: (String, u32, Option<u64>),
+    input: Entity<TextareaState>,
+    _subscription: Subscription,
+}
+
+pub struct Workbench {
+    store: LocalStore<Watched>,
+    focus: FocusHandle,
+    /// The quick input's field.
+    query: Entity<InputState>,
+    /// What the quick input showed when last drawn, to clear its field.
+    overlay_kind: Option<std::mem::Discriminant<Overlay>>,
+    composer: Option<ComposerField>,
+    /// Each pane's open file, by pane and path.
+    diffs: HashMap<(usize, String), Shown>,
+    tree_scroll: UniformListScrollHandle,
+    /// Whatever tells the window the review changed, kept while it's open.
+    watch: Option<Box<dyn std::any::Any>>,
+    /// The browser's clipboard, where GPUI's can't reach.
+    clipboard: Option<Arc<dyn Fn(String)>>,
+    _tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workbench {
+    pub fn new(
+        editor: Editor,
+        start: State,
+        spawn: kb_app::Spawner,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let wake = Arc::new(Notify::new());
+        let model = Watched {
+            editor,
+            wake: wake.clone(),
+        };
+        let store = LocalStore::with_spawner(move |future| spawn(future), start, model);
+        let reduce = store.run();
+        let tasks = vec![
+            cx.spawn(async move |_, _| reduce.await),
+            cx.spawn(async move |this, cx| {
+                loop {
+                    wake.notified().await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }),
+        ];
+        let query = cx.new(|cx| InputState::new(window, cx));
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&query, window, |this, input, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => {
+                        let text = input.read(cx).value().to_string();
+                        this.send(Action::Query(text), cx);
+                    }
+                    InputEvent::PressEnter { .. } => this.send(Action::Choose, cx),
+                    _ => {}
+                }),
+            ];
+        store.send(Action::Load);
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Workbench {
+            store,
+            focus,
+            query,
+            overlay_kind: None,
+            composer: None,
+            diffs: HashMap::new(),
+            tree_scroll: UniformListScrollHandle::new(),
+            watch: None,
+            clipboard: None,
+            _tasks: tasks,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn send(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.store.send(action);
+        cx.notify();
+    }
+
+    pub fn read<T>(&self, read: impl FnOnce(&State) -> T) -> T {
+        self.store.with_state(read)
+    }
+
+    /// Reloads a review each time `changes` names one, keeping `watch`,
+    /// which sends them, while the window is open.
+    pub fn listen(
+        &mut self,
+        watch: Box<dyn std::any::Any>,
+        mut changes: tokio::sync::mpsc::UnboundedReceiver<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.watch = Some(watch);
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            while let Some(review) = changes.recv().await {
+                if this
+                    .update(cx, |this, cx| this.send(Action::Changed(review), cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub fn use_clipboard(&mut self, write: Arc<dyn Fn(String)>) {
+        self.clipboard = Some(write);
+    }
+
+    /// Keeps the window's own parts in step with the state: the quick
+    /// input's field, the comment field, and each pane's diff.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The quick input: cleared and focused as it opens.
+        let kind = self.read(|s| s.overlay.as_ref().map(std::mem::discriminant));
+        let typed = self.read(|s| !matches!(s.overlay, Some(Overlay::Editors { .. }) | None));
+        if kind != self.overlay_kind {
+            self.overlay_kind = kind;
+            if kind.is_some() && typed {
+                self.query.update(cx, |q, cx| {
+                    q.set_value("", window, cx);
+                    q.focus(window, cx);
+                });
+            } else if kind.is_none()
+                && let Some(field) = &self.composer
+            {
+                // Back to the comment that was being written.
+                field.input.update(cx, |i, cx| i.focus(window, cx));
+            } else {
+                self.focus.focus(window, cx);
+            }
+        }
+        // The comment field.
+        let want = self.read(|s| s.composer.as_ref().map(|c| (c.path.clone(), c.line, c.reply_to)));
+        match (want, self.composer.as_ref()) {
+            (None, Some(_)) => {
+                self.composer = None;
+                self.focus.focus(window, cx);
+            }
+            (Some(key), current) if current.is_none_or(|c| c.key != key) => {
+                let placeholder = if key.2.is_some() {
+                    "Reply"
+                } else {
+                    "Add a comment. Markdown works."
+                };
+                let input = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).placeholder(placeholder));
+                input.update(cx, |i, cx| i.focus(window, cx));
+                let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
+                    if let InputEvent::Change = event {
+                        let text = input.read(cx).value().to_string();
+                        this.store.send(Action::Compose(text));
+                    }
+                });
+                self.composer = Some(ComposerField {
+                    key,
+                    input,
+                    _subscription: subscription,
+                });
+            }
+            _ => {}
+        }
+        // The prompt, onto the clipboard.
+        if let Some(prompt) = self.read(|s| s.prompt.clone()) {
+            match &self.clipboard {
+                Some(write) => write(prompt),
+                None => cx.write_to_clipboard(ClipboardItem::new_string(prompt)),
+            }
+            self.store.send(Action::Copied);
+        }
+        code::sync(self, cx);
+    }
+
+    fn on_action<A: gpui_kit::Action>(action: Action) -> impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) {
+        move |this, _, _, cx| this.send(action.clone(), cx)
+    }
+}
+
+impl Render for Workbench {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync(window, cx);
+        let store = self.store.clone();
+        store.with_state(|state| self.draw(state, window, cx))
+    }
+}
+
+impl Workbench {
+    fn draw(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let editors = div()
+            .id("editors")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .bg(color(EDITOR))
+            .children(
+                state
+                    .panes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pane)| self.pane(state, i, pane, window, cx)),
+            );
+        div()
+            .id("workbench")
+            .key_context(WORKBENCH)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_action::<ShowCommands>(Action::ShowCommands)))
+            .on_action(cx.listener(Self::on_action::<ShowFiles>(Action::ShowFiles)))
+            .on_action(cx.listener(Self::on_action::<ShowReviews>(Action::ShowReviews)))
+            .on_action(cx.listener(Self::on_action::<ShowEditors>(Action::ShowEditors)))
+            .on_action(cx.listener(Self::on_action::<ToggleSidebar>(Action::ToggleSidebar)))
+            .on_action(cx.listener(Self::on_action::<ToggleTerminal>(Action::ToggleTerminal)))
+            .on_action(cx.listener(Self::on_action::<SplitRight>(Action::SplitRight)))
+            .on_action(cx.listener(Self::on_action::<CloseEditor>(Action::CloseEditor)))
+            .on_action(cx.listener(Self::on_action::<NextChange>(Action::NextChange)))
+            .on_action(cx.listener(Self::on_action::<Dismiss>(Action::Dismiss)))
+            .on_action(cx.listener(Self::on_action::<SelectUp>(Action::Move(-1))))
+            .on_action(cx.listener(Self::on_action::<SelectDown>(Action::Move(1))))
+            .on_action(cx.listener(Self::on_action::<Choose>(Action::Choose)))
+            .on_action(cx.listener(Self::on_action::<SendComment>(Action::Send)))
+            .on_action(cx.listener(Self::on_action::<CopyPrompt>(Action::Run(Command::CopyPrompt))))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color(EDITOR))
+            .font_family(kb_app::theme::sans())
+            .text_size(px(13.))
+            .line_height(relative(1.4))
+            .text_color(color(TEXT))
+            .child(self.titlebar(state, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .when(state.sidebar, |d| d.child(tree::view(self, state, cx)))
+                    .child(editors),
+            )
+            .child(self.statusbar(state, cx))
+            .when(state.overlay.is_some(), |d| d.child(overlay::view(self, state, cx)))
+            .into_any_element()
+    }
+
+    fn titlebar(&self, state: &State, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = state
+            .detail()
+            .map(|d| d.review.label())
+            .or_else(|| state.review.clone())
+            .unwrap_or_else(|| "No reviews yet".into());
+        div()
+            .id("titlebar")
+            .flex_none()
+            .h(px(TITLEBAR_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(color(TITLEBAR))
+            .border_b_1()
+            .border_color(color(BORDER))
+            .child(
+                div()
+                    .id("review-switcher")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(format!("Switch review: {label}"))
+                    .w(px(520.))
+                    .max_w(relative(0.6))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .bg(color(0x262626))
+                    .border_1()
+                    .border_color(color(0x3C3C3C))
+                    .text_size(px(12.5))
+                    .text_color(color(TEXT))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(color(0x2D2D2D)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowReviews, cx)))
+                    .child(
+                        svg()
+                            .path(kb_app::assets::icon("search"))
+                            .size(px(13.))
+                            .text_color(color(MUTED)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label),
+                    ),
+            )
+    }
+
+    fn statusbar(&self, state: &State, cx: &mut Context<Self>) -> impl IntoElement {
+        let detail = state.detail();
+        let branch = detail.and_then(|d| d.review.branch.clone());
+        let changed = detail.map_or(0, |d| d.files.len());
+        let comments = state.open_comments();
+        let host = match &state.reviews {
+            Some(Ok(r)) if !r.host.is_empty() => Some(r.host.clone()),
+            _ => None,
+        };
+        let error = match (&state.reviews, &state.detail) {
+            (Some(Err(e)), _) | (_, Some(Err(e))) => Some(e.clone()),
+            _ => None,
+        };
+        let item = |id: &'static str, text: String| {
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(text.clone())
+                .flex()
+                .items_center()
+                .h_full()
+                .px(px(8.))
+                .hover(|s| s.bg(color(0x2B2B2B)))
+                .child(text)
+        };
+        div()
+            .id("statusbar")
+            .flex_none()
+            .h(px(STATUSBAR_HEIGHT))
+            .flex()
+            .items_center()
+            .bg(color(STATUSBAR))
+            .border_t_1()
+            .border_color(color(BORDER))
+            .text_size(px(12.))
+            .text_color(color(MUTED))
+            .when_some(host, |d, host| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h_full()
+                        .px(px(10.))
+                        .bg(color(ACCENT))
+                        .text_color(color(BRIGHT))
+                        .child(format!("rb: {host}")),
+                )
+            })
+            .when_some(branch, |d, branch| {
+                d.child(item("status-branch", format!("⎇ {branch}")))
+            })
+            .child(item("status-changed", crate::model::plural(changed, "changed file")))
+            .child(
+                item("status-comments", crate::model::plural(comments, "open comment"))
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Run(Command::CopyPrompt), cx)),
+                    ),
+            )
+            .child(div().flex_1())
+            .when_some(state.notice.clone().or(error), |d, notice| {
+                d.child(
+                    div()
+                        .id("status-notice")
+                        .test_support()
+                        .aria_label(notice.clone())
+                        .px(px(8.))
+                        .text_color(color(TEXT))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(notice),
+                )
+            })
+    }
+
+    fn pane(
+        &mut self,
+        state: &State,
+        index: usize,
+        pane: &Pane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focused = index == state.focused;
+        let tabs = div()
+            .id(SharedString::from(format!("tabs-{index}")))
+            .flex_none()
+            .h(px(TABS_HEIGHT))
+            .flex()
+            .bg(color(TABS))
+            .border_b_1()
+            .border_color(color(BORDER))
+            .overflow_x_scroll()
+            .children(pane.tabs.iter().enumerate().map(|(i, tab)| {
+                let active = i == pane.active;
+                let status = match tab {
+                    Tab::File(path) => state.detail().and_then(|d| d.change(path)).map(|c| c.status),
+                    Tab::Context => None,
+                };
+                let ink = match status {
+                    Some(crate::api::Status::Added) => ADDED,
+                    Some(crate::api::Status::Deleted) => DELETED,
+                    Some(_) => MODIFIED,
+                    None if active => BRIGHT,
+                    None => MUTED,
+                };
+                let title = tab.title();
+                div()
+                    .id(SharedString::from(format!("tab-{index}-{i}")))
+                    .test_support()
+                    .role(Role::Tab)
+                    .aria_label(title.clone())
+                    .aria_selected(active)
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(12.))
+                    .pr(px(6.))
+                    .border_r_1()
+                    .border_color(color(BORDER))
+                    .bg(color(if active { TAB_ACTIVE } else { TABS }))
+                    .when(active && focused, |d| d.border_t_1().border_color(color(ACCENT)))
+                    .text_color(color(ink))
+                    .when(status == Some(crate::api::Status::Deleted), |d| d.line_through())
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.send(Action::ShowTab { pane: index, index: i }, cx)
+                    }))
+                    .child(title)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("tab-close-{index}-{i}")))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Close")
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .when(!active, |d| d.opacity(0.))
+                            .hover(|s| s.bg(color(0x3C3C3C)).opacity(1.))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.send(Action::CloseTab { pane: index, index: i }, cx)
+                            }))
+                            .child(
+                                svg()
+                                    .path(kb_app::assets::icon("close"))
+                                    .size(px(12.))
+                                    .text_color(color(TEXT)),
+                            ),
+                    )
+            }));
+        let body: AnyElement = match pane.shown() {
+            Some(Tab::File(path)) => code::view(self, state, index, path, window, cx).into_any_element(),
+            Some(Tab::Context) => about::view(state, cx).into_any_element(),
+            None => empty(state).into_any_element(),
+        };
+        div()
+            .id(SharedString::from(format!("pane-{index}")))
+            .test_support()
+            .role(Role::Group)
+            .aria_label(format!("Editor group {}", index + 1))
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .when(index > 0, |d| d.border_l_1().border_color(color(BORDER)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    if this.read(|s| s.focused) != index {
+                        this.send(Action::FocusPane(index), cx);
+                    }
+                }),
+            )
+            .child(tabs)
+            .when(pane.tabs.is_empty(), |d| d.child(empty(state)))
+            .when(!pane.tabs.is_empty(), |d| d.child(body))
+            .into_any_element()
+    }
+}
+
+/// An editor group with nothing open: the keys to open something.
+fn empty(state: &State) -> impl IntoElement {
+    let keys = |label: &'static str, keys: &str| {
+        div()
+            .flex()
+            .gap(px(16.))
+            .child(div().w(px(140.)).text_right().child(label))
+            .child(div().text_color(color(TEXT)).child(keys.to_string()))
+    };
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .text_color(color(MUTED))
+        .child(keys(
+            "Show All Commands",
+            Command::OpenFile.keys(state.mac).replace('O', "P").as_str(),
+        ))
+        .child(keys("Go to File", Command::OpenFile.keys(state.mac)))
+        .child(keys("Switch Review", Command::SwitchReview.keys(state.mac)))
+}
+
+/// "3 min ago" from seconds since 1970.
+pub fn ago(at: u64) -> String {
+    match jiff::Timestamp::from_second(at as i64) {
+        Ok(at) => kb_app::format::ago(at, &kb_app::format::now()),
+        Err(_) => String::new(),
+    }
+}
