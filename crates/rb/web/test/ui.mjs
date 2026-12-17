@@ -183,7 +183,14 @@ try {
   await page.waitForSelector(".rb-compose textarea");
   await page.waitForFunction(() => document.activeElement?.matches(".rb-compose textarea"));
   await page.keyboard.type("Should this be public?");
-  await page.click(".rb-compose button.go");
+  // The new card can still be settling into the editor's view zone.
+  const go = await page.waitForSelector(".rb-compose button.go", { visible: true });
+  await go.evaluate((b) => b.scrollIntoView({ block: "center" }));
+  await page.waitForFunction((b) => {
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest("button.go") === b;
+  }, {}, go);
+  await go.click();
   await page.waitForFunction(() => document.querySelectorAll(".rb-card:not(.rb-compose)").length === 2 && !document.querySelector(".rb-compose"));
   const mine = JSON.parse(run("comments", "--json")).comments.find((c) => c.body === "Should this be public?");
   assert.equal(mine.author, "Ada");
