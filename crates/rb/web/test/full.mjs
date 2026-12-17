@@ -122,12 +122,18 @@ try {
   // the rb extension still works there.
   const untrusted = await page
     .waitForFunction(
-      () => [...document.querySelectorAll(".monaco-dialog-box button, .dialog-buttons a, .dialog-buttons button")].find((b) => /don't trust/i.test(b.textContent)),
+      () => [...document.querySelectorAll(".monaco-dialog-box .monaco-button, .monaco-dialog-box button, .monaco-dialog-box a")].find((b) => /^\s*No\b/.test(b.textContent)),
       { timeout: 30000 },
     )
     .catch(() => null);
   if (untrusted) await untrusted.asElement()?.click();
-  const item = (name) => page.evaluate((name) => [...document.querySelectorAll(".explorer-item")].find((n) => n.textContent.trim() === name)?.click(), name);
+  await page.waitForFunction(() => !document.querySelector(".monaco-dialog-box"), { timeout: 10000 }).catch(() => null);
+  // A real click, as the explorer listens for the mouse.
+  const item = async (name) => {
+    const found = await page.evaluateHandle((name) => [...document.querySelectorAll(".explorer-item")].find((n) => n.textContent.trim() === name), name);
+    await found.asElement()?.click();
+    await new Promise((r) => setTimeout(r, 500));
+  };
   const listed = (name) =>
     page.waitForFunction((name) => [...document.querySelectorAll(".explorer-item")].some((n) => n.textContent.trim() === name), { timeout: 30000 }, name);
   const optional = async (name, fn) => {
