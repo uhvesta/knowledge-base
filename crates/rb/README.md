@@ -90,6 +90,7 @@ rb reply 3 Fixed in the next commit.
 rb resolve 3                  # and --undo to open it again
 
 rb web                        # the viewer, at http://127.0.0.1:7420
+rb web src/lib.rs             # the viewer, at that file of its review
 rb web --ssh devbox           # on devbox, forwarded to localhost:7420 here
 ```
 
@@ -134,6 +135,20 @@ That starts `rb web` on devbox, forwards its port to localhost:7420 here
 and opens it. If the connection drops it reconnects, and the page carries
 on. Ctrl-C stops both. Run `rb web` on devbox itself and it prints the
 `ssh -L` command to use instead.
+
+Run in a review's folder, `rb web` opens that review, and `rb web FILE`
+opens that file of it. With one already running, `rb web` just opens its
+page, so it doubles as the way to bring the viewer up.
+
+### cmux
+
+In a [cmux](https://cmux.com) terminal, `rb web` opens the page in a cmux
+browser split beside it instead of your browser, and `rb web --ssh devbox`
+does the same with the forwarded page. In a `cmux ssh` workspace, cmux
+doesn't let the remote computer open its browser yet, so `rb web` there
+says to open a browser pane (Cmd-Shift-L) at http://localhost:7420: cmux
+ssh's browser panes reach the remote computer's localhost, so the page
+needs no forward. `RB_NO_CMUX=1` opens your browser instead.
 
 Keys: `]c` and `[c` move between changes, `]f` and `[f` between changed
 files, `c` comments on the cursor's line, `x` clears the file, `i`, `s` and

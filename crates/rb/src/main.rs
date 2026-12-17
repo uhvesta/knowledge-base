@@ -176,7 +176,8 @@ enum Command {
     /// the folder tree coloured as in your editor, at localhost:7420. It
     /// listens on 127.0.0.1 only and turns other sites away. Over SSH, run
     /// `rb web --ssh HOST` on your own computer: it starts rb web there and
-    /// forwards it here.
+    /// forwards it here. In cmux it opens in a browser split; with one
+    /// running already, it opens that one's page.
     Web {
         /// The port, on 127.0.0.1. With --ssh, the port on this computer.
         #[arg(long, default_value_t = web::DEFAULT_PORT)]
@@ -199,6 +200,10 @@ enum Command {
         lifeline: bool,
         #[arg(long, hide = true)]
         token_stdin: bool,
+        /// A file or folder in a review to open the page at. With none, the
+        /// review this folder is in.
+        #[arg(conflicts_with = "ssh")]
+        path: Option<PathBuf>,
     },
     /// List the reviews.
     Ls,
@@ -266,6 +271,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             token,
             lifeline,
             token_stdin,
+            path,
         } => {
             return web::run(web::Options {
                 port: *port,
@@ -276,6 +282,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                 lifeline: *lifeline,
                 token_stdin: *token_stdin,
                 json: cli.json,
+                path: path.clone(),
             });
         }
         Command::Install {

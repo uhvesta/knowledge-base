@@ -36,6 +36,10 @@ impl World {
             .env("GIT_COMMITTER_EMAIL", "ada@example.com")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env_remove("SSH_CONNECTION")
+            .env_remove("CMUX_WORKSPACE_ID")
+            .env_remove("CMUX_SURFACE_ID")
+            .env_remove("CMUX_SOCKET_PATH")
+            .env_remove("RB_NO_CMUX")
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY");
     }
@@ -187,7 +191,7 @@ impl Server {
         if method == "POST" && !extra.iter().any(|l| l.starts_with("Content-Type")) {
             head.push_str("Content-Type: application/json\r\n");
         }
-        head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+        head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()));
         stream.write_all(head.as_bytes()).unwrap();
         stream.write_all(body.as_bytes()).unwrap();
         let mut all = Vec::new();
@@ -365,10 +369,55 @@ fn rb_web_opens_at_a_plain_address_and_only_for_this_computer() {
     assert!(head.contains("Content-Encoding: gzip"), "{head}");
     assert!(head.contains("script-src 'self'"), "{head}");
     assert_eq!(&page[..2], &[0x1f, 0x8b]);
-    let (status, _, _) = server.request("GET", "/assets/app.js", None, &[]);
-    assert_eq!(status, 200);
     let (status, _, _) = server.request("GET", "/assets/nothing.js", None, &[]);
     assert_eq!(status, 404);
+
+    // The page's files carry a hash of what's in them, so the browser keeps
+    // them for good; the page itself it checks each time, and gets a short
+    // answer when it hasn't changed.
+    let etag = head
+        .lines()
+        .find_map(|l| l.strip_prefix("ETag: "))
+        .expect("an ETag")
+        .to_string();
+    assert!(head.contains("Cache-Control: no-cache"), "{head}");
+    let (status, again, body) = server.request("GET", "/", None, &[&format!("If-None-Match: {etag}")]);
+    assert_eq!(status, 304, "{again}");
+    assert!(body.is_empty());
+
+    // One connection answers request after request, as browsers like.
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+    for _ in 0..3 {
+        write!(
+            stream,
+            "GET /api/reviews HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            server.port
+        )
+        .unwrap();
+        let mut length = 0;
+        let mut status = String::new();
+        std::io::BufRead::read_line(&mut reader, &mut status).unwrap();
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        loop {
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(n) = line.strip_prefix("Content-Length: ") {
+                length = n.trim().parse().unwrap();
+            }
+            if let Some(c) = line.strip_prefix("Connection: ") {
+                assert_eq!(c.trim(), "keep-alive");
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["reviews"][0]["name"], "widgets");
+    }
 }
 
 #[test]
@@ -526,6 +575,37 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
         }
     }
     assert_eq!(later.trim(), "data: {\"review\":\"widgets\"}");
+    let hash = |review: &Value| {
+        review["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == "src/new.rs")
+            .map(|f| f["hash"].as_str().unwrap().to_string())
+            .unwrap()
+    };
+    let before = hash(&server.get("/api/review?r=widgets"));
+
+    // A second edit to a file that's already changed leaves git's status as
+    // it was; the page hears about it all the same, and gets the new text.
+    world.write(repo.join("src/new.rs"), "fn new() { /* more, and more */ }\n");
+    let mut again = String::new();
+    loop {
+        let mut line = String::new();
+        if events.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        if line.starts_with("data:") {
+            again = line;
+            break;
+        }
+    }
+    assert_eq!(again.trim(), "data: {\"review\":\"widgets\"}");
+    assert_ne!(hash(&server.get("/api/review?r=widgets")), before);
+    assert_eq!(
+        server.text("/api/file?r=widgets&p=src/new.rs&side=head"),
+        "fn new() { /* more, and more */ }\n"
+    );
 }
 
 #[test]
@@ -547,11 +627,25 @@ fn rb_web_loads_plugins_from_its_folder() {
 }
 
 #[test]
-fn a_second_rb_web_on_the_same_port_says_so() {
+fn a_second_rb_web_on_the_same_port_points_to_the_first() {
     let world = World::new();
     world.review();
     let server = Server::start(&world);
     let port = server.port.to_string();
+    let said = world.rb(&world.root, &["web", "--port", &port, "--no-open"]);
+    assert!(
+        said.contains(&format!("already running here: http://127.0.0.1:{port}/")),
+        "{said}"
+    );
+
+    // Something else on the port isn't mistaken for it.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = other.local_addr().unwrap().port().to_string();
+    std::thread::spawn(move || {
+        for stream in other.incoming() {
+            drop(stream);
+        }
+    });
     let said = world.rb_fails(&world.root, &["web", "--port", &port, "--no-open"]);
     assert!(said.contains("in use"), "{said}");
 }
@@ -693,4 +787,103 @@ fn rb_web_over_ssh_says_when_rb_is_missing_there() {
     assert!(!out.status.success());
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("rb web didn't start on devbox"), "{said}");
+}
+
+#[test]
+fn rb_web_opens_in_a_cmux_split_and_again_when_it_is_running() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = World::new();
+    let repo = world.review();
+    // Stand-ins for cmux: one that notes what it's asked, and one that's
+    // turned away, as cmux ssh is for now.
+    let log = world.root.join("cmux.log");
+    for (dir, script) in [
+        ("bin", "#!/bin/sh\necho \"$@\" >> \"$CMUX_LOG\"\n"),
+        ("refused", "#!/bin/sh\necho 'remote_relay_denied' >&2\nexit 1\n"),
+    ] {
+        let file = world.root.join(dir).join("cmux");
+        world.write(file.clone(), script);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let in_cmux = |dir: &str, command: &mut Command| {
+        let path = format!("{}:{}", world.root.join(dir).display(), std::env::var("PATH").unwrap());
+        command
+            .env("PATH", path)
+            .env("CMUX_WORKSPACE_ID", "workspace-1")
+            .env("CMUX_LOG", &log);
+    };
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    let lines = || std::fs::read_to_string(&log).unwrap_or_default();
+
+    // Started in the checkout, it opens that review beside the terminal.
+    let mut command = world.command(&repo.join("src"), &["web", "--port", &port, "--json"]);
+    in_cmux("bin", &mut command);
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut server = Server {
+        child: Some(child),
+        port: port.parse().unwrap(),
+        url: String::new(),
+        cookie: String::new(),
+    };
+    let mut line = String::new();
+    BufReader::new(server.child.as_mut().unwrap().stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(ready["url"], format!("http://127.0.0.1:{port}/?r=widgets"));
+    for _ in 0..100 {
+        if !lines().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        lines(),
+        format!("browser open-split http://localhost:{port}/?r=widgets\n")
+    );
+
+    // rb web again, with a file, opens it in the one that's running.
+    let mut command = world.command(&repo, &["web", "src/lib.rs", "--port", &port]);
+    in_cmux("bin", &mut command);
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("already running"), "{said}");
+    assert!(said.contains("cmux browser split"), "{said}");
+    assert!(
+        lines().ends_with(&format!(
+            "browser open-split http://localhost:{port}/?r=widgets&f=src/lib.rs\n"
+        )),
+        "{}",
+        lines()
+    );
+    let (status, _, _) = server.request("GET", "/?r=widgets&f=src/lib.rs", None, &[]);
+    assert_eq!(status, 200);
+
+    // A file outside every review is turned away.
+    let said = world.rb_fails(&world.root, &["web", "home", "--port", &port]);
+    assert!(said.contains("isn't in a review"), "{said}");
+
+    // In a cmux ssh session cmux won't open its browser yet, so rb says how.
+    let mut command = world.command(&repo, &["web", "--port", &port]);
+    in_cmux("refused", &mut command);
+    let out = command
+        .env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("Cmd-Shift-L"), "{said}");
+    assert!(said.contains(&format!("http://localhost:{port}/?r=widgets")), "{said}");
 }

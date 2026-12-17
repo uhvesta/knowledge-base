@@ -9,7 +9,8 @@ import { hunks, baseToHead } from "./diff.js";
 
 self.MonacoEnvironment = {
   getWorker() {
-    return new Worker("/assets/editor.worker.js");
+    // eslint-disable-next-line no-undef -- build.mjs puts its hashed name here.
+    return new Worker(RB_WORKER);
   },
 };
 
@@ -97,7 +98,8 @@ async function api(path, body) {
 async function fileText(path, side) {
   const key = `${side}:${path}`;
   if (state.texts.has(key)) return state.texts.get(key);
-  const q = new URLSearchParams({ r: state.name, p: path, side });
+  const name = state.name;
+  const q = new URLSearchParams({ r: name, p: path, side });
   let value;
   try {
     const res = await fetch("/api/file?" + q);
@@ -111,7 +113,8 @@ async function fileText(path, side) {
   } catch (err) {
     value = { text: "", error: String(err.message || err) };
   }
-  state.texts.set(key, value);
+  // Another review may have been picked meanwhile.
+  if (state.name === name) state.texts.set(key, value);
   return value;
 }
 
@@ -188,13 +191,14 @@ async function loadReviews() {
   renderPicker();
 }
 
-async function loadReview(keepTexts) {
+async function loadReview(keepTexts, loaded) {
   if (!state.name) return;
-  const data = await api("/api/review?" + new URLSearchParams({ r: state.name }));
+  const data = loaded || (await api("/api/review?" + new URLSearchParams({ r: state.name })));
+  const before = state.data;
   state.data = data;
   state.changes = new Map(data.files.filter((f) => !f.seen).map((f) => [f.path, f]));
   state.allChanges = new Map(data.files.map((f) => [f.path, f]));
-  if (!keepTexts) state.texts.clear();
+  if (!keepTexts) forgetChanged(before, data);
   // Open the folders that hold changes the first time a review is shown.
   if (!state.open.size) {
     for (const path of state.changes.keys()) {
@@ -206,6 +210,50 @@ async function loadReview(keepTexts) {
   renderTree();
   renderTabs();
   emit("review", data);
+}
+
+// Forgets the texts a reload may have changed and keeps the rest, so the
+// page doesn't fetch every open file again each time one file is saved.
+// A file's own text stays while its hash does; the base's stay while the
+// base is the same commit and the file isn't renamed differently.
+function forgetChanged(before, after) {
+  if (!before || before.review.name !== after.review.name || before.review.merge_base !== after.review.merge_base) {
+    state.texts.clear();
+    return;
+  }
+  const files = (data) => new Map(data.files.map((f) => [f.path, f]));
+  const was = files(before);
+  const now = files(after);
+  for (const key of [...state.texts.keys()]) {
+    const at = key.indexOf(":");
+    const side = key.slice(0, at);
+    const path = key.slice(at + 1);
+    const a = was.get(path);
+    const b = now.get(path);
+    const same = side === "head"
+      ? a?.hash === b?.hash
+      : a?.from === b?.from && (a?.status === "added") === (b?.status === "added");
+    if (!same) state.texts.delete(key);
+  }
+}
+
+// Reads the next few changed files in the background, so moving through
+// the review shows each at once.
+let prefetching = 0;
+function prefetch(after) {
+  const ticket = ++prefetching;
+  const paths = [...state.changes.keys()];
+  const i = paths.indexOf(after);
+  const next = i < 0 ? paths.slice(0, 3) : [...paths.slice(i + 1, i + 4), ...(i > 0 ? [paths[i - 1]] : [])];
+  (async () => {
+    for (const path of next) {
+      if (ticket !== prefetching) return;
+      const change = state.allChanges.get(path);
+      if (!change) continue;
+      if (change.status !== "deleted") await fileText(path, "head");
+      if (change.status !== "added") await fileText(path, "base");
+    }
+  })().catch(() => {});
 }
 
 function pickReview(name) {
@@ -535,6 +583,7 @@ async function openFile(path) {
   renderTree();
   await show(path);
   emit("open", { path, editor: currentEditor() });
+  prefetch(path);
 }
 
 let showing = 0;
@@ -1137,8 +1186,7 @@ function listen() {
       clearTimeout(reloadTimer);
       reloadTimer = setTimeout(async () => {
         try {
-          await loadReview(false);
-          await loadReviews();
+          await Promise.all([loadReview(false), loadReviews()]);
           if (state.active) await show(state.active, true);
         } catch (err) {
           report(err);
@@ -1187,16 +1235,18 @@ async function loadPlugins() {
 
 async function start() {
   renderTop();
-  await loadReviews();
   const q = new URLSearchParams(location.search);
   const wanted = q.get("r");
+  // The review in the address loads beside the list, not after it.
+  const early = wanted ? api("/api/review?" + new URLSearchParams({ r: wanted })).catch(() => null) : null;
+  await loadReviews();
   const name = state.reviews.find((r) => r.name === wanted)?.name || state.reviews.find((r) => r.open)?.name || state.reviews[0]?.name;
   if (!name) {
     showEmpty("No reviews yet. rb pr 12 checks pull request 12 out, and rb local reviews a repository you have.");
   } else {
     state.name = name;
     state.open = new Set(JSON.parse(stored("open:" + name, "[]")));
-    await loadReview();
+    await loadReview(false, name === wanted ? await early : null);
     const file = q.get("f");
     const first = file && state.data.tree.includes(file) ? file : [...state.changes.keys()][0];
     if (first) await openFile(first);

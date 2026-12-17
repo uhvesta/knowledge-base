@@ -14,21 +14,27 @@
 //! read-only apart from comments and Clear.
 //!
 //! `rb web --ssh devbox` starts it on devbox, forwards its port here and
-//! keeps the forward up, so the page is at localhost:7420.
+//! keeps the forward up, so the page is at localhost:7420. In a cmux
+//! terminal the page opens in a cmux browser split.
+//!
+//! git is asked about a checkout once each time it changes, not on every
+//! request, and a connection carries many requests, so the page stays
+//! quick in a big checkout and over a forward.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::comments::{self, New};
-use crate::store::{Side, State, Store};
+use crate::review::Change;
+use crate::store::{Review, Side, State, Store};
 use crate::{Error, git, review};
 
 /// The page and its scripts, gzipped. `scripts/build-rb-web.sh` makes
@@ -52,6 +58,8 @@ pub struct Options {
     /// Read the token from stdin's first line instead of making one.
     pub token_stdin: bool,
     pub json: bool,
+    /// A file or folder in a review to open the page at.
+    pub path: Option<PathBuf>,
 }
 
 pub fn run(options: Options) -> Result<(), Error> {
@@ -60,16 +68,35 @@ pub fn run(options: Options) -> Result<(), Error> {
     }
     git::NO_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = Store::open()?;
-    let listener = TcpListener::bind(("127.0.0.1", options.port)).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AddrInUse {
-            Error::new(format!(
+    let link = review_link(&store, options.path.as_deref())?;
+    let listener = match TcpListener::bind(("127.0.0.1", options.port)) {
+        Ok(listener) => listener,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            // `rb web` again, with one already running, opens its page.
+            if !options.token && !options.token_stdin && serving(options.port) {
+                let url = format!("http://127.0.0.1:{}/{}", options.port, link);
+                if options.json {
+                    println!("{}", json!({ "port": options.port, "url": url, "running": true }));
+                } else {
+                    println!("rb web is already running here: {url}");
+                }
+                if options.open {
+                    open_page(&url, options.json);
+                }
+                return Ok(());
+            }
+            return Err(Error::new(format!(
                 "Port {} is in use here, maybe by another rb web. --port picks another.",
                 options.port
-            ))
-        } else {
-            Error::new(format!("Couldn't listen on 127.0.0.1:{}: {e}", options.port))
+            )));
         }
-    })?;
+        Err(e) => {
+            return Err(Error::new(format!(
+                "Couldn't listen on 127.0.0.1:{}: {e}",
+                options.port
+            )));
+        }
+    };
     let port = listener.local_addr().map_err(|e| Error::new(e.to_string()))?.port();
 
     let token = if options.token_stdin {
@@ -86,8 +113,9 @@ pub fn run(options: Options) -> Result<(), Error> {
         None
     };
     let url = match &token {
-        Some(token) => format!("http://127.0.0.1:{port}/?t={token}"),
-        None => format!("http://127.0.0.1:{port}/"),
+        Some(token) if link.is_empty() => format!("http://127.0.0.1:{port}/?t={token}"),
+        Some(token) => format!("http://127.0.0.1:{port}/?t={token}&{}", &link[1..]),
+        None => format!("http://127.0.0.1:{port}/{link}"),
     };
     let count = store.load().map(|s| s.reviews.len()).unwrap_or(0);
     if options.json {
@@ -97,7 +125,7 @@ pub fn run(options: Options) -> Result<(), Error> {
             "rb web: serving {} on 127.0.0.1:{port}, for this computer only.\n\nOpen {url}\n",
             plural(count, "checkout")
         );
-        if std::env::var_os("SSH_CONNECTION").is_some() {
+        if std::env::var_os("SSH_CONNECTION").is_some() && cmux().is_none() {
             println!(
                 "You're on this computer over SSH. From your own computer, `rb web --ssh {}`\n\
                  starts this and forwards it for you, or forward it yourself:\n  ssh -N -L {port}:127.0.0.1:{port} {}\n\
@@ -125,8 +153,8 @@ pub fn run(options: Options) -> Result<(), Error> {
             std::process::exit(0);
         });
     }
-    if options.open && std::env::var_os("SSH_CONNECTION").is_none() {
-        open_browser(&url);
+    if options.open {
+        open_page(&url, options.json);
     }
 
     let shared = Arc::new(Shared {
@@ -138,6 +166,9 @@ pub fn run(options: Options) -> Result<(), Error> {
         token,
         listeners: Mutex::new(Vec::new()),
         writing: Mutex::new(()),
+        prints: Mutex::new(HashMap::new()),
+        snapshots: Mutex::new(HashMap::new()),
+        blobs: Mutex::new(Blobs::default()),
     });
     let watcher = shared.clone();
     std::thread::spawn(move || watch(&watcher));
@@ -163,7 +194,33 @@ struct Shared {
     /// Held while the server writes rb's state, so two of its own writes
     /// don't cross.
     writing: Mutex<()>,
+    /// Each checkout's [`fingerprint`], kept by the watcher while a page is
+    /// open, so a request needn't ask git again.
+    prints: Mutex<HashMap<String, String>>,
+    /// Each review's files as git last gave them, and the key they're good
+    /// for: a page asks for them often, and asking git takes a while in a
+    /// big checkout.
+    snapshots: Mutex<HashMap<String, (String, Snapshot)>>,
+    /// Files as they are in a base commit, which never change.
+    blobs: Mutex<Blobs>,
 }
+
+/// A review's files as git gave them.
+#[derive(Clone)]
+struct Snapshot {
+    base: String,
+    changes: Arc<Vec<Change>>,
+    tree: Arc<Vec<String>>,
+}
+
+/// Base files the page has read, up to [`BLOBS`] bytes.
+#[derive(Default)]
+struct Blobs {
+    bytes: usize,
+    files: HashMap<String, Arc<Vec<u8>>>,
+}
+
+const BLOBS: usize = 64 << 20;
 
 impl Shared {
     fn store(&self) -> Store {
@@ -183,13 +240,14 @@ impl Shared {
 /// the pages when one changes: a commit, an edited file, a file marked as
 /// seen or a comment, from rb web or anywhere else.
 fn watch(shared: &Shared) {
-    let mut last: std::collections::HashMap<String, String> = Default::default();
+    let mut last: HashMap<String, String> = Default::default();
     let mut names: Vec<String> = Vec::new();
     loop {
         std::thread::sleep(Duration::from_millis(1000));
         let listening = !shared.listeners.lock().map(|l| l.is_empty()).unwrap_or(true);
         if !listening {
             last.clear();
+            lock(&shared.prints).clear();
             continue;
         }
         let Ok(state) = shared.store().load() else { continue };
@@ -197,11 +255,13 @@ fn watch(shared: &Shared) {
         if !names.is_empty() && now != names {
             shared.tell(&json!({ "reviews": true }));
         }
+        lock(&shared.prints).retain(|name, _| now.contains(name));
         names = now;
         for review in &state.reviews {
+            let print = fingerprint(review);
+            lock(&shared.prints).insert(review.name.clone(), print.clone());
             let mut hash = Sha256::new();
-            hash.update(git::run(&review.path, &["rev-parse", "HEAD"]).unwrap_or_default());
-            hash.update(git::output(&review.path, &["status", "--porcelain", "-z"]).unwrap_or_default());
+            hash.update(print);
             hash.update(serde_json::to_string(&review.seen).unwrap_or_default());
             hash.update(serde_json::to_string(&review.comments).unwrap_or_default());
             let print = hex(&hash.finalize());
@@ -211,6 +271,106 @@ fn watch(shared: &Shared) {
             }
         }
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a checkout holds now, cheaply: its commit, git's status, and the
+/// size and time of each file the status names, so a second edit to a file
+/// that's already changed counts too.
+fn fingerprint(review: &Review) -> String {
+    let mut hash = Sha256::new();
+    hash.update(git::run(&review.path, &["rev-parse", "HEAD"]).unwrap_or_default());
+    let status =
+        git::output(&review.path, &["status", "--porcelain", "-z", "--untracked-files=all"]).unwrap_or_default();
+    hash.update(&status);
+    for field in git::fields(&status) {
+        let path = match field.as_bytes().get(2) {
+            Some(b' ') if field.len() > 3 => &field[3..],
+            _ => field.as_str(),
+        };
+        if let Ok(meta) = std::fs::symlink_metadata(review.path.join(path)) {
+            hash.update(meta.len().to_le_bytes());
+            if let Some(time) = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()) {
+                hash.update(time.as_nanos().to_le_bytes());
+            }
+        }
+    }
+    hex(&hash.finalize())
+}
+
+/// The review's files, from the last time git was asked if the checkout
+/// hasn't changed since, with what's been seen as it is now.
+fn snapshot(shared: &Shared, review: &Review) -> Result<Snapshot, Error> {
+    let print = lock(&shared.prints)
+        .get(&review.name)
+        .cloned()
+        .unwrap_or_else(|| fingerprint(review));
+    let key = format!(
+        "{print}\0{}\0{}\0{}",
+        review.base,
+        review.path.display(),
+        review.ghosts.join("\0")
+    );
+    let cached = lock(&shared.snapshots)
+        .get(&review.name)
+        .filter(|(k, _)| *k == key)
+        .map(|(_, s)| s.clone());
+    let mut snapshot = match cached {
+        Some(snapshot) => snapshot,
+        None => {
+            let base = review::merge_base(review)?;
+            let changes = review::changes_from(review, &base)?;
+            // Files git doesn't track yet are among the changes.
+            let mut tree: BTreeSet<String> = git::fields(&git::output(&review.path, &["ls-files", "-z"])?)
+                .into_iter()
+                .collect();
+            tree.extend(changes.iter().map(|c| c.path.clone()));
+            let snapshot = Snapshot {
+                base,
+                changes: Arc::new(changes),
+                tree: Arc::new(tree.into_iter().collect()),
+            };
+            lock(&shared.snapshots).insert(review.name.clone(), (key, snapshot.clone()));
+            snapshot
+        }
+    };
+    let mut changes = (*snapshot.changes).clone();
+    for change in &mut changes {
+        change.seen = review.seen.get(&change.path) == Some(&change.hash);
+    }
+    snapshot.changes = Arc::new(changes);
+    Ok(snapshot)
+}
+
+/// A file as it is in the review's base, renamed files under their old
+/// name.
+fn base_file(shared: &Shared, review: &Review, path: &str) -> Result<Arc<Vec<u8>>, Error> {
+    let snapshot = snapshot(shared, review)?;
+    let change = snapshot.changes.iter().find(|c| c.path == path);
+    let new = || Error::new(format!("{path} isn't in {}'s base: it's new.", review.name));
+    if change.is_some_and(|c| c.status == review::Kind::Added) {
+        return Err(new());
+    }
+    let old = change
+        .filter(|c| c.status == review::Kind::Renamed)
+        .and_then(|c| c.from.clone())
+        .unwrap_or_else(|| path.to_string());
+    let key = format!("{}:{old}", snapshot.base);
+    if let Some(bytes) = lock(&shared.blobs).files.get(&key) {
+        return Ok(bytes.clone());
+    }
+    let bytes = Arc::new(git::output(&review.path, &["cat-file", "blob", &key]).map_err(|_| new())?);
+    let mut blobs = lock(&shared.blobs);
+    if blobs.bytes + bytes.len() > BLOBS {
+        blobs.files.clear();
+        blobs.bytes = 0;
+    }
+    blobs.bytes += bytes.len();
+    blobs.files.insert(key, bytes.clone());
+    Ok(bytes)
 }
 
 struct Request {
@@ -231,9 +391,7 @@ impl Request {
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<Request> {
-    stream.set_read_timeout(Some(Duration::from_secs(30))).ok()?;
-    let mut reader = BufReader::new(stream.try_clone().ok()?);
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
     let mut line = String::new();
     reader.by_ref().take(8192).read_line(&mut line).ok()?;
     let mut parts = line.split_whitespace();
@@ -351,10 +509,22 @@ impl Response {
     }
 }
 
-fn send(stream: &mut TcpStream, response: Response) -> std::io::Result<()> {
+/// Sends a response, and says the connection can take another request.
+fn send(stream: &mut TcpStream, response: Response) -> std::io::Result<bool> {
+    write_response(stream, response, true)
+}
+
+/// Turns a request away and closes the connection, so whoever sent it
+/// gets nothing more from it.
+fn refuse(stream: &mut TcpStream, response: Response) -> std::io::Result<bool> {
+    write_response(stream, response, false)
+}
+
+fn write_response(stream: &mut TcpStream, response: Response, keep: bool) -> std::io::Result<bool> {
     let reason = match response.status {
         200 => "OK",
         302 => "Found",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -364,11 +534,12 @@ fn send(stream: &mut TcpStream, response: Response) -> std::io::Result<()> {
         _ => "Error",
     };
     let mut head = format!(
-        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: {}\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n",
         response.status,
         response.kind,
-        response.body.len()
+        response.body.len(),
+        if keep { "keep-alive" } else { "close" },
     );
     for (k, v) in &response.headers {
         head.push_str(&format!("{k}: {v}\r\n"));
@@ -376,13 +547,37 @@ fn send(stream: &mut TcpStream, response: Response) -> std::io::Result<()> {
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
     stream.write_all(&response.body)?;
-    stream.flush()
+    stream.flush()?;
+    Ok(keep)
 }
 
+/// Answers one connection's requests, keeping it open between them as
+/// browsers like, so a page with many files doesn't open a connection for
+/// each, which is slow over an SSH forward.
 fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
-    let Some(request) = read_request(&mut stream) else {
-        return send(&mut stream, Response::error(400, "That isn't a request rb web reads."));
-    };
+    // A connection left idle this long is closed; the browser opens another.
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut first = true;
+    loop {
+        let Some(request) = read_request(&mut reader) else {
+            if first {
+                refuse(&mut stream, Response::error(400, "That isn't a request rb web reads."))?;
+            }
+            return Ok(());
+        };
+        first = false;
+        let close = request
+            .header("connection")
+            .is_some_and(|c| c.eq_ignore_ascii_case("close"));
+        if !handle(&mut stream, shared, &request)? || close {
+            return Ok(());
+        }
+    }
+}
+
+/// Answers a request, and says whether the connection can take another.
+fn handle(stream: &mut TcpStream, shared: &Shared, request: &Request) -> std::io::Result<bool> {
     // Only pages on this computer: a site that points its own name at
     // 127.0.0.1 doesn't get in.
     let host = request.header("host").unwrap_or_default();
@@ -394,8 +589,8 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         }
     });
     if !matches!(name, "127.0.0.1" | "localhost" | "[::1]") {
-        return send(
-            &mut stream,
+        return refuse(
+            stream,
             Response::page(403, "rb web answers only at 127.0.0.1 or localhost."),
         );
     }
@@ -404,17 +599,17 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let cross = matches!(request.header("sec-fetch-site"), Some("cross-site" | "same-site"));
     let navigating = request.method == "GET" && request.header("sec-fetch-mode") == Some("navigate");
     if cross && !navigating {
-        return send(&mut stream, Response::error(403, "rb web doesn't answer other sites."));
+        return refuse(stream, Response::error(403, "rb web doesn't answer other sites."));
     }
     let Some(token) = &shared.token else {
-        return answer(stream, shared, &request, host);
+        return answer(stream, shared, request, host);
     };
     if request.method == "GET"
         && let Some(given) = request.param("t")
     {
         if !same(given, token) {
-            return send(
-                &mut stream,
+            return refuse(
+                stream,
                 Response::page(
                     401,
                     "That token isn't this rb web's. Open the address it printed when it started.",
@@ -432,8 +627,8 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         } else {
             format!("{}?{}", request.path, rest.join("&"))
         };
-        return send(
-            &mut stream,
+        return refuse(
+            stream,
             Response {
                 status: 302,
                 kind: "text/plain",
@@ -456,20 +651,20 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         .filter_map(|c| c.trim().split_once('='))
         .any(|(k, v)| k == shared.cookie && same(v, token));
     if !signed_in {
-        return send(
-            &mut stream,
+        return refuse(
+            stream,
             Response::page(
                 401,
                 "Open the address rb web printed when it started: it carries the token that lets this browser in.",
             ),
         );
     }
-    answer(stream, shared, &request, host)
+    answer(stream, shared, request, host)
 }
 
 /// A request that's been let in: checks a change came from the page, then
 /// answers it.
-fn answer(mut stream: TcpStream, shared: &Shared, request: &Request, host: &str) -> std::io::Result<()> {
+fn answer(stream: &mut TcpStream, shared: &Shared, request: &Request, host: &str) -> std::io::Result<bool> {
     if request.method == "POST" {
         // Another site can't post here: it would need this origin, and a
         // form can't send JSON.
@@ -478,8 +673,8 @@ fn answer(mut stream: TcpStream, shared: &Shared, request: &Request, host: &str)
             .header("content-type")
             .is_some_and(|t| t.starts_with("application/json"));
         if !origin_ok || !json_ok {
-            return send(
-                &mut stream,
+            return refuse(
+                stream,
                 Response::error(403, "rb web takes changes only from its own page."),
             );
         }
@@ -488,11 +683,11 @@ fn answer(mut stream: TcpStream, shared: &Shared, request: &Request, host: &str)
         return events(stream, shared);
     }
     let response = route(request, shared).unwrap_or_else(|e| Response::error(400, &e.to_string()));
-    send(&mut stream, response)
+    send(stream, response)
 }
 
 /// Server-sent events: a line each time a checkout changes.
-fn events(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
+fn events(stream: &mut TcpStream, shared: &Shared) -> std::io::Result<bool> {
     let (tx, rx): (Sender<String>, Receiver<String>) = mpsc::channel();
     shared.listeners.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
     stream.write_all(
@@ -504,7 +699,7 @@ fn events(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         match rx.recv_timeout(Duration::from_secs(15)) {
             Ok(event) => stream.write_all(format!("data: {event}\n\n").as_bytes())?,
             Err(mpsc::RecvTimeoutError::Timeout) => stream.write_all(b": still here\n\n")?,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(false),
         }
         stream.flush()?;
     }
@@ -582,11 +777,19 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
         // Every other address is the page, which reads where it is.
         "/index.html"
     };
-    match assets::ASSETS.iter().find(|(p, _, _)| *p == wanted) {
-        Some((_, kind, bytes)) => Ok(Response {
+    match assets::ASSETS.iter().find(|(p, _, _, _)| *p == wanted) {
+        // The page asks whether its copy is still good each time it opens.
+        Some((_, kind, etag, _)) if request.header("if-none-match") == Some(&format!("\"{etag}\"")) => Ok(Response {
+            status: 304,
+            kind,
+            headers: vec![("ETag", format!("\"{etag}\""))],
+            body: Vec::new(),
+        }),
+        Some((_, kind, etag, bytes)) => Ok(Response {
             status: 200,
             kind,
             headers: vec![
+                ("ETag", format!("\"{etag}\"")),
                 ("Content-Encoding", "gzip".into()),
                 (
                     "Cache-Control",
@@ -654,16 +857,26 @@ fn index(state: &State, name: &str) -> Result<usize, Error> {
 
 fn reviews(shared: &Shared) -> Result<Response, Error> {
     let state = shared.store().load()?;
-    let list: Vec<Value> = state
-        .reviews
-        .iter()
-        .map(|r| {
-            let mut about = review::about(r);
-            about["open"] = json!(review::changes(r).ok().map(|c| c.iter().filter(|c| !c.seen).count()));
-            about["comments"] = json!(r.comments.iter().filter(|c| !c.resolved).count());
-            about
-        })
-        .collect();
+    // Each review's git work at once, so ten reviews take as long as one.
+    let list: Vec<Value> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = state
+            .reviews
+            .iter()
+            .map(|r| scope.spawn(move || snapshot(shared, r).ok()))
+            .collect();
+        state
+            .reviews
+            .iter()
+            .zip(jobs)
+            .map(|(r, job)| {
+                let snapshot = job.join().ok().flatten();
+                let mut about = review::about_at(r, snapshot.as_ref().map(|s| s.base.as_str()));
+                about["open"] = json!(snapshot.map(|s| s.changes.iter().filter(|c| !c.seen).count()));
+                about["comments"] = json!(r.comments.iter().filter(|c| !c.resolved).count());
+                about
+            })
+            .collect()
+    });
     Ok(Response::json(&json!({
         "reviews": list,
         "host": host_name(),
@@ -674,19 +887,17 @@ fn reviews(shared: &Shared) -> Result<Response, Error> {
 fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
     let state = shared.store().load()?;
     let review = &state.reviews[index(&state, name)?];
-    let changes = review::changes(review)?;
-    let mut tree: BTreeSet<String> = git::fields(&git::output(&review.path, &["ls-files", "-z"])?)
-        .into_iter()
-        .collect();
-    tree.extend(git::fields(&git::output(
-        &review.path,
-        &["ls-files", "-z", "--others", "--exclude-standard"],
-    )?));
-    tree.extend(changes.iter().map(|c| c.path.clone()));
+    let snapshot = snapshot(shared, review)?;
     Ok(Response::json(&json!({
-        "review": review::about(review),
-        "files": changes,
-        "tree": tree,
+        "review": review::about_at(review, Some(&snapshot.base)),
+        // With each file's hash, so the page keeps what it's read of a file
+        // until that changes.
+        "files": snapshot.changes.iter().map(|c| {
+            let mut file = json!(c);
+            file["hash"] = json!(c.hash);
+            file
+        }).collect::<Vec<_>>(),
+        "tree": *snapshot.tree,
         "comments": comments::list(review, true),
     })))
 }
@@ -714,7 +925,7 @@ fn file(shared: &Shared, request: &Request) -> Result<Response, Error> {
     let path = safe_path(param(request, "p")?)?;
     let base = request.param("side") == Some("base");
     let bytes = if base {
-        match review::base_file(review, &path) {
+        match base_file(shared, review, &path) {
             Ok(bytes) => bytes,
             Err(_) => {
                 return Ok(Response::error(
@@ -734,10 +945,10 @@ fn file(shared: &Shared, request: &Request) -> Result<Response, Error> {
                 if std::fs::metadata(&real).map(|m| m.len()).unwrap_or(0) > LARGEST {
                     return Ok(Response::error(413, &format!("{path} is over 8 MB, too big to show.")));
                 }
-                std::fs::read(&real).map_err(|e| Error::new(e.to_string()))?
+                Arc::new(std::fs::read(&real).map_err(|e| Error::new(e.to_string()))?)
             }
             // A deleted file shows as it was.
-            _ => match review::base_file(review, &path) {
+            _ => match base_file(shared, review, &path) {
                 Ok(bytes) => bytes,
                 Err(_) => return Ok(Response::error(404, &format!("{path} isn't in {}.", review.name))),
             },
@@ -754,7 +965,11 @@ fn file(shared: &Shared, request: &Request) -> Result<Response, Error> {
             ("Cache-Control", "no-store".into()),
             ("X-Rb-Binary", if binary { "1" } else { "0" }.into()),
         ],
-        body: if binary { Vec::new() } else { bytes },
+        body: if binary {
+            Vec::new()
+        } else {
+            Arc::unwrap_or_clone(bytes)
+        },
     })
 }
 
@@ -827,6 +1042,11 @@ fn plural(n: usize, what: &str) -> String {
 }
 
 fn host_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(look_up_host_name).clone()
+}
+
+fn look_up_host_name() -> String {
     std::env::var("HOSTNAME")
         .ok()
         .filter(|h| !h.is_empty())
@@ -839,6 +1059,143 @@ fn host_name() -> String {
         })
         .map(|h| h.split('.').next().unwrap_or(&h).to_string())
         .unwrap_or_else(|| "this computer".into())
+}
+
+/// The part of the page's address that opens a review: the one `path`
+/// is in, or with no path the one this folder is in, at that file.
+fn review_link(store: &Store, path: Option<&std::path::Path>) -> Result<String, Error> {
+    let target = match path {
+        Some(path) => std::path::absolute(path).map_err(|e| Error::new(e.to_string()))?,
+        None => match std::env::current_dir() {
+            Ok(here) => here,
+            Err(_) => return Ok(String::new()),
+        },
+    };
+    let target = crate::store::canonical(&target);
+    let state = store.load()?;
+    // The deepest checkout that holds it, for one inside another.
+    let found = state
+        .reviews
+        .iter()
+        .filter_map(|r| {
+            let root = crate::store::canonical(&r.path);
+            target
+                .strip_prefix(&root)
+                .ok()
+                .map(|rest| (r, root, rest.to_path_buf()))
+        })
+        .max_by_key(|(_, root, _)| root.components().count());
+    let Some((review, _, rest)) = found else {
+        return match path {
+            Some(path) => Err(Error::new(format!(
+                "{} isn't in a review. `rb ls` lists them.",
+                path.display()
+            ))),
+            None => Ok(String::new()),
+        };
+    };
+    let mut link = format!("?r={}", encode(&review.name));
+    let file: Vec<String> = rest
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if path.is_some() && !file.is_empty() && !target.is_dir() {
+        link.push_str(&format!("&f={}", encode(&file.join("/"))));
+    }
+    Ok(link)
+}
+
+/// Whether an rb web answers on this port already.
+fn serving(port: u16) -> bool {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_secs(1)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    if write!(
+        stream,
+        "GET /api/reviews HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .is_err()
+    {
+        return false;
+    }
+    let mut answer = Vec::new();
+    let _ = stream.take(1 << 20).read_to_end(&mut answer);
+    let answer = String::from_utf8_lossy(&answer);
+    answer.starts_with("HTTP/1.1 200") && answer.contains("\"version\"")
+}
+
+/// cmux, when rb runs in one of its terminals: on PATH, or inside the app.
+fn cmux() -> Option<PathBuf> {
+    if std::env::var_os("RB_NO_CMUX").is_some() {
+        return None;
+    }
+    let inside = ["CMUX_WORKSPACE_ID", "CMUX_SURFACE_ID", "CMUX_SOCKET_PATH"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()));
+    if !inside {
+        return None;
+    }
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .map(|dir| dir.join("cmux"))
+        .chain([PathBuf::from("/Applications/cmux.app/Contents/Resources/bin/cmux")])
+        .find(|bin| bin.is_file())
+}
+
+/// Opens the page: in a cmux browser split beside the terminal when rb
+/// runs inside cmux, and otherwise in the computer's browser.
+fn open_page(url: &str, quiet: bool) {
+    let over_ssh = std::env::var_os("SSH_CONNECTION").is_some();
+    if let Some(bin) = cmux() {
+        // cmux's browser reaches the machine the terminal is on as
+        // localhost, over cmux ssh too.
+        let url = url.replacen("http://127.0.0.1:", "http://localhost:", 1);
+        if run_briefly(std::process::Command::new(bin).args(["browser", "open-split", &url])) {
+            if !quiet {
+                println!("Opened it in a cmux browser split.");
+            }
+            return;
+        }
+        if over_ssh {
+            if !quiet {
+                println!(
+                    "cmux doesn't let a cmux ssh session open its browser yet. Open a browser pane\n\
+                     (Cmd-Shift-L) at {url}: in a cmux ssh workspace it reaches this computer."
+                );
+            }
+            return;
+        }
+    }
+    if !over_ssh {
+        open_browser(url);
+    }
+}
+
+/// Runs a command with nothing on its stdin or stdout, and says whether it
+/// worked within a few seconds.
+fn run_briefly(command: &mut std::process::Command) -> bool {
+    use std::process::Stdio;
+    let Ok(mut child) = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    for _ in 0..100 {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => return false,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
 }
 
 fn open_browser(url: &str) {
@@ -963,7 +1320,7 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
             // Give the forward a moment before the browser asks for it.
             std::thread::sleep(Duration::from_millis(700));
             if options.open {
-                open_browser(&url);
+                open_page(&url, options.json);
             }
             first = false;
         }

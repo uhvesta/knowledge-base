@@ -270,7 +270,11 @@ pub fn merge_base(review: &Review) -> Result<String, Error> {
 
 /// Every file that differs from the base, in the working tree as it is.
 pub fn changes(review: &Review) -> Result<Vec<Change>, Error> {
-    let base = merge_base(review)?;
+    changes_from(review, &merge_base(review)?)
+}
+
+/// Every file that differs from `base`, a commit [`merge_base`] gave.
+pub fn changes_from(review: &Review, base: &str) -> Result<Vec<Change>, Error> {
     let root = &review.path;
     let diff = git::output(
         root,
@@ -281,7 +285,7 @@ pub fn changes(review: &Review) -> Result<Vec<Change>, Error> {
             "-M",
             "--no-ext-diff",
             "--no-textconv",
-            &base,
+            base,
             "--",
         ],
     )?;
@@ -357,6 +361,11 @@ pub fn status_json(review: &Review, changes: &[Change], all: bool) -> Value {
 }
 
 pub fn about(review: &Review) -> Value {
+    about_at(review, merge_base(review).ok().as_deref())
+}
+
+/// [`about`], with the merge base already worked out.
+pub fn about_at(review: &Review, merge_base: Option<&str>) -> Value {
     json!({
         "name": review.name,
         "path": review.path,
@@ -366,7 +375,7 @@ pub fn about(review: &Review) -> Value {
         "url": review.url,
         "branch": review.branch,
         "base": review.base.strip_prefix("refs/rb/base/").unwrap_or(&review.base),
-        "merge_base": merge_base(review).ok(),
+        "merge_base": merge_base,
         "kb": review.kb,
         "local": review.local,
     })

@@ -41,6 +41,16 @@ jobs:
         with:
           name: snapshots
           path: target/snapshots
+      - name: The screens that differ, as text, for reading from the log
+        if: failure() && runner.os == 'Linux'
+        run: |
+          shopt -s nullglob
+          for diff in target/snapshots/*.diff.png; do
+            f="${diff%.diff.png}.png"
+            echo "::group::$(basename "$f")"
+            base64 -w 60000 "$f" | sed "s|^|SNAPSHOT $(basename "$f") |"
+            echo "::endgroup::"
+          done
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: kb ssh into a Linux computer running OpenSSH
         if: runner.os == 'Linux'

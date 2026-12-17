@@ -11,6 +11,7 @@ import * as esbuild from "esbuild";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -46,6 +47,21 @@ const monacoEntry = {
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 
+// Every file's name carries a hash of what's in it, so a browser can keep
+// each for good and still gets the new one after an upgrade.
+await esbuild.build({
+  entryPoints: { "editor.worker": path.join(editor, "editor.worker.js") },
+  bundle: true,
+  format: "iife",
+  minify: true,
+  target: ["es2022"],
+  outdir: work,
+  entryNames: "[name]-[hash]",
+  legalComments: "linked",
+  logLevel: "warning",
+});
+const built = () => fs.readdirSync(work);
+const worker = built().find((n) => /^editor\.worker-.*\.js$/.test(n));
 await esbuild.build({
   entryPoints: { app: path.join(here, "src/app.js") },
   bundle: true,
@@ -54,26 +70,25 @@ await esbuild.build({
   minify: true,
   target: ["es2022"],
   outdir: work,
-  entryNames: "[name]",
+  entryNames: "[name]-[hash]",
   chunkNames: "chunk-[hash]",
   assetNames: "[name]-[hash]",
   publicPath: "/assets/",
   loader: { ".ttf": "file" },
+  define: { RB_WORKER: JSON.stringify("/assets/" + worker) },
   legalComments: "linked",
   plugins: [monacoEntry],
   logLevel: "warning",
 });
-await esbuild.build({
-  entryPoints: { "editor.worker": path.join(editor, "editor.worker.js") },
-  bundle: true,
-  format: "iife",
-  minify: true,
-  target: ["es2022"],
-  outdir: work,
-  legalComments: "linked",
-  logLevel: "warning",
-});
-fs.copyFileSync(path.join(here, "src/index.html"), path.join(work, "index.html"));
+const script = built().find((n) => /^app-.*\.js$/.test(n));
+const style = built().find((n) => /^app-.*\.css$/.test(n));
+fs.writeFileSync(
+  path.join(work, "index.html"),
+  fs
+    .readFileSync(path.join(here, "src/index.html"), "utf8")
+    .replace('"/assets/app.css"', JSON.stringify("/assets/" + style))
+    .replace('"/assets/app.js"', JSON.stringify("/assets/" + script)),
+);
 
 const kinds = {
   ".js": "text/javascript; charset=utf-8",
@@ -88,18 +103,22 @@ let total = 0;
 for (const name of files) {
   const kind = kinds[path.extname(name)] || (name.endsWith(".LEGAL.txt") ? kinds[".txt"] : null);
   if (!kind) throw new Error(`build.mjs doesn't know what ${name} is`);
-  const gz = zlib.gzipSync(fs.readFileSync(path.join(work, name)), { level: 9 });
+  const raw = fs.readFileSync(path.join(work, name));
+  // From what's inside, since gzip's bytes can differ between zlib versions.
+  const etag = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
+  const gz = zlib.gzipSync(raw, { level: 9 });
   // A fixed time in the gzip header, so a rebuild with no changes is the same.
   gz.writeUInt32LE(0, 4);
   fs.writeFileSync(path.join(out, name + ".gz"), gz);
   total += gz.length;
   const served = name === "index.html" ? "/index.html" : "/assets/" + name;
-  rows.push(`    (${JSON.stringify(served)}, ${JSON.stringify(kind)}, include_bytes!(${JSON.stringify(name + ".gz")})),`);
+  rows.push(`    (${JSON.stringify(served)}, ${JSON.stringify(kind)}, ${JSON.stringify(etag)}, include_bytes!(${JSON.stringify(name + ".gz")})),`);
 }
 fs.writeFileSync(
   path.join(out, "assets.rs"),
   "// Written by crates/rb/web/build.mjs: the page rb web serves, gzipped.\n" +
-    "pub static ASSETS: &[(&str, &str, &[u8])] = &[\n" +
+    "// Each is its path, its type, a hash of what's in it, and its bytes.\n" +
+    "pub static ASSETS: &[(&str, &str, &str, &[u8])] = &[\n" +
     rows.join("\n") +
     "\n];\n",
 );

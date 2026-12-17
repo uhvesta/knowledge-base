@@ -299,7 +299,17 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
             let updated = std::fs::metadata(vault.root().join(&stored.summary.path))
                 .and_then(|m| m.modified())
                 .ok()
-                .and_then(|t| jiff::Timestamp::try_from(t).ok());
+                .and_then(|t| jiff::Timestamp::try_from(t).ok())
+                // With the clock frozen for screenshots, a note edited while
+                // they're taken reads as edited at that frozen time, not on
+                // whatever day the screenshots happen to run.
+                .map(|t| {
+                    if crate::clock::is_frozen() {
+                        t.min(crate::clock::now())
+                    } else {
+                        t
+                    }
+                });
             let pinned = stored.note.get_str("pinned").is_some_and(|v| v == "true")
                 || stored
                     .note
