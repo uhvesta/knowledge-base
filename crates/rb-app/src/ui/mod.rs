@@ -59,7 +59,7 @@ const FIND: &str = "Find";
 pub const TITLEBAR_HEIGHT: f32 = 35.;
 pub const STATUSBAR_HEIGHT: f32 = 28.;
 pub const TABS_HEIGHT: f32 = 32.;
-pub const SIDEBAR_WIDTH: f32 = 260.;
+pub const SIDEBAR_WIDTH: f32 = 299.;
 pub const ACTIVITYBAR_WIDTH: f32 = 44.;
 
 /// A key with `cmd-` on a Mac, `ctrl-` elsewhere.

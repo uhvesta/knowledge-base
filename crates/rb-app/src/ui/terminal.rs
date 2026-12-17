@@ -267,7 +267,7 @@ pub fn panel(
     div()
         .id("terminal-panel")
         .flex_none()
-        .w(relative(0.36))
+        .w(relative(0.3))
         .min_w(px(320.))
         .h_full()
         .flex()
