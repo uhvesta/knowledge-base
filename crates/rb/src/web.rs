@@ -75,6 +75,8 @@ pub struct Options {
     pub full: bool,
     /// The new editor, built with GPUI, instead of rb web's page.
     pub next: bool,
+    /// Let the new editor open a shell in a review's folder.
+    pub terminal: bool,
 }
 
 pub fn run(options: Options) -> Result<(), Error> {
@@ -90,6 +92,9 @@ pub fn run(options: Options) -> Result<(), Error> {
              or build it with scripts/build-web.sh and RB_WEB_DIST=target/web-rb.",
         ));
     }
+    if options.terminal && !crate::terminal::AVAILABLE {
+        return Err(Error::new("rb web's terminal needs macOS or Linux."));
+    }
     git::NO_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = Store::open()?;
     let link = review_link(&store, options.path.as_deref())?;
@@ -97,7 +102,7 @@ pub fn run(options: Options) -> Result<(), Error> {
         Ok(listener) => listener,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // `rb web` again, with one already running, opens its page.
-            if !options.token && !options.token_stdin && serving(options.port) {
+            if !options.token && !options.token_stdin && !options.terminal && serving(options.port) {
                 let url = format!("http://127.0.0.1:{}/{}", options.port, link);
                 if options.json {
                     println!("{}", json!({ "port": options.port, "url": url, "running": true }));
@@ -131,7 +136,9 @@ pub fn run(options: Options) -> Result<(), Error> {
             return Err(Error::new("The token on stdin isn't one rb made."));
         }
         Some(given)
-    } else if options.token {
+    } else if options.token || options.terminal {
+        // A shell is behind the terminal, so only the browser rb opens gets
+        // in, not another user of this computer.
         Some(token()?)
     } else {
         None
@@ -194,6 +201,7 @@ pub fn run(options: Options) -> Result<(), Error> {
         snapshots: Mutex::new(HashMap::new()),
         blobs: Mutex::new(Blobs::default()),
         next: options.next,
+        terminal: options.terminal,
     });
     let watcher = shared.clone();
     std::thread::spawn(move || watch(&watcher));
@@ -230,6 +238,8 @@ struct Shared {
     blobs: Mutex<Blobs>,
     /// Serve the new editor instead of the page.
     next: bool,
+    /// The page may open a terminal in a review's folder.
+    terminal: bool,
 }
 
 /// A review's files as git gave them.
@@ -709,8 +719,63 @@ fn answer(stream: &mut TcpStream, shared: &Shared, request: &Request, host: &str
     if request.method == "GET" && request.path == "/api/events" {
         return events(stream, shared);
     }
+    if request.method == "GET" && request.path == "/api/terminal" {
+        return terminal(stream, shared, request, host);
+    }
     let response = route(request, shared).unwrap_or_else(|e| Response::error(400, &e.to_string()));
     send(stream, response)
+}
+
+/// A shell in a review's folder, over a WebSocket, with `--terminal`.
+fn terminal(stream: &mut TcpStream, shared: &Shared, request: &Request, host: &str) -> std::io::Result<bool> {
+    if !shared.terminal {
+        return refuse(
+            stream,
+            Response::error(403, "The terminal is off. Start rb web with --terminal to open one."),
+        );
+    }
+    // Only rb's own page: a browser always says where a WebSocket comes from.
+    let ours = request.header("origin") == Some(format!("http://{host}").as_str());
+    let upgrade = request
+        .header("upgrade")
+        .is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
+    let (true, true, Some(key)) = (ours, upgrade, request.header("sec-websocket-key")) else {
+        return refuse(stream, Response::error(403, "Only rb web's own page opens a terminal."));
+    };
+    let dir = match request
+        .param("r")
+        .ok_or_else(|| Error::new("Which review?"))
+        .and_then(|name| {
+            let state = shared.store().load()?;
+            Ok(state.reviews[index(&state, name)?].path.clone())
+        }) {
+        Ok(dir) => dir,
+        Err(e) => return refuse(stream, Response::error(400, &e.to_string())),
+    };
+    let number = |name: &str, default: u16| {
+        request
+            .param(name)
+            .and_then(|n| n.parse::<u16>().ok())
+            .unwrap_or(default)
+            .clamp(2, 1000)
+    };
+    let (cols, rows) = (number("cols", 80), number("rows", 24).min(500));
+    stream.write_all(
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Accept: {}\r\n\r\n",
+            crate::terminal::accept_key(key)
+        )
+        .as_bytes(),
+    )?;
+    stream.flush()?;
+    stream.set_read_timeout(None)?;
+    if let Err(e) = crate::terminal::run(stream.try_clone()?, &dir, cols, rows) {
+        let message = format!("\r\nrb couldn't start a shell here: {e}\r\n");
+        let _ = crate::terminal::write_frame(stream, 0x2, message.as_bytes());
+        let _ = crate::terminal::write_frame(stream, 0x8, &1011u16.to_be_bytes());
+    }
+    Ok(false)
 }
 
 /// Server-sent events: a line each time a checkout changes.
@@ -746,6 +811,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
             ("GET", "/api/review") => one_review(shared, param(request, "r")?),
             ("GET", "/api/prompt") => prompt(shared, param(request, "r")?),
             ("GET", "/api/file") => file(shared, request),
+            ("GET", "/api/settings") => Ok(Response::json(&json!({ "terminal": shared.terminal }))),
             ("GET", "/api/plugins") => Ok(Response::json(&json!({ "plugins": plugins(shared) }))),
             ("POST", "/api/clear") => change(shared, &body, |state, i| {
                 let paths: Vec<String> = strings(&body["paths"]);
@@ -1317,7 +1383,11 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
             options.port
         ))
     })?);
-    let token = if options.token { Some(token()?) } else { None };
+    let token = if options.token || options.terminal {
+        Some(token()?)
+    } else {
+        None
+    };
     let rb = options.remote_rb.clone().unwrap_or_else(|| "rb".into());
     // A login shell, so rb is on PATH the way it is when you log in.
     let remote = format!(
@@ -1326,6 +1396,8 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
         if token.is_some() { " --token-stdin" } else { "" },
         if options.full {
             " --full"
+        } else if options.next && options.terminal {
+            " --next --terminal"
         } else if options.next {
             " --next"
         } else {

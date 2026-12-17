@@ -14,6 +14,7 @@ mod install;
 mod mcp;
 mod review;
 mod store;
+mod terminal;
 mod web;
 
 use std::io::Write as _;
@@ -247,6 +248,11 @@ enum Command {
         /// rb web's page. It will become the default once it matches it.
         #[arg(long, conflicts_with = "full")]
         next: bool,
+        /// With --next, a terminal on the right that opens a shell in the
+        /// review's folder (⌃`). The shell runs where rb web runs, as you,
+        /// so this also turns --token on: only the browser rb opens gets in.
+        #[arg(long, requires = "next")]
+        terminal: bool,
         /// Start it on this SSH host and forward it to this computer.
         #[arg(long, value_name = "HOST")]
         ssh: Option<String>,
@@ -332,6 +338,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             port,
             full,
             next,
+            terminal,
             ssh,
             remote_rb,
             no_open,
@@ -344,6 +351,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                 port: port.unwrap_or(if *full { full::DEFAULT_PORT } else { web::DEFAULT_PORT }),
                 full: *full,
                 next: *next,
+                terminal: *terminal,
                 open: !no_open,
                 ssh: ssh.clone(),
                 remote_rb: remote_rb.clone(),
