@@ -43,22 +43,35 @@ const write = (path, text) => {
 
 mkdirSync(repo, { recursive: true });
 git("init", "-q", "-b", "main");
-write("README.md", "# Widgets\n");
-write("src/lib.rs", "pub fn workers() -> usize {\n    4\n}\n");
-write("src/legacy.rs", "// The old way.\n");
+write("README.md", "# Widgets\n\nA small API for widgets.\n");
+write("src/lib.rs", "mod server;\nmod legacy;\n\npub fn workers() -> usize {\n    4\n}\n");
+write("src/server.rs", "/// Serves the widgets API.\npub fn serve(addr: &str) {\n    let _ = addr;\n}\n");
+write("src/legacy.rs", "// The old way of serving widgets.\npub fn serve() {\n    todo!()\n}\n");
+write("docs/guide.md", "# Guide\n\nStart the server with `serve`.\n");
 git("add", "-A");
 git("commit", "-q", "-m", "main");
-git("checkout", "-q", "-b", "more");
-write("src/lib.rs", "pub fn workers() -> usize {\n    8\n}\n");
-write("src/auth.rs", "pub fn require(token: &str) {\n    assert!(!token.is_empty());\n}\n");
+git("checkout", "-q", "-b", "auth");
+write("src/lib.rs", "mod auth;\nmod server;\n\npub fn workers() -> usize {\n    8\n}\n");
+write("src/auth.rs", "/// Checks a request's token.\npub fn require(token: &str) {\n    assert!(!token.is_empty(), \"a token is needed\");\n}\n");
 git("rm", "-q", "src/legacy.rs");
 git("add", "-A");
-git("commit", "-q", "-m", "more");
-run("local", "--base", "main");
-run("comment", "src/lib.rs:2", "--as", "Claude Code", "Eight matches the box this runs on.");
+git("commit", "-q", "-m", "Require a token");
+git("update-ref", "refs/pull/7/head", "auth");
+git("checkout", "-q", "main");
+git("checkout", "-q", "-b", "docs");
+write("docs/guide.md", "# Guide\n\nStart the server with `serve`, then open /widgets.\n");
+git("commit", "-qam", "Say where to look");
+git("update-ref", "refs/pull/8/head", "docs");
+git("checkout", "-q", "main");
+const remote = `file://${repo}`;
+const pr = (n) =>
+  JSON.parse(execFileSync(rb, ["pr", String(n), "--repo", "acme/widgets", "--remote", remote, "--json"], { cwd: env.HOME, env, encoding: "utf8" }));
+const seven = pr(7).review.path;
+pr(8);
+execFileSync(rb, ["comment", "src/lib.rs:5", "--as", "Claude Code", "Eight matches the box this runs on."], { cwd: seven, env });
 
 const web = spawn(rb, ["web", "--full", "--port", "0", "--no-open", "--lifeline", "--json"], {
-  cwd: repo,
+  cwd: seven,
   env,
   stdio: ["pipe", "pipe", "inherit"],
 });
@@ -107,20 +120,78 @@ try {
   await shot("explorer");
   // Reviewing someone's code, you'd keep the folder in Restricted Mode, and
   // the rb extension still works there.
-  const untrusted = await page.waitForFunction(
-    () => [...document.querySelectorAll(".monaco-dialog-box button, .dialog-buttons a, .dialog-buttons button")].find((b) => /don't trust/i.test(b.textContent)),
-    { timeout: 30000 },
-  ).catch(() => null);
+  const untrusted = await page
+    .waitForFunction(
+      () => [...document.querySelectorAll(".monaco-dialog-box button, .dialog-buttons a, .dialog-buttons button")].find((b) => /don't trust/i.test(b.textContent)),
+      { timeout: 30000 },
+    )
+    .catch(() => null);
   if (untrusted) await untrusted.asElement()?.click();
-  await page.evaluate(() => [...document.querySelectorAll(".explorer-item")].find((n) => n.textContent.trim() === "src")?.click());
-  await page.waitForFunction(() => [...document.querySelectorAll(".explorer-item")].some((n) => n.textContent.trim() === "lib.rs"), { timeout: 30000 });
-  await page.evaluate(() => [...document.querySelectorAll(".explorer-item")].find((n) => n.textContent.trim() === "lib.rs").click());
+  const item = (name) => page.evaluate((name) => [...document.querySelectorAll(".explorer-item")].find((n) => n.textContent.trim() === name)?.click(), name);
+  const listed = (name) =>
+    page.waitForFunction((name) => [...document.querySelectorAll(".explorer-item")].some((n) => n.textContent.trim() === name), { timeout: 30000 }, name);
+  const optional = async (name, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      console.log(`tour step ${name} didn't finish: ${err.message}`);
+    }
+  };
+  const keys = async (...combo) => {
+    for (const k of combo.slice(0, -1)) await page.keyboard.down(k);
+    await page.keyboard.press(combo[combo.length - 1]);
+    for (const k of combo.slice(0, -1).reverse()) await page.keyboard.up(k);
+  };
+  const palette = async (text, enter) => {
+    await page.keyboard.press("F1");
+    await page.waitForSelector(".quick-input-widget input", { visible: true, timeout: 10000 });
+    await page.keyboard.type(text, { delay: 20 });
+    await new Promise((r) => setTimeout(r, 1000));
+    if (enter) await page.keyboard.press("Enter");
+  };
+  // Close the welcome page, so the screens show the work.
+  await optional("close-welcome", () => palette("View: Close All Editors", true));
+  await item("src");
+  await listed("lib.rs");
+  await item("docs");
+  await optional("docs", () => listed("guide.md"));
+  await shot("explorer-coloured-by-rb");
+
+  await item("lib.rs");
   // The agent's comment shows on its line, from the rb extension.
   await page.waitForFunction(() => document.body.innerText.includes("Eight matches the box this runs on."), { timeout: 60000 });
-  await shot("a-comment-from-rb-in-restricted-mode");
+  await shot("a-comment-on-its-line");
+
+  await optional("diff", async () => {
+    await palette("Review: Open Changes Against Base", true);
+    await page.waitForSelector(".monaco-diff-editor", { timeout: 20000 });
+    await shot("changes-against-the-base");
+  });
+  await optional("source-control", async () => {
+    await keys("Control", "Shift", "g");
+    await page.waitForFunction(() => document.body.innerText.includes("acme/widgets#7"), { timeout: 20000 });
+    await shot("source-control-review-list");
+  });
+  await optional("commands", async () => {
+    await palette("Review: ", false);
+    await shot("review-commands");
+    await page.keyboard.press("Escape");
+  });
+  await optional("switch", async () => {
+    await palette("Review: Open Review", true);
+    await page.waitForFunction(() => document.body.innerText.includes("acme/widgets#8"), { timeout: 20000 });
+    await shot("switch-between-reviews");
+    await page.keyboard.press("Escape");
+  });
+  await optional("clear", async () => {
+    await palette("Review: Mark Everything as Seen", true);
+    await new Promise((r) => setTimeout(r, 2500));
+    await keys("Control", "Shift", "e");
+    await shot("everything-marked-as-seen");
+  });
 
   // Now the plain address works, from the cookie.
-  const again = await page.goto(ready.url.replace(/\?.*/, "") + `?folder=${encodeURIComponent(repo)}`, { waitUntil: "load" });
+  const again = await page.goto(ready.url.replace(/\?.*/, "") + `?folder=${encodeURIComponent(seven)}`, { waitUntil: "load" });
   assert.equal(again.status(), 200, "the cookie stands in for the token");
   await page.waitForSelector(".monaco-workbench", { timeout: 60000 });
   console.log(`ok: ${step} screens in ${out}`);

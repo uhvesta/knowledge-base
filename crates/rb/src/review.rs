@@ -85,7 +85,7 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
     if !mirror.exists() {
         std::fs::create_dir_all(mirror.parent().expect("a mirror has a parent"))
             .map_err(|e| Error::new(format!("Couldn't make {}: {e}", mirror.display())))?;
-        eprintln!("rb: cloning {repo} without file contents; files come down as they're opened");
+        eprintln!("rb: cloning {repo}: its history, without file contents; each checkout downloads only its own files");
         let to = mirror.to_string_lossy().to_string();
         git::loud(
             &store.home,
