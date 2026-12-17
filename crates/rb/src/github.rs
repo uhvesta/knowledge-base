@@ -1,5 +1,5 @@
-//! What GitHub says about a pull request: its title and the branch it
-//! goes into. rb works without it, against the repository's default
+//! What GitHub says about a pull request: its title, description and the
+//! branch it goes into. rb works without it, against the repository's default
 //! branch, when GitHub can't be asked.
 
 use std::time::Duration;
@@ -13,6 +13,8 @@ pub struct Pull {
     /// Its own branch.
     pub head: String,
     pub url: String,
+    /// The description, in Markdown.
+    pub body: Option<String>,
 }
 
 /// Asks GitHub's API, with a token from GITHUB_TOKEN, GH_TOKEN or the gh
@@ -48,6 +50,7 @@ pub fn pull(repo: &str, number: u64) -> Option<Pull> {
         base: field("/base/ref")?,
         head: field("/head/ref").unwrap_or_default(),
         url: field("/html_url").unwrap_or_else(|| format!("https://github.com/{repo}/pull/{number}")),
+        body: field("/body"),
     })
 }
 

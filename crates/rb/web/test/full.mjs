@@ -123,7 +123,7 @@ try {
   const untrusted = await page
     .waitForFunction(
       () => [...document.querySelectorAll(".monaco-dialog-box .monaco-button, .monaco-dialog-box button, .monaco-dialog-box a")].find((b) => /^\s*No\b/.test(b.textContent)),
-      { timeout: 30000 },
+      { timeout: 10000 },
     )
     .catch(() => null);
   if (untrusted) await untrusted.asElement()?.click();
@@ -184,6 +184,16 @@ try {
     throw err;
   }
   await shot("a-comment-on-its-line");
+
+  // Only the tree and the files: no activity bar and no chat panel.
+  await optional("trimmed", async () => {
+    const shown = await page.evaluate(() => {
+      const visible = (sel) => [...document.querySelectorAll(sel)].some((e) => e.offsetWidth > 0 && e.offsetHeight > 0);
+      return { activity: visible(".part.activitybar"), chat: visible(".part.auxiliarybar") };
+    });
+    console.log("visible parts", JSON.stringify(shown));
+    if (shown.activity || shown.chat) throw new Error("the activity bar or the chat panel shows");
+  });
 
   await optional("diff", async () => {
     await palette("Review: Open Changes Against Base", true);

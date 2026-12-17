@@ -375,8 +375,9 @@ fn extension(server: &Path, data: &Path, extensions: &Path) -> Result<(), Error>
     Ok(())
 }
 
-/// Settings for the server's machine: the extension finds this rb, and
-/// nothing reports to anyone. Others already there are kept.
+/// Settings for the server's machine: the extension finds this rb,
+/// nothing reports to anyone, and the window holds only the folder tree
+/// and the files. Others already there are kept.
 fn settings(data: &Path) -> Result<(), Error> {
     let dir = data.join("data/Machine");
     std::fs::create_dir_all(&dir).map_err(|e| Error::new(e.to_string()))?;
@@ -393,6 +394,26 @@ fn settings(data: &Path) -> Result<(), Error> {
         value["reviewBase.rbPath"] = json!(exe);
     }
     value["telemetry.telemetryLevel"] = json!("off");
+    // Only the folder tree and the files: no chat, no activity bar, no
+    // git of VS Code's own (rb's list of files to review stays), and no
+    // Restricted Mode banner, though Restricted Mode itself stays on.
+    // Anyone's own choice for these is kept.
+    for (key, default) in [
+        ("chat.disableAIFeatures", json!(true)),
+        ("chat.commandCenter.enabled", json!(false)),
+        ("workbench.secondarySideBar.defaultVisibility", json!("hidden")),
+        ("workbench.activityBar.location", json!("hidden")),
+        ("workbench.startupEditor", json!("none")),
+        ("workbench.tips.enabled", json!(false)),
+        ("security.workspace.trust.banner", json!("never")),
+        ("security.workspace.trust.startupPrompt", json!("never")),
+        ("git.enabled", json!(false)),
+        ("explorer.openEditors.visible", json!(0)),
+    ] {
+        if value.get(key).is_none() {
+            value[key] = default;
+        }
+    }
     let text = serde_json::to_string_pretty(&value).map_err(|e| Error::new(e.to_string()))?;
     std::fs::write(&file, text).map_err(|e| Error::new(format!("Couldn't write {}: {e}", file.display())))
 }

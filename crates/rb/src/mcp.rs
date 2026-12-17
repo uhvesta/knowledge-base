@@ -222,6 +222,7 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             let i = state.find(&need(args, "review")?)?;
             let root = state.reviews[i].path.clone();
             let line = args.get("line").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let end = args.get("end_line").and_then(Value::as_u64).unwrap_or(0) as u32;
             let side = if text(args, "side").as_deref() == Some("base") {
                 Side::Base
             } else {
@@ -245,7 +246,8 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                             } else {
                                 root.join(&path).to_string_lossy().into_owned()
                             },
-                            line,
+                            line: end.max(line),
+                            from: (end > line).then_some(line),
                             side,
                             author: author(),
                             body,
@@ -255,6 +257,37 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             };
             store.save(&state)?;
             Ok(json!({ "id": id }))
+        }
+        "list_context" => {
+            let i = state.find(&need(args, "review")?)?;
+            Ok(json!({ "review": state.reviews[i].name, "context": crate::context::list(&state.reviews[i]) }))
+        }
+        "add_context" => {
+            let i = state.find(&need(args, "review")?)?;
+            let kind = crate::context::kind(&need(args, "kind")?)?;
+            let id = crate::context::add(
+                &mut state,
+                i,
+                crate::context::New {
+                    kind,
+                    target: text(args, "target"),
+                    title: text(args, "title"),
+                    body: text(args, "body"),
+                    author: author(),
+                },
+            )?;
+            store.save(&state)?;
+            Ok(json!({ "id": id }))
+        }
+        "remove_context" => {
+            let i = state.find(&need(args, "review")?)?;
+            let id = args
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::new("Which item? list_context gives ids."))?;
+            crate::context::remove(&mut state, i, id)?;
+            store.save(&state)?;
+            Ok(json!({ "removed": id }))
         }
         "list_comments" => {
             let i = state.find(&need(args, "review")?)?;
@@ -354,16 +387,47 @@ fn tools() -> Value {
         {
             "name": "add_comment",
             "title": "Comment on a line",
-            "description": "Leave a comment on a line of a changed file, or reply to a comment. The person sees it on that line in their editor and in rb web, with your name.",
+            "description": "Leave a comment on a line of a changed file, or on several with end_line, or reply to a comment. The person sees it on that line in their editor and in rb web, with your name.",
             "inputSchema": { "type": "object", "required": ["review", "body"], "properties": {
                 "review": review,
                 "path": { "type": "string", "description": "The file, relative to the review's folder. Not needed for a reply." },
-                "line": { "type": "integer", "minimum": 1, "description": "The line, counted from 1, in the file as it is now. Not needed for a reply." },
+                "line": { "type": "integer", "minimum": 1, "description": "The line, counted from 1, in the file as it is now; the first line for a comment on several. Not needed for a reply." },
+                "end_line": { "type": "integer", "minimum": 1, "description": "The last line, for a comment on several lines." },
                 "side": { "type": "string", "enum": ["head", "base"], "description": "base for a line the change removed, counted in base_file's text. Default head." },
                 "body": { "type": "string", "description": "The comment, in Markdown." },
                 "reply_to": { "type": "integer", "description": "A comment's id, to reply to it instead." }
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+        },
+        {
+            "name": "list_context",
+            "title": "What the review is about",
+            "description": "The pull request's description and the Knowledge Base notes, links, files and notes attached to the review, with ids. pull_comments includes them too.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": { "review": review }},
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "add_context",
+            "title": "Attach context to a review",
+            "description": "Attach something the reviewer should read with the code: a Knowledge Base note, a link, a file in the review, or a note in Markdown you write, such as a summary of the change. The person sees it in About this review in rb web, with your name.",
+            "inputSchema": { "type": "object", "required": ["review", "kind"], "properties": {
+                "review": review,
+                "kind": { "type": "string", "enum": ["kb", "url", "file", "note"] },
+                "target": { "type": "string", "description": "The Knowledge Base note's title or id, the URL, or the file relative to the review's folder. Not for a note." },
+                "title": { "type": "string" },
+                "body": { "type": "string", "description": "Markdown: the note itself, or a few words about a link or file." }
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+        },
+        {
+            "name": "remove_context",
+            "title": "Take context off a review",
+            "description": "Take an attached item off a review, by its id from list_context.",
+            "inputSchema": { "type": "object", "required": ["review", "id"], "properties": {
+                "review": review,
+                "id": { "type": "integer" }
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true }
         },
         {
             "name": "list_comments",

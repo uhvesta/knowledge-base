@@ -746,6 +746,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                     New {
                         path: root.join(&path).to_string_lossy().into_owned(),
                         line: body["line"].as_u64().unwrap_or(0) as u32,
+                        from: body["from"].as_u64().map(|f| f as u32),
                         side: if body["side"] == "base" { Side::Base } else { Side::Head },
                         author: author(state, i),
                         body: body["body"].as_str().unwrap_or_default().to_string(),

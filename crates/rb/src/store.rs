@@ -63,9 +63,44 @@ pub struct Review {
     /// Comments on lines of the review's files, from people and agents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<Comment>,
+    /// What the review is about: the pull request's description, and
+    /// notes, links and files people or agents attached.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<Context>,
 }
 
-/// A comment on a line, with its replies. The editors and rb web show it
+/// One thing attached to a review.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Context {
+    pub id: u64,
+    pub kind: ContextKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The note's name, the URL or the file, relative to the checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Markdown: a note's text, or a few words about a link or file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub author: String,
+    /// Seconds since 1970.
+    pub at: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ContextKind {
+    /// The pull request's own description, kept in step with GitHub.
+    Description,
+    /// A Knowledge Base note, with a copy of its text.
+    Kb,
+    Url,
+    File,
+    /// Markdown written for the review.
+    Note,
+}
+
+/// A comment on a line or several, with its replies. The editors and rb web show it
 /// on that line; resolving it folds it away everywhere.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Comment {
@@ -73,8 +108,12 @@ pub struct Comment {
     /// The file, relative to the checkout, with `/` between folders.
     pub path: String,
     /// The line, counted from 1, in the file as it is now, or at the base
-    /// for a comment on a removed line.
+    /// for a comment on a removed line. For a comment on several lines,
+    /// the last of them, where the editors show it.
     pub line: u32,
+    /// The first line, for a comment on several lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u32>,
     #[serde(default, skip_serializing_if = "Side::is_head")]
     pub side: Side,
     /// What the line held when the comment was made, so it can follow the

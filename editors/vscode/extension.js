@@ -64,12 +64,13 @@ class Folder {
       const file = vscode.Uri.file(path.join(review.path, c.path));
       const uri = c.side === "base" ? baseUri(file, review) : file;
       const line = Math.max(0, c.line - 1);
+      const first = Math.max(0, (c.from || c.line) - 1);
       const comment = (author, body) => ({
         author: { name: author },
         body: new vscode.MarkdownString(body),
         mode: vscode.CommentMode.Preview,
       });
-      const thread = this.ext.comments.createCommentThread(uri, new vscode.Range(line, 0, line, 0), [
+      const thread = this.ext.comments.createCommentThread(uri, new vscode.Range(first, 0, line, 0), [
         comment(c.author, c.body),
         ...(c.replies || []).map((r) => comment(r.author, r.body)),
       ]);
@@ -268,7 +269,8 @@ class Extension {
         if (!found) return vscode.window.showInformationMessage("This file isn't in a review.");
         review = found.path;
         const file = thread.uri.scheme === SCHEME ? thread.uri.path : thread.uri.fsPath;
-        const at = `${file}:${thread.range.start.line + 1}`;
+        const { start, end } = thread.range;
+        const at = end.line > start.line ? `${file}:${start.line + 1}-${end.line + 1}` : `${file}:${start.line + 1}`;
         const base = thread.uri.scheme === SCHEME ? ["--base"] : [];
         await rb(["comment", at, ...base, "--in", review, "--", text], review);
         thread.dispose();

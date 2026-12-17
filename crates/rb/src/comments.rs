@@ -33,7 +33,10 @@ pub fn default_author(review: &Review) -> String {
 /// What a comment is being made on.
 pub struct New {
     pub path: String,
+    /// The line, or the last of several.
     pub line: u32,
+    /// The first line, for a comment on several lines.
+    pub from: Option<u32>,
     pub side: Side,
     pub author: String,
     pub body: String,
@@ -45,8 +48,12 @@ pub fn add(state: &mut State, i: usize, new: New) -> Result<u64, Error> {
     if body.is_empty() {
         return Err(Error::new("The comment is empty."));
     }
-    if new.line == 0 {
+    if new.line == 0 || new.from == Some(0) {
         return Err(Error::new("Lines are counted from 1."));
+    }
+    let from = new.from.filter(|f| *f != new.line);
+    if from.is_some_and(|f| f > new.line) {
+        return Err(Error::new("The first line comes before the last, like 14-20."));
     }
     let review = &state.reviews[i];
     let path = review::relative(&review.path, &new.path)?;
@@ -64,6 +71,7 @@ pub fn add(state: &mut State, i: usize, new: New) -> Result<u64, Error> {
         id,
         path,
         line: new.line,
+        from,
         side: new.side,
         text: Some(text),
         author: new.author,
@@ -124,6 +132,11 @@ pub fn list(review: &Review, all: bool) -> Vec<Value> {
             let (line, outdated) = place(c, lines);
             let mut value = serde_json::to_value(c).unwrap_or(Value::Null);
             value["line"] = json!(line);
+            if let Some(from) = c.from {
+                // The range moves with its last line.
+                let span = c.line.saturating_sub(from);
+                value["from"] = json!(line.saturating_sub(span).max(1));
+            }
             value["side"] = json!(c.side);
             if outdated {
                 value["outdated"] = json!(true);
@@ -141,7 +154,10 @@ pub fn prompt(review: &Review) -> String {
     let list = list(review, false);
     let name = &review.name;
     if list.is_empty() {
-        return format!("{name} has no open review comments.\n");
+        return format!(
+            "{name} has no open review comments.\n{}",
+            crate::context::prompt(review)
+        );
     }
     let mut cache: std::collections::HashMap<(String, Side), Vec<String>> = Default::default();
     let count = if list.len() == 1 {
@@ -161,11 +177,20 @@ For each comment, in order:\n\
 When you're done, sum up in a few lines what you changed and what you only answered.\n",
         review.path.display()
     );
+    out.push_str(&crate::context::prompt(review));
+    if !review.context.is_empty() {
+        out.push_str("\n# The comments\n");
+    }
     for c in &list {
         let path = c["path"].as_str().unwrap_or_default();
         let line = c["line"].as_u64().unwrap_or(1) as usize;
+        let first = c["from"].as_u64().map_or(line, |f| f as usize);
         let side = if c["side"] == "base" { Side::Base } else { Side::Head };
-        let mut place = format!("{path} line {line}");
+        let mut place = if first < line {
+            format!("{path} lines {first} to {line}")
+        } else {
+            format!("{path} line {line}")
+        };
         if side == Side::Base {
             place.push_str(", in the old version of the file");
         }
@@ -177,12 +202,12 @@ When you're done, sum up in a few lines what you changed and what you only answe
             .entry((path.to_string(), side))
             .or_insert_with(|| file_lines(review, path, side).unwrap_or_default());
         if !lines.is_empty() {
-            let from = line.saturating_sub(2).max(1);
+            let from = first.saturating_sub(2).max(1);
             let to = (line + 2).min(lines.len());
             let width = to.to_string().len();
             out.push_str("```\n");
             for n in from..=to {
-                let mark = if n == line { ">" } else { " " };
+                let mark = if (first..=line).contains(&n) { ">" } else { " " };
                 out.push_str(&format!("{mark}{n:>width$} | {}\n", lines[n - 1]));
             }
             out.push_str("```\n\n");
@@ -259,6 +284,7 @@ mod tests {
             id: 1,
             path: "a".into(),
             line,
+            from: None,
             side: Side::Head,
             text: Some(text.into()),
             author: "me".into(),

@@ -11,6 +11,7 @@ vim.api.nvim_create_user_command("Rb", function(opts)
 end, {
   nargs = "*",
   bang = true,
+  range = true,
   desc = "review-base: :Rb pr 12, :Rb status, :Rb clear, :Rb diff, :Rb ls",
   complete = function(lead, line)
     if #vim.split(line, "%s+") <= 2 then

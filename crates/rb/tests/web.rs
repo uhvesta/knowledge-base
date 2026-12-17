@@ -1026,6 +1026,10 @@ fn rb_web_full_downloads_checks_and_runs_vs_code_for_the_review() {
     drop(first.stdin.take());
     let status = first.wait().unwrap();
     assert!(status.success());
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(TcpStream::connect(("127.0.0.1", port as u16)).is_err());
+    // VS Code's server stops a moment after rb does.
+    let stopped = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        TcpStream::connect(("127.0.0.1", port as u16)).is_err()
+    });
+    assert!(stopped, "VS Code's server is still listening");
 }

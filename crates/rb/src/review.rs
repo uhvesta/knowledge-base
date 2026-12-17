@@ -158,11 +158,13 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
         show_deleted: wanted.show_deleted,
         local: false,
         comments: Vec::new(),
+        context: Vec::new(),
     };
     let i = match existing {
         Some(i) => {
             review.seen = std::mem::take(&mut state.reviews[i].seen);
             review.comments = std::mem::take(&mut state.reviews[i].comments);
+            review.context = std::mem::take(&mut state.reviews[i].context);
             state.reviews[i] = review;
             i
         }
@@ -171,11 +173,31 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
             state.reviews.len() - 1
         }
     };
+    if let Some(info) = &info {
+        crate::context::set_description(&mut state.reviews[i], info.body.as_deref());
+    }
     write_ghosts(state, i)?;
     if let Some(note) = &wanted.kb
         && kb_before.as_deref() != Some(note)
     {
         link_kb(note, state.reviews[i].url.as_deref().unwrap_or_default());
+        let attached = state.reviews[i]
+            .context
+            .iter()
+            .any(|c| c.kind == crate::store::ContextKind::Kb && c.target.as_deref() == Some(note.as_str()));
+        if !attached {
+            let _ = crate::context::add(
+                state,
+                i,
+                crate::context::New {
+                    kind: crate::store::ContextKind::Kb,
+                    target: Some(note.clone()),
+                    title: None,
+                    body: None,
+                    author: "rb".into(),
+                },
+            );
+        }
     }
     Ok(i)
 }
@@ -230,6 +252,7 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
         show_deleted,
         local: true,
         comments: Vec::new(),
+        context: Vec::new(),
     };
     let i = match state.reviews.iter().position(|r| canonical(&r.path) == root) {
         Some(i) => {
@@ -237,9 +260,11 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
             drop_ghosts(state, i, &ghosts)?;
             let seen = std::mem::take(&mut state.reviews[i].seen);
             let comments = std::mem::take(&mut state.reviews[i].comments);
+            let context = std::mem::take(&mut state.reviews[i].context);
             state.reviews[i] = Review {
                 seen,
                 comments,
+                context,
                 name: state.reviews[i].name.clone(),
                 ..review
             };

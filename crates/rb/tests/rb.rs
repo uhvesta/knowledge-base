@@ -328,7 +328,7 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         .collect();
     assert_eq!(answers.len(), 11, "the notification gets no answer");
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "rb");
-    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 14);
     let checked = &answers[2]["result"]["structuredContent"];
     assert_eq!(files(checked).len(), 5);
     assert_eq!(answers[3]["result"]["structuredContent"]["text"], "before\n");
@@ -410,5 +410,115 @@ fn pull_hands_an_agent_the_open_comments_to_answer() {
     assert_eq!(
         world.json(&mine, &["comments"])["comments"].as_array().unwrap().len(),
         2
+    );
+}
+
+#[test]
+fn a_comment_covers_several_lines_and_a_review_carries_context() {
+    let world = World::new();
+    let origin = world.origin();
+    let mine = world.root.join("mine");
+    world.git(
+        &world.root,
+        &["clone", "-q", origin.to_str().unwrap(), mine.to_str().unwrap()],
+    );
+    world.write(mine.join("change.txt"), "one\ntwo\nthree\nfour\nfive\nsix\n");
+    world.write(mine.join("NOTES.md"), "# Plan\nRetry at most 3 times.\n");
+    world.rb(&mine, &["local"]);
+
+    // Markdown with line breaks comes in on stdin.
+    let mut command = Command::new(World::rb_bin());
+    world.env(&mut command);
+    let mut child = command
+        .current_dir(&mine)
+        .args(["comment", "change.txt:2-4", "-", "--as", "Jeff"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"Should these **three** go?\n\n- two\n- four\n")
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+
+    let list = world.json(&mine, &["comments"]);
+    let c = &list["comments"][0];
+    assert_eq!((c["from"].as_u64(), c["line"].as_u64()), (Some(2), Some(4)));
+    assert_eq!(c["body"], "Should these **three** go?\n\n- two\n- four");
+    assert!(world.rb(&mine, &["comments"]).contains("1 change.txt:2-4"));
+
+    // The range follows its lines when lines above it move.
+    world.write(mine.join("change.txt"), "zero\none\ntwo\nthree\nfour\nfive\nsix\n");
+    let c = &world.json(&mine, &["comments"])["comments"][0];
+    assert_eq!((c["from"].as_u64(), c["line"].as_u64()), (Some(3), Some(5)));
+
+    assert!(
+        world
+            .rb_fails(&mine, &["comment", "change.txt:5-2", "backwards"])
+            .contains("The first line comes before the last")
+    );
+
+    world.rb(
+        &mine,
+        &[
+            "context",
+            "add",
+            "--text",
+            "Why: the sync job fails on a flaky upstream.",
+            "--title",
+            "Why",
+            "--as",
+            "Claude",
+        ],
+    );
+    world.rb(&mine, &["context", "add", "--file", "NOTES.md"]);
+    world.rb(
+        &mine,
+        &[
+            "context",
+            "add",
+            "--url",
+            "https://example.com/spec",
+            "--about",
+            "The spec",
+        ],
+    );
+    assert!(
+        world
+            .rb_fails(&mine, &["context", "add", "--url", "example.com"])
+            .contains("isn't a web address")
+    );
+    assert!(
+        world
+            .rb_fails(&mine, &["context", "add", "--file", "missing.md"])
+            .contains("isn't a file")
+    );
+
+    let context = world.json(&mine, &["context"]);
+    let items = context["context"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["author"], "Claude");
+    assert_eq!(items[1]["text"], "# Plan\nRetry at most 3 times.\n");
+    assert_eq!(items[2]["kind"], "url");
+
+    let prompt = world.rb(&mine, &["pull"]);
+    assert!(prompt.contains("# About this review"), "{prompt}");
+    assert!(
+        prompt.contains("## Why\n\nnote, attached by Claude.\n\nWhy: the sync job fails"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Retry at most 3 times."), "{prompt}");
+    assert!(prompt.contains("## Comment 1 on change.txt lines 3 to 5"), "{prompt}");
+    assert!(prompt.contains(">3 | two\n>4 | three\n>5 | four\n"), "{prompt}");
+
+    world.rb(&mine, &["context", "rm", "2"]);
+    assert_eq!(world.json(&mine, &["context"])["context"].as_array().unwrap().len(), 2);
+    assert!(
+        world
+            .rb_fails(&mine, &["context", "rm", "9"])
+            .contains("nothing attached with id 9")
     );
 }

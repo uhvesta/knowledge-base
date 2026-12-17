@@ -479,9 +479,12 @@ function M.command(opts)
   elseif sub == "comment" then
     local path = vim.api.nvim_buf_get_name(0)
     if path == "" or #args == 0 then
-      return notify("On a file's line: :Rb comment what to say", vim.log.levels.WARN)
+      return notify("On a file's line, or lines in visual mode: :Rb comment what to say", vim.log.levels.WARN)
     end
     local at = path .. ":" .. vim.api.nvim_win_get_cursor(0)[1]
+    if opts.range and opts.range > 0 and opts.line2 > opts.line1 then
+      at = path .. ":" .. opts.line1 .. "-" .. opts.line2
+    end
     run({ "comment", at, "--", table.concat(args, " ") })
   elseif sub == "reply" then
     if #args < 2 then

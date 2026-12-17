@@ -85,6 +85,10 @@ rb local --base release/1.2
 
 rb comment src/main.rs:42 Why the retry?   # a comment on a line
 rb comment src/old.rs:7 --base Was this used?   # on a line as it was before
+rb comment src/main.rs:40-48 -     # on several lines, Markdown from stdin
+rb context                    # what the review is about: description, notes, links, files
+rb context add --kb "Retry policy"   # attach a Knowledge Base note (or --url, --file, --text)
+rb context rm 3               # take something off
 rb comments                   # open comments, each on the line it belongs to now
 rb reply 3 Fixed in the next commit.
 rb resolve 3                  # and --undo to open it again

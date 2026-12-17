@@ -6,6 +6,7 @@
 //! Neovim plugins colour those files in the editor's own file tree.
 
 mod comments;
+mod context;
 mod full;
 mod git;
 mod github;
@@ -58,6 +59,35 @@ struct Cli {
     json: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum ContextAction {
+    /// Attach something: a Knowledge Base note, a link, a file in the
+    /// review, or a note in Markdown.
+    Add {
+        /// A Knowledge Base note, by its title or id. rb keeps a copy of its
+        /// text.
+        #[arg(long, value_name = "NOTE", group = "what")]
+        kb: Option<String>,
+        #[arg(long, value_name = "URL", group = "what")]
+        url: Option<String>,
+        /// A file in the review's checkout.
+        #[arg(long, value_name = "PATH", group = "what")]
+        file: Option<String>,
+        /// A note in Markdown, or - to read it from stdin.
+        #[arg(long, value_name = "MARKDOWN", group = "what")]
+        text: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        /// A few words about a link or file, in Markdown.
+        #[arg(long, value_name = "MARKDOWN")]
+        about: Option<String>,
+        #[arg(long = "as", value_name = "NAME")]
+        author: Option<String>,
+    },
+    /// Take something off, by its id from `rb context`.
+    Rm { id: u64 },
 }
 
 #[derive(Subcommand, Debug)]
@@ -127,13 +157,14 @@ enum Command {
         #[arg(long, value_name = "REVIEW")]
         r#in: Option<String>,
     },
-    /// Comment on a line of a file in the review. The editors and rb web
-    /// show it on that line.
+    /// Comment on a line of a file in the review, or on several. The
+    /// editors and rb web show it on its line. Markdown works; give - as
+    /// the text to read it from stdin, line breaks and all.
     Comment {
-        /// The file and line, as path:line.
+        /// The file and line, as path:line, or path:first-last for several.
         #[arg(value_name = "FILE:LINE")]
         at: String,
-        /// What to say.
+        /// What to say, or - to read it from stdin.
         #[arg(required = true, value_name = "TEXT")]
         text: Vec<String>,
         /// The line is in the file as it was at the base: a removed line.
@@ -148,11 +179,22 @@ enum Command {
     /// Reply to a comment.
     Reply {
         id: u64,
+        /// What to say, or - to read it from stdin.
         #[arg(required = true, value_name = "TEXT")]
         text: Vec<String>,
         #[arg(long = "as", value_name = "NAME")]
         author: Option<String>,
         #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// What the review is about: the pull request's description, and the
+    /// Knowledge Base notes, links, files and notes attached to it. rb web
+    /// shows them in About this review, and `rb pull` gives them to the
+    /// agent with the comments.
+    Context {
+        #[command(subcommand)]
+        action: Option<ContextAction>,
+        #[arg(long, value_name = "REVIEW", global = true)]
         r#in: Option<String>,
     },
     /// List the review's comments that aren't resolved.
@@ -451,10 +493,20 @@ fn run(cli: Cli) -> Result<(), Error> {
             author,
             r#in,
         } => {
-            let (path, line) = at
+            let (path, from, line) = at
                 .rsplit_once(':')
-                .and_then(|(p, l)| Some((p.to_string(), l.parse::<u32>().ok()?)))
-                .ok_or_else(|| Error::new(format!("{at} isn't a file and line, like src/main.rs:12.")))?;
+                .and_then(|(p, l)| {
+                    let (from, line) = match l.split_once('-') {
+                        Some((a, b)) => (Some(a.trim().parse::<u32>().ok()?), b.trim().parse::<u32>().ok()?),
+                        None => (None, l.parse::<u32>().ok()?),
+                    };
+                    Some((p.to_string(), from, line))
+                })
+                .ok_or_else(|| {
+                    Error::new(format!(
+                        "{at} isn't a file and line, like src/main.rs:12, or lines, like src/main.rs:12-18."
+                    ))
+                })?;
             let i = match r#in.as_deref() {
                 Some(name) => state.find(name)?,
                 None => pick_for(&state, &path, &here)?,
@@ -466,9 +518,10 @@ fn run(cli: Cli) -> Result<(), Error> {
                 comments::New {
                     path,
                     line,
+                    from,
                     side: if base { store::Side::Base } else { store::Side::Head },
                     author,
-                    body: text.join(" "),
+                    body: words(text)?,
                 },
             )?;
             store.save(&state)?;
@@ -478,10 +531,87 @@ fn run(cli: Cli) -> Result<(), Error> {
                 say(format!("Comment {id} added."));
             }
         }
+        Command::Context { action, r#in } => {
+            let i = pick(&state, r#in.as_deref(), &here)?;
+            match action {
+                None => {
+                    let list = context::list(&state.reviews[i]);
+                    if cli.json {
+                        say(pretty(&json!({ "review": state.reviews[i].name, "context": list })));
+                    } else if list.is_empty() {
+                        say(format!(
+                            "Nothing is attached to {}. `rb context add` attaches a note, link or file.",
+                            state.reviews[i].name
+                        ));
+                    } else {
+                        for c in &list {
+                            let target = c["target"].as_str().map(|t| format!(" ({t})")).unwrap_or_default();
+                            say(format!(
+                                "{} {}: {}{target}, from {}",
+                                c["id"],
+                                c["kind"].as_str().unwrap_or_default(),
+                                c["title"].as_str().unwrap_or_default(),
+                                c["author"].as_str().unwrap_or_default()
+                            ));
+                        }
+                    }
+                }
+                Some(ContextAction::Add {
+                    kb,
+                    url,
+                    file,
+                    text,
+                    title,
+                    about,
+                    author,
+                }) => {
+                    let author = author.unwrap_or_else(|| comments::default_author(&state.reviews[i]));
+                    let (kind, target, body) = if let Some(note) = kb {
+                        (store::ContextKind::Kb, Some(note), about)
+                    } else if let Some(url) = url {
+                        (store::ContextKind::Url, Some(url), about)
+                    } else if let Some(file) = file {
+                        (store::ContextKind::File, Some(file), about)
+                    } else if let Some(text) = text {
+                        (store::ContextKind::Note, None, Some(words(vec![text])?))
+                    } else {
+                        return Err(Error::new(
+                            "Say what to attach: --kb NOTE, --url URL, --file PATH or --text MARKDOWN.",
+                        ));
+                    };
+                    let id = context::add(
+                        &mut state,
+                        i,
+                        context::New {
+                            kind,
+                            target,
+                            title,
+                            body,
+                            author,
+                        },
+                    )?;
+                    store.save(&state)?;
+                    if cli.json {
+                        say(pretty(&json!({ "id": id })));
+                    } else {
+                        say(format!("Attached as {id} to {}.", state.reviews[i].name));
+                    }
+                }
+                Some(ContextAction::Rm { id }) => {
+                    context::remove(&mut state, i, id)?;
+                    store.save(&state)?;
+                    if cli.json {
+                        say(pretty(&json!({ "removed": id })));
+                    } else {
+                        say(format!("Took {id} off {}.", state.reviews[i].name));
+                    }
+                }
+            }
+        }
         Command::Reply { id, text, author, r#in } => {
             let i = pick(&state, r#in.as_deref(), &here)?;
             let author = author.unwrap_or_else(|| comments::default_author(&state.reviews[i]));
-            comments::reply(&mut state, i, id, author, text.join(" "))?;
+            comments::reply(&mut state, i, id, author, words(text)?)?;
             store.save(&state)?;
             if cli.json {
                 say(pretty(&json!({ "id": id })));
@@ -526,11 +656,14 @@ fn run(cli: Cli) -> Result<(), Error> {
                     } else {
                         format!(" [{}]", marks.join(", "))
                     };
+                    let lines = match c["from"].as_u64() {
+                        Some(from) => format!("{from}-{}", c["line"]),
+                        None => c["line"].to_string(),
+                    };
                     say(format!(
-                        "{} {}:{}{side}{marks}\n  {}: {}",
+                        "{} {}:{lines}{side}{marks}\n  {}: {}",
                         c["id"],
                         c["path"].as_str().unwrap_or_default(),
-                        c["line"],
                         c["author"].as_str().unwrap_or_default(),
                         c["body"].as_str().unwrap_or_default()
                     ));
@@ -698,4 +831,16 @@ fn open_in_code(path: &std::path::Path) {
     if !opened.is_ok_and(|s| s.success()) {
         eprintln!("rb: couldn't run `code`; open {} yourself", path.display());
     }
+}
+
+/// A comment's text from the command line: its words, or stdin when it's
+/// `-`, so Markdown with line breaks and code blocks comes through whole.
+fn words(text: Vec<String>) -> Result<String, Error> {
+    if text.len() == 1 && text[0] == "-" {
+        let mut read = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut read)
+            .map_err(|e| Error::new(format!("Couldn't read stdin: {e}")))?;
+        return Ok(read);
+    }
+    Ok(text.join(" "))
 }

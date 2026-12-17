@@ -35,6 +35,10 @@ rb pull                                 # the open comments as one prompt: what 
 rb --json comments                      # open comments, on the line each belongs to now
 rb comment path/to/file:42 --as "<your name>" Text of the comment
 rb comment path/to/file:42 --base --as "<your name>" On the line as it was
+rb comment path/to/file:40-48 --as "<your name>" -  # several lines; Markdown from stdin
+rb context                              # what the review is about: PR description, notes, links, files
+rb context add --text - --title "Summary" --as "<your name>"   # attach a note in Markdown, from stdin
+rb context add --kb "<note>" | --url <url> | --file <path>    # attach a Knowledge Base note, link or file
 rb reply 3 --as "<your name>" Text of the reply
 rb resolve 3
 ```
@@ -51,6 +55,20 @@ are written back read-only so they can still be read; git ignores them.
    editor and in `rb web`. Resolve only comments the user asked you to.
 3. Mark only the files you actually reviewed with `rb clear`. Don't clear
    files the user hasn't asked you to review; they use the marks too.
+
+Comments are Markdown: lists, `code` and fenced blocks show as written in the
+editors and in `rb web`. Give `-` as the text and write it on stdin to keep
+line breaks.
+
+## What the review is about
+
+`rb context` shows what's attached to the review: the pull request's
+description, which rb keeps in step with GitHub, and Knowledge Base notes,
+links, files and notes people or agents attached. Read it before you review.
+When the user asks for a summary or write-up of a change, attach it with
+`rb context add --text -` (MCP: `add_context` with kind `note`) so it shows in
+About this review; don't attach things they didn't ask for. `rb pull` includes
+the context ahead of the comments.
 
 ## Answering the user's comments
 
