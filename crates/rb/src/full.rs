@@ -243,16 +243,20 @@ pub fn run(options: &Options) -> Result<(), Error> {
         }
     }
     let _ = std::io::stdout().flush();
+    // Set once rb stops the server itself, so its ending isn't a failure.
+    let stopping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     if options.lifeline {
         // The far end of `rb web --ssh` closes stdin when it stops.
         let pid = child.id();
         let running = running.clone();
+        let stopping = stopping.clone();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 if line.is_err() {
                     break;
                 }
             }
+            stopping.store(true, std::sync::atomic::Ordering::SeqCst);
             stop(pid);
             let _ = std::fs::remove_file(running);
             std::process::exit(0);
@@ -264,6 +268,7 @@ pub fn run(options: &Options) -> Result<(), Error> {
     let status = child.wait().ok();
     let _ = std::fs::remove_file(&running);
     match status {
+        _ if stopping.load(std::sync::atomic::Ordering::SeqCst) => Ok(()),
         Some(status) if !status.success() => Err(Error::new(format!(
             "{name} stopped ({status}). What it said is in {}.",
             log_path.display()
