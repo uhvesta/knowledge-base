@@ -9,7 +9,7 @@ use crate::terminal::{self, FromShell, Mods, Screen, Shell, ToShell};
 use crate::theme::*;
 
 pub const CONTEXT: &str = "Terminal";
-const FONT_SIZE: f32 = 13.;
+const FONT_SIZE: f32 = 12.;
 const LINE: f32 = 18.;
 
 pub struct TerminalView {
@@ -124,8 +124,8 @@ impl TerminalView {
 
     /// Fits the terminal to `bounds`, telling the shell when it changes.
     fn fit(&mut self, bounds: Bounds<Pixels>, cell: Pixels, cx: &mut Context<Self>) {
-        let cols = ((bounds.size.width - px(16.)) / cell).floor().max(10.) as u16;
-        let rows = ((bounds.size.height - px(8.)) / px(LINE)).floor().max(2.) as u16;
+        let cols = ((bounds.size.width - px(28.)) / cell).floor().max(10.) as u16;
+        let rows = ((bounds.size.height - px(12.)) / px(LINE)).floor().max(2.) as u16;
         if (cols, rows) != self.screen.size() {
             self.screen.resize(cols, rows);
             self.send(ToShell::Resize { cols, rows });
@@ -197,8 +197,9 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .px(px(8.))
-            .pt(px(4.))
+            .pl(px(20.))
+            .pr(px(8.))
+            .pt(px(8.))
             .bg(color(terminal::BACKGROUND))
             .font_family(kb_app::theme::mono())
             .text_size(px(FONT_SIZE))
@@ -246,66 +247,76 @@ pub fn panel(
     review: &str,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let tool = |id: &'static str, label: &'static str, icon: &'static str| {
+        div()
+            .id(id)
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label)
+            .flex_none()
+            .size(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(alpha(0xFFFFFF, 0.1)))
+            .child(icons::glyph(icon, ICON))
+    };
+    // A card of its own, as VS Code's panel on the right.
     div()
         .id("terminal-panel")
         .flex_none()
-        .w(relative(0.4))
+        .w(relative(0.36))
         .min_w(px(320.))
         .h_full()
         .flex()
         .flex_col()
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(color(CARD_BORDER))
+        .overflow_hidden()
         .bg(color(terminal::BACKGROUND))
-        .border_l_1()
-        .border_color(color(BORDER))
         .child(
             div()
                 .flex_none()
                 .h(px(TABS_HEIGHT))
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .px(px(12.))
-                .text_size(px(11.))
-                .text_color(color(MUTED))
+                .gap(px(4.))
+                .pl(px(8.))
+                .pr(px(6.))
+                .bg(color(TABS))
+                .text_size(px(13.))
+                .text_color(color(TEXT))
+                .child(div().flex_1())
                 .child(
                     div()
-                        .text_color(color(BRIGHT))
-                        .border_b_1()
-                        .border_color(color(BRIGHT))
-                        .child("TERMINAL"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(review.to_string()),
-                )
-                .child(
-                    div()
-                        .id("terminal-close")
+                        .id("terminal-name")
                         .test_support()
-                        .role(Role::Button)
-                        .aria_label("Close the terminal")
-                        .size(px(20.))
+                        .aria_label(format!("Terminal in {review}"))
+                        .min_w_0()
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(color(0x3C3C3C)))
-                        .on_click(move |_, window, cx| on_close(window, cx))
+                        .gap(px(6.))
+                        .px(px(4.))
+                        .child(icons::glyph("terminal", ICON))
                         .child(
-                            svg()
-                                .flex_none()
-                                .path(kb_app::assets::icon("close"))
-                                .size(px(12.))
-                                .text_color(color(TEXT)),
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(review.to_string()),
                         ),
+                )
+                .child(div().w(px(1.)).h(px(16.)).mx(px(4.)).bg(alpha(0xFFFFFF, 0.15)))
+                .child(
+                    tool("terminal-close", "Close the terminal", "close")
+                        .on_click(move |_, window, cx| on_close(window, cx)),
                 ),
         )
         .child(div().flex_1().min_h_0().child(view.clone()))
 }
 
-use super::TABS_HEIGHT;
+use super::{TABS_HEIGHT, icons};

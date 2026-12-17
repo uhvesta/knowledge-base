@@ -6,11 +6,11 @@ use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{QUICK_INPUT, SWITCHER, Workbench};
+use super::{QUICK_INPUT, SWITCHER, Workbench, icons};
 use crate::model::{Action, Overlay, Row, State};
 use crate::theme::*;
 
-const ROW: f32 = 24.;
+const ROW: f32 = 22.;
 const MOST: usize = 14;
 
 pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
@@ -36,18 +36,20 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         .aria_label(if typed { placeholder } else { "Open editors" })
         .key_context(if typed { QUICK_INPUT } else { SWITCHER })
         .absolute()
-        .top(px(super::TITLEBAR_HEIGHT + 2.))
+        .top(px(6.))
         .left(relative(0.5))
         .ml(px(-300.))
         .w(px(600.))
         .flex()
         .flex_col()
-        .p(px(4.))
-        .gap(px(4.))
-        .rounded(px(6.))
+        .pt(px(6.))
+        .px(px(6.))
+        .pb(px(6.))
+        .gap(px(6.))
+        .rounded(px(8.))
         .bg(color(0x222222))
         .border_1()
-        .border_color(color(0x454545))
+        .border_color(color(0x313131))
         .shadow_lg()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         // ⌃Tab's list picks the editor when Ctrl comes up, as VS Code's.
@@ -82,6 +84,11 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                 .children(shown.into_iter().map(|(i, row)| {
                     let picked = i == selected;
                     let keys = matches!(row.pick, crate::model::Pick::Command(_));
+                    let icon = match &row.pick {
+                        crate::model::Pick::File(path) => Some(icons::file(path)),
+                        crate::model::Pick::Editor(_, crate::model::Tab::File(path)) => Some(icons::file(path)),
+                        _ => None,
+                    };
                     div()
                         .id(SharedString::from(format!("quick-row-{i}")))
                         .test_support()
@@ -91,13 +98,14 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                         .h(px(ROW))
                         .flex()
                         .items_center()
-                        .gap(px(10.))
-                        .px(px(8.))
-                        .rounded(px(3.))
+                        .gap(px(6.))
+                        .px(px(6.))
+                        .rounded(px(4.))
                         .when(picked, |d| d.bg(color(SELECTED)).text_color(color(BRIGHT)))
                         .when(!picked, |d| d.hover(|s| s.bg(color(HOVER))))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::ChooseRow(i), cx)))
+                        .when_some(icon, |d, icon| d.child(icon))
                         .child(
                             div()
                                 .flex_none()
@@ -115,7 +123,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .text_size(px(12.))
-                                .text_color(color(MUTED))
+                                .text_color(color(if picked { TEXT } else { MUTED }))
                                 // Keys sit on the right, as VS Code's palette has them.
                                 .when(keys, |d| d.flex().justify_end())
                                 .child(row.detail),

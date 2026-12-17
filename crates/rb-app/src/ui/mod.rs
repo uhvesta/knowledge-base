@@ -5,8 +5,10 @@
 
 mod about;
 mod code;
+pub mod icons;
 pub mod markdown;
 mod overlay;
+mod seti;
 pub mod terminal;
 mod tree;
 
@@ -55,9 +57,10 @@ const SWITCHER: &str = "Switcher";
 const FIND: &str = "Find";
 
 pub const TITLEBAR_HEIGHT: f32 = 35.;
-pub const STATUSBAR_HEIGHT: f32 = 22.;
-pub const TABS_HEIGHT: f32 = 35.;
+pub const STATUSBAR_HEIGHT: f32 = 28.;
+pub const TABS_HEIGHT: f32 = 32.;
 pub const SIDEBAR_WIDTH: f32 = 260.;
+pub const ACTIVITYBAR_WIDTH: f32 = 44.;
 
 /// A key with `cmd-` on a Mac, `ctrl-` elsewhere.
 fn primary(mac: bool, key: &str) -> &'static str {
@@ -87,6 +90,12 @@ pub fn init(mac: bool, cx: &mut App) {
     theme.ring = color(FOCUS).into();
     theme.caret = color(0xAEAFAD).into();
     theme.selection = alpha(0x264F78, 1.0);
+    // As VS Code's editor: Menlo 12 on 18 on a Mac; line numbers, and the
+    // bars beside changed lines, in Dark Modern's colours.
+    theme.mono_font_size = px(12.);
+    theme.muted_foreground = color(FAINT).into();
+    theme.success = color(0x2EA043).into();
+    theme.danger = color(0xF85149).into();
     let p = |key: &str| primary(mac, key);
     cx.bind_keys([
         KeyBinding::new(p("shift-p"), ShowCommands, Some(WORKBENCH)),
@@ -473,7 +482,8 @@ impl Render for Workbench {
 
 impl Workbench {
     fn draw(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let editors = div()
+        let count = state.panes.len();
+        let editors = card()
             .id("editors")
             .flex_1()
             .min_w_0()
@@ -484,7 +494,7 @@ impl Workbench {
                     .panes
                     .iter()
                     .enumerate()
-                    .map(|(i, pane)| self.pane(state, i, pane, window, cx)),
+                    .map(|(i, pane)| self.pane(state, i, count, pane, window, cx)),
             );
         div()
             .id("workbench")
@@ -521,18 +531,33 @@ impl Workbench {
             .size_full()
             .flex()
             .flex_col()
-            .bg(color(EDITOR))
+            .bg(color(SHELL))
             .font_family(kb_app::theme::sans())
             .text_size(px(13.))
             .line_height(relative(1.4))
             .text_color(color(TEXT))
             .child(self.titlebar(state, cx))
             .child(
+                // Each part a card, as VS Code's Modern layout: the activity
+                // bar and the explorer, the editors, and the terminal.
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(state.sidebar, |d| d.child(tree::view(self, state, cx)))
+                    .gap(px(4.))
+                    .px(px(4.))
+                    .pb(px(4.))
+                    .child(
+                        card()
+                            .flex_none()
+                            .flex()
+                            .bg(color(SIDEBAR))
+                            .child(self.activitybar(state, cx))
+                            .when(state.sidebar, |d| {
+                                d.child(div().w(px(1.)).h_full().bg(color(CARD_BORDER)))
+                                    .child(tree::view(self, state, cx))
+                            }),
+                    )
                     .child(editors)
                     .when_some(self.shown_terminal(cx), |d, (review, view)| {
                         let me = cx.entity().downgrade();
@@ -558,42 +583,32 @@ impl Workbench {
             .id("titlebar")
             .flex_none()
             .h(px(TITLEBAR_HEIGHT))
+            .relative()
             .flex()
             .items_center()
             .justify_center()
-            .bg(color(TITLEBAR))
-            .border_b_1()
-            .border_color(color(BORDER))
+            .bg(color(SHELL))
             .child(
                 div()
                     .id("review-switcher")
                     .test_support()
                     .role(Role::Button)
                     .aria_label(format!("Switch review: {label}"))
-                    .w(px(520.))
-                    .max_w(relative(0.6))
+                    .w(relative(0.38))
+                    .min_w(px(240.))
                     .h(px(24.))
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .px(px(10.))
+                    .pl(px(9.))
+                    .pr(px(8.))
                     .rounded(px(6.))
-                    .bg(color(0x262626))
+                    .bg(alpha(0xFFFFFF, 0.05))
                     .border_1()
-                    .border_color(color(0x3C3C3C))
-                    .text_size(px(12.5))
+                    .border_color(alpha(0xCCCCCC, 0.2))
                     .text_color(color(TEXT))
                     .cursor_pointer()
-                    .hover(|s| s.bg(color(0x2D2D2D)))
+                    .hover(|s| s.bg(alpha(0xFFFFFF, 0.08)).border_color(alpha(0xCCCCCC, 0.3)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowReviews, cx)))
-                    .child(
-                        svg()
-                            .flex_none()
-                            .path(kb_app::assets::icon("search"))
-                            .size(px(13.))
-                            .text_color(color(MUTED)),
-                    )
                     .child(
                         div()
                             .min_w_0()
@@ -602,6 +617,87 @@ impl Workbench {
                             .text_ellipsis()
                             .child(label),
                     ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(6.))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(tool(
+                        "toggle-sidebar",
+                        "Toggle Primary Side Bar",
+                        if state.sidebar {
+                            "layout-sidebar-left"
+                        } else {
+                            "layout-sidebar-left-off"
+                        },
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ToggleSidebar, cx)),
+                    ))
+                    .when(state.terminal_allowed, |d| {
+                        d.child(tool(
+                            "toggle-terminal",
+                            "Toggle Terminal",
+                            if state.terminal {
+                                "layout-sidebar-right"
+                            } else {
+                                "layout-sidebar-right-off"
+                            },
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ToggleTerminal, cx)),
+                        ))
+                    }),
+            )
+    }
+
+    /// The bar of icons on the far left, as VS Code's: the menu, the
+    /// explorer, and going to a file.
+    fn activitybar(&self, state: &State, cx: &mut Context<Self>) -> impl IntoElement {
+        let item = |id: &'static str, label: &'static str, icon: &'static str, on: bool| {
+            div()
+                .id(id)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label)
+                .size(px(36.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(alpha(0xFFFFFF, 0.06)))
+                .hover(|s| s.bg(alpha(0xFFFFFF, 0.08)))
+                .child(
+                    svg()
+                        .flex_none()
+                        .path(icons::codicon(icon))
+                        .size(px(24.))
+                        .text_color(color(if on { ICON } else { ICON_DIM })),
+                )
+        };
+        div()
+            .id("activitybar")
+            .flex_none()
+            .w(px(ACTIVITYBAR_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(7.))
+            .pt(px(3.))
+            .child(
+                item("activity-menu", "Show All Commands", "menu", false)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowCommands, cx))),
+            )
+            .child(
+                item("activity-explorer", "Explorer", "files", state.sidebar)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ToggleSidebar, cx))),
+            )
+            .child(
+                item("activity-search", "Go to File", "search", false)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowFiles, cx))),
             )
     }
 
@@ -618,51 +714,64 @@ impl Workbench {
             (Some(Err(e)), _) | (_, Some(Err(e))) => Some(e.clone()),
             _ => None,
         };
-        let item = |id: &'static str, text: String| {
+        let item = |id: &'static str, icon: Option<&'static str>, text: String| {
             div()
                 .id(id)
                 .test_support()
                 .aria_label(text.clone())
                 .flex()
                 .items_center()
+                .gap(px(4.))
                 .h_full()
-                .px(px(8.))
-                .hover(|s| s.bg(color(0x2B2B2B)))
+                .px(px(6.))
+                .rounded(px(4.))
+                .hover(|s| s.bg(alpha(0xFFFFFF, 0.12)))
+                .when_some(icon, |d, icon| d.child(icons::glyph(icon, TEXT).size(px(14.))))
                 .child(text)
         };
         div()
             .id("statusbar")
             .flex_none()
             .h(px(STATUSBAR_HEIGHT))
+            .px(px(12.))
+            .pb(px(4.))
             .flex()
             .items_center()
-            .bg(color(STATUSBAR))
-            .border_t_1()
-            .border_color(color(BORDER))
+            .gap(px(2.))
+            .bg(color(SHELL))
             .text_size(px(12.))
-            .text_color(color(MUTED))
+            .text_color(color(TEXT))
             .when_some(host, |d, host| {
                 d.child(
                     div()
                         .flex()
                         .items_center()
+                        .gap(px(4.))
                         .h_full()
-                        .px(px(10.))
+                        .px(px(6.))
+                        .rounded(px(4.))
                         .bg(color(ACCENT))
                         .text_color(color(BRIGHT))
+                        .child(icons::glyph("remote", BRIGHT).size(px(14.)))
                         .child(format!("rb: {host}")),
                 )
             })
             .when_some(branch, |d, branch| {
-                d.child(item("status-branch", format!("⎇ {branch}")))
+                d.child(item("status-branch", Some("git-branch"), branch))
             })
-            .child(item("status-changed", crate::model::plural(changed, "changed file")))
+            .child(item(
+                "status-changed",
+                None,
+                crate::model::plural(changed, "changed file"),
+            ))
             .child(
-                item("status-comments", crate::model::plural(comments, "open comment"))
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Run(Command::CopyPrompt), cx)),
-                    ),
+                item(
+                    "status-comments",
+                    Some("comment"),
+                    crate::model::plural(comments, "open comment"),
+                )
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Run(Command::CopyPrompt), cx))),
             )
             .child(div().flex_1())
             .when_some(state.notice.clone().or(error), |d, notice| {
@@ -671,8 +780,7 @@ impl Workbench {
                         .id("status-notice")
                         .test_support()
                         .aria_label(notice.clone())
-                        .px(px(8.))
-                        .text_color(color(TEXT))
+                        .px(px(6.))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
@@ -685,84 +793,135 @@ impl Workbench {
         &mut self,
         state: &State,
         index: usize,
+        count: usize,
         pane: &Pane,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focused = index == state.focused;
+        let first = index == 0;
+        let last = index + 1 == count;
         let tabs = div()
             .id(SharedString::from(format!("tabs-{index}")))
             .flex_none()
             .h(px(TABS_HEIGHT))
             .flex()
             .bg(color(TABS))
-            .border_b_1()
-            .border_color(color(BORDER))
-            .overflow_x_scroll()
-            .children(pane.tabs.iter().enumerate().map(|(i, tab)| {
-                let active = i == pane.active;
-                let status = match tab {
-                    Tab::File(path) => state.detail().and_then(|d| d.change(path)).map(|c| c.status),
-                    Tab::Context => None,
-                };
-                let ink = match status {
-                    Some(crate::api::Status::Added) => ADDED,
-                    Some(crate::api::Status::Deleted) => DELETED,
-                    Some(_) => MODIFIED,
-                    None if active => BRIGHT,
-                    None => MUTED,
-                };
-                let title = tab.title();
+            .when(first, |d| d.rounded_tl(px(CARD_RADIUS - 1.)))
+            .when(last, |d| d.rounded_tr(px(CARD_RADIUS - 1.)))
+            .child(
                 div()
-                    .id(SharedString::from(format!("tab-{index}-{i}")))
-                    .test_support()
-                    .role(Role::Tab)
-                    .aria_label(title.clone())
-                    .aria_selected(active)
-                    .flex_none()
+                    .id(SharedString::from(format!("tab-strip-{index}")))
+                    .flex_1()
+                    .min_w_0()
                     .h_full()
                     .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .pl(px(12.))
-                    .pr(px(6.))
-                    .border_r_1()
-                    .border_color(color(BORDER))
-                    .bg(color(if active { TAB_ACTIVE } else { TABS }))
-                    .when(active && focused, |d| d.border_t_1().border_color(color(ACCENT)))
-                    .text_color(color(ink))
-                    .when(status == Some(crate::api::Status::Deleted), |d| d.line_through())
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.send(Action::ShowTab { pane: index, index: i }, cx)
-                    }))
-                    .child(title)
-                    .child(
+                    .overflow_x_scroll()
+                    .children(pane.tabs.iter().enumerate().map(|(i, tab)| {
+                        let active = i == pane.active;
+                        let status = match tab {
+                            Tab::File(path) => state.detail().and_then(|d| d.change(path)).map(|c| c.status),
+                            Tab::Context => None,
+                        };
+                        let ink = match status {
+                            Some(crate::api::Status::Added) => ADDED,
+                            Some(crate::api::Status::Deleted) => DELETED,
+                            Some(_) => MODIFIED,
+                            None if active => TEXT,
+                            None => MUTED,
+                        };
+                        let title = tab.title();
+                        let icon = match tab {
+                            Tab::File(path) => icons::file(path),
+                            Tab::Context => div().flex_none().child(icons::glyph("info", LINK)),
+                        };
                         div()
-                            .id(SharedString::from(format!("tab-close-{index}-{i}")))
+                            .id(SharedString::from(format!("tab-{index}-{i}")))
                             .test_support()
-                            .role(Role::Button)
-                            .aria_label("Close")
-                            .size(px(20.))
+                            .role(Role::Tab)
+                            .aria_label(title.clone())
+                            .aria_selected(active)
+                            .group(SharedString::from(format!("tab-{index}-{i}")))
+                            .relative()
+                            .flex_none()
+                            .h_full()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .when(!active, |d| d.opacity(0.))
-                            .hover(|s| s.bg(color(0x3C3C3C)).opacity(1.))
+                            .pl(px(10.))
+                            .pr(px(6.))
+                            .when(active, |d| {
+                                d.bg(color(TAB_ACTIVE))
+                                    .when(!(first && i == 0), |d| d.rounded_tl(px(7.)))
+                                    .rounded_tr(px(7.))
+                                    .when(!(first && i == 0), |d| d.child(shoulder(true)))
+                                    .child(shoulder(false))
+                            })
+                            .when(active && !focused, |d| d.opacity(0.9))
+                            .text_color(color(ink))
+                            .when(!active, |d| d.opacity(0.75))
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.send(Action::CloseTab { pane: index, index: i }, cx)
+                                this.send(Action::ShowTab { pane: index, index: i }, cx)
                             }))
+                            .child(icon)
                             .child(
-                                svg()
-                                    .flex_none()
-                                    .path(kb_app::assets::icon("close"))
-                                    .size(px(12.))
-                                    .text_color(color(TEXT)),
-                            ),
-                    )
-            }));
+                                div()
+                                    .ml(px(6.))
+                                    .when(status == Some(crate::api::Status::Deleted), |d| d.line_through())
+                                    .child(title),
+                            )
+                            .when_some(status, |d, status| {
+                                d.child(
+                                    div()
+                                        .ml(px(6.))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(status.letter()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("tab-close-{index}-{i}")))
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label("Close")
+                                    .ml(px(4.))
+                                    .size(px(20.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .when(!active, |d| {
+                                        d.opacity(0.).group_hover(format!("tab-{index}-{i}"), |s| s.opacity(1.))
+                                    })
+                                    .hover(|s| s.bg(alpha(0xFFFFFF, 0.1)))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.send(Action::CloseTab { pane: index, index: i }, cx)
+                                    }))
+                                    .child(icons::glyph("close", TEXT)),
+                            )
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .px(px(6.))
+                    .child(tool(
+                        "split-right",
+                        "Split Editor Right",
+                        "split-horizontal",
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if this.read(|s| s.focused) != index {
+                                this.send(Action::FocusPane(index), cx);
+                            }
+                            this.send(Action::SplitRight, cx)
+                        }),
+                    )),
+            );
         let body: AnyElement = match pane.shown() {
             Some(Tab::File(path)) => code::view(self, state, index, path, window, cx).into_any_element(),
             Some(Tab::Context) => about::view(state, cx).into_any_element(),
@@ -791,6 +950,59 @@ impl Workbench {
             .when(!pane.tabs.is_empty(), |d| d.child(body))
             .into_any_element()
     }
+}
+
+/// A part of the window, as VS Code's Modern layout draws it: a rounded
+/// card with a faint edge.
+fn card() -> Div {
+    div()
+        .h_full()
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(color(CARD_BORDER))
+        .overflow_hidden()
+}
+
+/// A small icon button, as on VS Code's title bars.
+fn tool(
+    id: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|s| s.bg(alpha(0xFFFFFF, 0.1)))
+        .on_click(on_click)
+        .child(icons::glyph(icon, ICON))
+}
+
+/// The curve where the active tab meets the strip, on its left or right.
+fn shoulder(left: bool) -> Div {
+    let size = px(7.);
+    div()
+        .absolute()
+        .bottom_0()
+        .size(size)
+        .when(left, |d| d.left(-size))
+        .when(!left, |d| d.right(-size))
+        .bg(color(TAB_ACTIVE))
+        .child(
+            div()
+                .size_full()
+                .bg(color(TABS))
+                .when(left, |d| d.rounded_br(size))
+                .when(!left, |d| d.rounded_bl(size)),
+        )
 }
 
 /// An editor group with nothing open: the keys to open something.

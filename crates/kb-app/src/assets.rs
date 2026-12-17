@@ -34,19 +34,25 @@ const ICONS: &[(&str, &[u8])] = icons![
     "upload",
 ];
 
+/// VS Code's own icons, for rb's editor, which looks like VS Code.
+const VSCODE_ICONS: &[(&str, &[u8])] = include!("vscode_icons.rs");
+
+fn ours() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
+    ICONS.iter().chain(VSCODE_ICONS)
+}
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        match ICONS.iter().find(|(name, _)| *name == path) {
+        match ours().find(|(name, _)| *name == path) {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
             None => kit_load(path),
         }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut found: Vec<SharedString> = ICONS
-            .iter()
+        let mut found: Vec<SharedString> = ours()
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| (*name).into())
             .collect();
@@ -88,11 +94,7 @@ fn kit_list(path: &str) -> Result<Vec<SharedString>> {
 
 /// The path of one of the app's icons.
 pub fn icon(name: &'static str) -> SharedString {
-    debug_assert!(
-        ICONS
-            .iter()
-            .any(|(path, _)| path.strip_prefix("kb/").and_then(|p| p.strip_suffix(".svg")) == Some(name))
-    );
+    debug_assert!(ours().any(|(path, _)| path.strip_prefix("kb/").and_then(|p| p.strip_suffix(".svg")) == Some(name)));
     SharedString::from(format!("kb/{name}.svg"))
 }
 
@@ -102,7 +104,7 @@ mod tests {
 
     #[test]
     fn every_icon_loads() {
-        for (path, _) in ICONS {
+        for (path, _) in ours() {
             assert!(Assets.load(path).unwrap().is_some(), "{path}");
         }
     }

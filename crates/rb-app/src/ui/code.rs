@@ -7,14 +7,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::diff::{
-    Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffHoverHighlight, DiffLinePosition,
-    DiffLineRange, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
+    Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffHoverHighlight, DiffHunkSeparator,
+    DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
 };
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{FIND, Shown, Workbench, ago, markdown};
+use super::{FIND, Shown, Workbench, ago, icons, markdown};
 use crate::api::{Change, Comment, Side, Status, Verdict};
 use crate::model::{Action, Composer, State, Tab, Text};
 use crate::theme::*;
@@ -243,6 +243,7 @@ fn find_bar(
             .aria_label(label)
             .w(px(22.))
             .h(px(22.))
+            .flex_none()
             .flex()
             .items_center()
             .justify_center()
@@ -250,7 +251,7 @@ fn find_bar(
             .cursor_pointer()
             .hover(|s| s.bg(color(HOVER)))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::FindMove(by), cx)))
-            .child(glyph)
+            .child(icons::glyph(glyph, ICON))
     };
     div()
         .id("find")
@@ -264,9 +265,9 @@ fn find_bar(
         .w(px(380.))
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(px(2.))
         .p(px(4.))
-        .rounded(px(4.))
+        .rounded(px(8.))
         .bg(color(WIDGET))
         .border_1()
         .border_color(color(0x454545))
@@ -293,8 +294,8 @@ fn find_bar(
                 }))
                 .child(summary),
         )
-        .child(arrow("find-previous", "Previous match", "↑", -1))
-        .child(arrow("find-next", "Next match", "↓", 1))
+        .child(arrow("find-previous", "Previous match", "arrow-up", -1))
+        .child(arrow("find-next", "Next match", "arrow-down", 1))
         .child(
             div()
                 .id("find-close")
@@ -310,7 +311,7 @@ fn find_bar(
                 .cursor_pointer()
                 .hover(|s| s.bg(color(HOVER)))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Dismiss, cx)))
-                .child("×"),
+                .child(icons::glyph("close", ICON)),
         )
 }
 
@@ -320,23 +321,35 @@ fn breadcrumbs(path: &str, change: Option<&Change>, cx: &mut Context<Workbench>)
     let path_for_seen = path.to_string();
     let seen = change.is_some_and(|c| c.seen);
     div()
+        .id("breadcrumbs")
         .flex_none()
         .h(px(22.))
         .flex()
         .items_center()
-        .px(px(16.))
-        .gap(px(4.))
-        .text_size(px(12.5))
-        .text_color(color(MUTED))
+        .pl(px(16.))
+        .pr(px(12.))
+        .text_size(px(13.))
+        .text_color(alpha(0xCCCCCC, 0.8))
         .children(parts.iter().enumerate().flat_map(|(i, part)| {
-            let mut bits = vec![
+            let mut bits = Vec::new();
+            if i == last {
+                bits.push(div().mr(px(4.)).child(icons::file(path)).into_any_element());
+            }
+            bits.push(
                 div()
-                    .when(i == last, |d| d.text_color(color(TEXT)))
+                    .px(px(2.))
+                    .rounded(px(3.))
+                    .hover(|s| s.text_color(color(TEXT)))
                     .child(part.to_string())
                     .into_any_element(),
-            ];
+            );
             if i < last {
-                bits.push(div().child("›").into_any_element());
+                bits.push(
+                    div()
+                        .mx(px(2.))
+                        .child(icons::glyph("chevron-right", MUTED))
+                        .into_any_element(),
+                );
             }
             bits
         }))
@@ -348,17 +361,26 @@ fn breadcrumbs(path: &str, change: Option<&Change>, cx: &mut Context<Workbench>)
                     .test_support()
                     .role(Role::Button)
                     .aria_label(if seen { "Seen" } else { "Mark as seen" })
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
                     .px(px(6.))
+                    .h(px(20.))
                     .rounded(px(4.))
+                    .text_size(px(12.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(color(HOVER)))
+                    .hover(|s| s.bg(alpha(0xFFFFFF, 0.1)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.send(Action::MarkSeen(vec![path_for_seen.clone()], seen), cx)
                     }))
+                    .child(icons::glyph(
+                        if seen { "pass" } else { "check" },
+                        if seen { ADDED } else { ICON_DIM },
+                    ))
                     .child(if seen {
-                        format!("{} · seen ✓", change.status.letter())
+                        format!("{} · Seen", change.status.letter())
                     } else {
-                        format!("{} · mark as seen", change.status.letter())
+                        format!("{} · Mark as Seen", change.status.letter())
                     }),
             )
         })
@@ -458,11 +480,12 @@ fn code(
         .flex_1()
         .min_h_0()
         .font_family(kb_app::theme::mono())
-        .text_size(px(13.))
+        .text_size(px(12.))
         .child(
             Diff::new(&shown.state)
                 .size_full()
                 .header_visible(false)
+                .hunk_separator(DiffHunkSeparator::LineInfo)
                 .change_indicator(DiffChangeIndicator::Bars)
                 .hover_highlight(DiffHoverHighlight::LineNumber)
                 .annotations(annotations)
@@ -565,14 +588,13 @@ fn message_bubble(id: String, author: &str, body: &str, at: u64) -> impl IntoEle
 fn card() -> Div {
     div()
         .my(px(6.))
-        .ml(px(12.))
-        .mr(px(16.))
-        .max_w(px(720.))
+        .ml(px(8.))
+        .mr(px(14.))
         .flex()
         .flex_col()
         .gap(px(10.))
         .p(px(12.))
-        .rounded(px(6.))
+        .rounded(px(8.))
         .bg(color(WIDGET))
         .border_1()
         .border_color(color(0x3C3C3C))

@@ -7,9 +7,18 @@ pub const EDITOR: u32 = 0x1F1F1F;
 pub const SIDEBAR: u32 = 0x181818;
 pub const TITLEBAR: u32 = 0x181818;
 pub const STATUSBAR: u32 = 0x181818;
-pub const TABS: u32 = 0x181818;
+/// The strip the tabs sit in, and the panel's title.
+pub const TABS: u32 = 0x2B2B2B;
 pub const TAB_ACTIVE: u32 = 0x1F1F1F;
 pub const BORDER: u32 = 0x2B2B2B;
+/// Behind the cards: the title bar, the status bar and the gaps.
+pub const SHELL: u32 = 0x181818;
+/// Round each card, as VS Code's Modern layout.
+pub const CARD_BORDER: u32 = 0x252526;
+pub const CARD_RADIUS: f32 = 8.;
+pub const PANEL: u32 = 0x181818;
+pub const ICON: u32 = 0xCCCCCC;
+pub const ICON_DIM: u32 = 0x868686;
 pub const TEXT: u32 = 0xCCCCCC;
 pub const BRIGHT: u32 = 0xFFFFFF;
 pub const MUTED: u32 = 0x9D9D9D;

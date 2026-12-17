@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{SIDEBAR_WIDTH, Workbench};
+use super::{SIDEBAR_WIDTH, Workbench, icons};
 use crate::api::Status;
 use crate::model::{Action, State, TreeRow, tree_rows};
 use crate::theme::*;
@@ -44,9 +44,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         tinted
     });
     let shown = state.shown_path().map(String::from);
-    let name = detail
-        .map(|d| d.review.name.to_uppercase())
-        .unwrap_or_else(|| "REVIEW".into());
+    let name = detail.map(|d| d.review.name.clone()).unwrap_or_else(|| "Review".into());
     let has_context = detail.is_some_and(|d| !d.context.is_empty());
     let count = rows.len();
     let me = cx.entity().downgrade();
@@ -61,37 +59,31 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         .flex()
         .flex_col()
         .bg(color(SIDEBAR))
-        .border_r_1()
-        .border_color(color(BORDER))
         .child(
             div()
                 .flex_none()
-                .h(px(35.))
+                .h(px(32.))
                 .flex()
                 .items_center()
-                .px(px(20.))
-                .text_size(px(11.))
+                .pl(px(12.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(TEXT))
-                .child("EXPLORER"),
+                .child("Explorer"),
         )
         .child(
             div()
                 .flex_none()
-                .h(px(22.))
+                .h(px(28.))
+                .mx(px(4.))
+                .pl(px(4.))
+                .rounded(px(4.))
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .px(px(4.))
-                .text_size(px(11.))
+                .text_size(px(12.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(color(TEXT))
-                .child(
-                    svg()
-                        .flex_none()
-                        .path(kb_app::assets::icon("chevron-down"))
-                        .size(px(14.))
-                        .text_color(color(TEXT)),
-                )
+                .child(icons::glyph("chevron-down", TEXT).mx(px(2.)))
                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name)),
         )
         .when(has_context, |d| {
@@ -103,23 +95,24 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                     .aria_label("About this review")
                     .flex_none()
                     .h(px(ROW))
+                    .mx(px(4.))
+                    .rounded(px(4.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .pl(px(22.))
+                    .text_size(px(13.))
                     .text_color(color(LINK))
                     .cursor_pointer()
                     .hover(|s| s.bg(color(HOVER)))
                     .when(matches!(state.shown(), Some(crate::model::Tab::Context)), |d| {
-                        d.bg(color(SELECTED_DIM))
+                        d.bg(color(SELECTED)).border_1().border_color(color(FOCUS))
                     })
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowAbout, cx)))
                     .child(
-                        svg()
+                        div()
                             .flex_none()
-                            .path(kb_app::assets::icon("note"))
-                            .size(px(14.))
-                            .text_color(color(LINK)),
+                            .w(px(LABEL))
+                            .pl(px(9.))
+                            .child(icons::glyph("info", LINK)),
                     )
                     .child("About this review"),
             )
@@ -144,18 +137,21 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                         let path = row.path.clone();
                         let folder = row.folder;
                         let me = me.clone();
-                        div()
+                        let indent = row.depth as f32 * INDENT;
+                        let item = div()
                             .id(SharedString::from(format!("tree-{}", row.path)))
                             .test_support()
                             .role(Role::TreeItem)
                             .aria_label(row.path.clone())
                             .aria_selected(picked)
+                            .relative()
+                            .w_full()
                             .h(px(ROW))
+                            .rounded(px(4.))
                             .flex()
                             .items_center()
-                            .gap(px(4.))
-                            .pl(px(8. + row.depth as f32 * 8.))
-                            .pr(px(10.))
+                            .pl(px(indent))
+                            .pr(px(9.))
                             .text_color(color(ink))
                             .cursor_pointer()
                             .hover(|s| s.bg(color(HOVER)))
@@ -174,26 +170,28 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                                 })
                                 .ok();
                             })
-                            .child(
+                            // The lines that show what's inside which folder.
+                            .children((0..row.depth).map(|level| {
                                 div()
-                                    .flex_none()
-                                    .w(px(16.))
-                                    .flex()
-                                    .justify_center()
-                                    .when(row.folder, |d| {
-                                        d.child(
-                                            svg()
-                                                .flex_none()
-                                                .path(kb_app::assets::icon(if row.open {
-                                                    "chevron-down"
-                                                } else {
-                                                    "chevron-right"
-                                                }))
-                                                .size(px(14.))
-                                                .text_color(color(TEXT)),
-                                        )
-                                    }),
-                            )
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(px(GUIDE + level as f32 * INDENT))
+                                    .w(px(1.))
+                                    .bg(color(0x585858))
+                                    .opacity(0.)
+                                    .group_hover("tree", |s| s.opacity(0.4))
+                            }))
+                            .child(div().flex_none().w(px(LABEL)).h_full().flex().items_center().map(|d| {
+                                if row.folder {
+                                    d.pl(px(11.)).child(icons::glyph(
+                                        if row.open { "chevron-down" } else { "chevron-right" },
+                                        TEXT,
+                                    ))
+                                } else {
+                                    d.pl(px(9.)).child(icons::file(&row.path))
+                                }
+                            }))
                             .child(
                                 div()
                                     .flex_1()
@@ -205,16 +203,40 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                                     .child(row.name.clone()),
                             )
                             .when_some(status.filter(|_| !row.folder), |d, status| {
-                                d.child(div().flex_none().text_size(px(11.)).child(status.letter()))
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .ml(px(6.))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(status.letter()),
+                                )
                             })
                             .when(row.folder && status.is_some(), |d| {
-                                d.child(div().flex_none().size(px(6.)).rounded_full().bg(color(ink)))
-                            })
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .mr(px(1.))
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(alpha(ink, 0.6)),
+                                )
+                            });
+                        // Edge to edge but for a little room, as VS Code's rows.
+                        div().w_full().px(px(4.)).child(item)
                     })
                     .collect()
             })
             .track_scroll(&workbench.tree_scroll)
+            .group("tree")
             .flex_1()
             .text_size(px(13.)),
         )
 }
+
+/// How far in each folder's insides are.
+const INDENT: f32 = 8.;
+/// Where a row's name starts, past its chevron or icon.
+const LABEL: f32 = 30.;
+/// Where the first folder's guide line is.
+const GUIDE: f32 = 16.;
