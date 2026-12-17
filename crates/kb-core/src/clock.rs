@@ -29,6 +29,26 @@ pub fn now() -> Timestamp {
     FROZEN.get().copied().unwrap_or_else(Timestamp::now)
 }
 
+/// A file's modified time as the screens show it. When frozen, a time
+/// set by the screenshots (at most an hour past the frozen now) is kept,
+/// and a file written while they're taken, which has the real time, reads
+/// as two days after the frozen now, in the order the files were written,
+/// so the screens come out the same whatever day they're taken.
+pub fn as_shown(at: Timestamp) -> Timestamp {
+    static FIRST: OnceLock<Timestamp> = OnceLock::new();
+    let Some(frozen) = FROZEN.get().copied() else {
+        return at;
+    };
+    if at <= frozen + jiff::SignedDuration::from_hours(1) {
+        return at;
+    }
+    let first = *FIRST.get_or_init(|| at);
+    let since = at
+        .duration_since(first)
+        .clamp(jiff::SignedDuration::ZERO, jiff::SignedDuration::from_hours(10));
+    frozen + jiff::SignedDuration::from_hours(48) + since
+}
+
 /// Now in the computer's time zone, or in UTC when frozen.
 pub fn zoned_now() -> Zoned {
     now().to_zoned(time_zone())
