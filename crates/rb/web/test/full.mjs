@@ -144,6 +144,8 @@ try {
       console.log(`tour step ${name} didn't finish: ${err.message}`);
     }
   };
+  // VS Code's own shortcuts use ⌘ on a Mac and Ctrl elsewhere.
+  const mod = process.platform === "darwin" ? "Meta" : "Control";
   const keys = async (...combo) => {
     for (const k of combo.slice(0, -1)) await page.keyboard.down(k);
     await page.keyboard.press(combo[combo.length - 1]);
@@ -165,7 +167,7 @@ try {
   await shot("explorer-coloured-by-rb");
 
   // Open lib.rs the way a person would: Go to File.
-  await keys("Control", "p");
+  await keys(mod, "p");
   await page.waitForSelector(".quick-input-widget input", { visible: true, timeout: 10000 });
   await page.keyboard.type("src/lib.rs", { delay: 20 });
   await new Promise((r) => setTimeout(r, 1500));
@@ -202,7 +204,7 @@ try {
     await shot("changes-against-the-base");
   });
   await optional("source-control", async () => {
-    await keys("Control", "Shift", "g");
+    await keys(mod, "Shift", "g");
     await page.waitForFunction(() => document.body.innerText.includes("acme/widgets#7"), { timeout: 20000 });
     await shot("source-control-review-list");
   });
@@ -220,7 +222,7 @@ try {
   await optional("clear", async () => {
     await palette("Review: Mark Everything as Seen", true);
     await new Promise((r) => setTimeout(r, 2500));
-    await keys("Control", "Shift", "e");
+    await keys(mod, "Shift", "e");
     await shot("everything-marked-as-seen");
   });
 
