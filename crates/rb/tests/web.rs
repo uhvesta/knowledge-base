@@ -534,6 +534,20 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
     );
     assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
 
+    // Copy as prompt hands over what `rb pull` prints.
+    let pulled = server.get("/api/prompt?r=widgets");
+    assert_eq!(pulled["count"], 1);
+    assert_eq!(
+        pulled["prompt"].as_str().unwrap().trim_end(),
+        world.rb(&repo, &["pull"]).trim_end()
+    );
+    assert!(
+        pulled["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("> Ada: Return a constant?\n> Ada: Yes.")
+    );
+
     let cleared = server.post("/api/clear", json!({ "review": "widgets", "paths": ["src/lib.rs"] }));
     assert_eq!(cleared["cleared"], 1);
     let status = world.json(&repo, &["status"]);

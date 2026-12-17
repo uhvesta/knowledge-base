@@ -313,6 +313,35 @@ local function run(args, then_)
   end)
 end
 
+--- Copies the open comments as one prompt for an agent, as `rb pull`
+--- prints them, to the clipboard and the unnamed register.
+function M.pull(callback)
+  run({ "pull", "--json" }, function(stdout)
+    local ok, pulled = pcall(vim.json.decode, stdout)
+    if not ok then
+      return notify("rb pull didn't answer: " .. vim.trim(stdout), vim.log.levels.ERROR)
+    end
+    local count = #pulled.comments
+    if count == 0 then
+      notify(pulled.review .. " has no open comments.")
+    else
+      vim.fn.setreg('"', pulled.prompt)
+      local where = "the \" register"
+      if vim.fn.has("clipboard") == 1 and pcall(vim.fn.setreg, "+", pulled.prompt) then
+        where = "the clipboard"
+      end
+      notify(("Copied %d comment%s as a prompt to %s. Paste it into your agent."):format(
+        count,
+        count == 1 and "" or "s",
+        where
+      ))
+    end
+    if callback then
+      callback(pulled)
+    end
+  end)
+end
+
 --- Fills the quickfix list with what's left to review.
 function M.quickfix()
   M.refresh(function(state)
@@ -469,6 +498,8 @@ function M.command(opts)
       table.insert(cmd, "--undo")
     end
     run(vim.list_extend(cmd, args))
+  elseif sub == "pull" then
+    M.pull()
   elseif sub == "comments" then
     M.refresh_comments(function(comments)
       local items = {}
@@ -486,7 +517,7 @@ function M.command(opts)
     end)
   else
     notify(
-      "Rb doesn't know " .. sub .. ". Try pr, local, status, clear, undo, diff, ls, rm, comment, comments, reply, resolve.",
+      "Rb doesn't know " .. sub .. ". Try pr, local, status, clear, undo, diff, ls, rm, comment, comments, reply, resolve, pull.",
       vim.log.levels.WARN
     )
   end

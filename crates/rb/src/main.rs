@@ -159,6 +159,17 @@ enum Command {
         /// Include resolved ones.
         #[arg(long)]
         all: bool,
+        /// Print them as a prompt for an agent, as `rb pull` does.
+        #[arg(long, conflicts_with = "all")]
+        prompt: bool,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// Pull the open comments as one prompt for an agent: each with the code
+    /// around it and the replies so far, and asking it to answer questions,
+    /// make the changes asked for and reply on every comment, without
+    /// resolving any. Paste it into any agent, or let the agent run it.
+    Pull {
         #[arg(long, value_name = "REVIEW")]
         r#in: Option<String>,
     },
@@ -468,7 +479,22 @@ fn run(cli: Cli) -> Result<(), Error> {
                 say(format!("Replied to comment {id}."));
             }
         }
-        Command::Comments { all, r#in } => {
+        Command::Comments { prompt: true, r#in, .. } | Command::Pull { r#in } => {
+            let i = pick(&state, r#in.as_deref(), &here)?;
+            let review = &state.reviews[i];
+            let text = comments::prompt(review);
+            if cli.json {
+                say(pretty(&json!({
+                    "review": review.name,
+                    "folder": review.path,
+                    "prompt": text,
+                    "comments": comments::list(review, false),
+                })));
+            } else {
+                say(text.trim_end().to_string());
+            }
+        }
+        Command::Comments { all, r#in, .. } => {
             let i = pick(&state, r#in.as_deref(), &here)?;
             let list = comments::list(&state.reviews[i], all);
             if cli.json {

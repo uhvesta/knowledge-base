@@ -69,12 +69,13 @@ function fakeVscode(folder, settings) {
       },
     },
     ProgressLocation: { Notification: 15 },
+    env: { clipboard: { writeText: async (t) => { registered.clipboard = t; } } },
     window: {
       createStatusBarItem: () => bar,
       registerFileDecorationProvider: (p) => ((registered.decorations = p), disposable),
       showWarningMessage: () => undefined,
       showErrorMessage: (m) => { registered.error = m; },
-      showInformationMessage: () => undefined,
+      showInformationMessage: (m) => { registered.info = m; },
       onDidChangeWindowState: () => disposable,
       activeTextEditor: undefined,
     },
@@ -224,5 +225,11 @@ test("comments show under their lines, and the editor's comment box adds, answer
   await registered.commands["reviewBase.reopen"](live()[0]);
   assert.strictEqual(live()[0].contextValue, "rbOpen");
   assert.strictEqual(registered.error, undefined);
+
+  // Copy Comments as Prompt puts what `rb pull` prints on the clipboard.
+  await registered.commands["reviewBase.copyPrompt"]();
+  assert.strictEqual(registered.error, undefined);
+  assert.strictEqual(registered.info, "Copied 2 comments as a prompt. Paste it into your agent.");
+  assert.strictEqual(registered.clipboard, JSON.parse(execFileSync(RB, ["pull", "--json"], { cwd: repo, encoding: "utf8" })).prompt);
   fs.rmSync(work, { recursive: true, force: true });
 });

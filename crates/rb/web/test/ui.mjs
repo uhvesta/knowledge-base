@@ -194,6 +194,16 @@ try {
   await page.waitForFunction(() => document.querySelectorAll(".rb-card:not(.rb-compose)").length === 3, { timeout: 15000 });
   await shot("a-new-comment-arrives-live");
 
+  // Copy comments as prompt puts what `rb pull` prints on the clipboard.
+  await page.browserContext().overridePermissions(new URL(ready.url).origin, ["clipboard-read", "clipboard-write", "clipboard-sanitized-write"]);
+  await page.waitForFunction(() => document.querySelector("#pull").textContent === "Copy 3 comments as prompt");
+  await page.click("#pull");
+  await page.waitForFunction(() => document.querySelector("#toast").textContent.startsWith("Copied 3 comments as a prompt"));
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(copied.trimEnd(), run("pull").trimEnd());
+  assert.match(copied, /Don't resolve any comment/);
+  await shot("comments-copied-as-a-prompt");
+
   await page.click('[data-mode="split"]');
   await page.waitForSelector(".monaco-diff-editor.side-by-side");
   await shot("split-diff");

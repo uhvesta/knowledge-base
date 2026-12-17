@@ -717,6 +717,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
         return match (request.method.as_str(), path) {
             ("GET", "/api/reviews") => reviews(shared),
             ("GET", "/api/review") => one_review(shared, param(request, "r")?),
+            ("GET", "/api/prompt") => prompt(shared, param(request, "r")?),
             ("GET", "/api/file") => file(shared, request),
             ("GET", "/api/plugins") => Ok(Response::json(&json!({ "plugins": plugins(shared) }))),
             ("POST", "/api/clear") => change(shared, &body, |state, i| {
@@ -899,6 +900,17 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
         }).collect::<Vec<_>>(),
         "tree": *snapshot.tree,
         "comments": comments::list(review, true),
+    })))
+}
+
+/// The open comments as a prompt for an agent, as `rb pull` prints them.
+fn prompt(shared: &Shared, name: &str) -> Result<Response, Error> {
+    let state = shared.store().load()?;
+    let review = &state.reviews[index(&state, name)?];
+    Ok(Response::json(&json!({
+        "review": review.name,
+        "prompt": comments::prompt(review),
+        "count": review.comments.iter().filter(|c| !c.resolved).count(),
     })))
 }
 

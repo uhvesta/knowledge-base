@@ -70,5 +70,14 @@ vim.wait(10000, function()
   return #shown() == 1
 end)
 check("#2 Ada: It holds c.", shown()[1], "a resolved comment is hidden")
+local pulled
+require("review-base").pull(function(p)
+  pulled = p
+end)
+vim.wait(10000, function()
+  return pulled ~= nil
+end)
+check(pulled and pulled.prompt or "nothing", vim.fn.getreg('"'), ":Rb pull copies the prompt")
+check(true, vim.fn.getreg('"'):find("Don't resolve any comment", 1, true) ~= nil, "the prompt says not to resolve")
 print("ok")
 os.exit(0)

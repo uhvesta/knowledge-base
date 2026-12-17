@@ -344,6 +344,9 @@ function renderTop() {
   }
   $("kb").hidden = !r.kb;
   if (r.kb) $("kb").textContent = `kb: ${r.kb}`;
+  const open = (state.data.comments || []).filter((c) => !c.resolved).length;
+  $("pull").hidden = !open;
+  $("pull").textContent = `Copy ${open} comment${open === 1 ? "" : "s"} as prompt`;
   for (const b of document.querySelectorAll(".seg button")) {
     b.setAttribute("aria-pressed", String(b.dataset.mode === state.mode));
   }
@@ -361,6 +364,30 @@ function setMode(mode) {
 }
 
 $("clear").addEventListener("click", () => clear([]));
+$("pull").addEventListener("click", () => copyPrompt().catch(report));
+
+// The open comments as one prompt for an agent, as `rb pull` prints them.
+async function copyPrompt() {
+  const { prompt, count } = await api(`/api/prompt?r=${encodeURIComponent(state.name)}`);
+  await copyText(prompt);
+  toast(`Copied ${count} comment${count === 1 ? "" : "s"} as a prompt. Paste it into your agent.`);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Without the clipboard API (an address other than localhost), a
+    // selected text area still copies.
+    const area = el("textarea", { text });
+    area.style.cssText = "position:fixed;opacity:0";
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    if (!ok) throw new Error("The browser didn't let rb web copy. Run `rb pull` instead.");
+  }
+}
 $("goto").addEventListener("click", () => openPalette());
 
 async function clear(paths) {

@@ -88,6 +88,7 @@ rb comment src/old.rs:7 --base Was this used?   # on a line as it was before
 rb comments                   # open comments, each on the line it belongs to now
 rb reply 3 Fixed in the next commit.
 rb resolve 3                  # and --undo to open it again
+rb pull                       # the open comments as one prompt for an agent
 
 rb web                        # the viewer, at http://127.0.0.1:7420
 rb web src/lib.rs             # the viewer, at that file of its review
@@ -107,6 +108,20 @@ your credentials.
 A comment is kept with its review and follows its line: when lines above it
 move, so does the comment, and when its line changes it's marked as such.
 Comments from an agent over MCP carry the agent's name.
+
+### Handing your comments to an agent
+
+Leave comments as you read, in your editor or rb web, then tell your agent
+to pull your comments. With the rb skill or MCP server installed it runs
+`rb pull` (or the `pull_comments` tool): every open comment with the code
+around its line and the replies so far, and what to do with them. It answers
+the questions, makes the changes asked for, and replies on each comment, so
+you read its answers on their lines. It doesn't resolve them; you do that
+once you've read the replies.
+
+For an agent without rb, copy the same prompt and paste it in: **Copy
+comments as prompt** at the top of rb web, **Review: Copy Comments as
+Prompt** in VS Code, `:Rb pull` in Neovim, or `rb pull | pbcopy`.
 
 ## rb web
 

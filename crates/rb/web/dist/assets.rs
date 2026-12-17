@@ -2,7 +2,7 @@
 // Each is its path, its type, a hash of what's in it, and its bytes.
 pub static ASSETS: &[(&str, &str, &str, &[u8])] = &[
     ("/assets/app-RVOSV7E6.css", "text/css; charset=utf-8", "59732c8ea1896fee", include_bytes!("app-RVOSV7E6.css.gz")),
-    ("/assets/app-XUIMVJO3.js", "text/javascript; charset=utf-8", "d53a4920eb3e4588", include_bytes!("app-XUIMVJO3.js.gz")),
+    ("/assets/app-WYYJPJ63.js", "text/javascript; charset=utf-8", "7d1aeced38885f98", include_bytes!("app-WYYJPJ63.js.gz")),
     ("/assets/chunk-26KO3VW6.js", "text/javascript; charset=utf-8", "368b6b00140ac597", include_bytes!("chunk-26KO3VW6.js.gz")),
     ("/assets/chunk-2C3O7P3V.js", "text/javascript; charset=utf-8", "a060cc398b168ed4", include_bytes!("chunk-2C3O7P3V.js.gz")),
     ("/assets/chunk-2FCRSY3I.js", "text/javascript; charset=utf-8", "06f0d8569a9461c4", include_bytes!("chunk-2FCRSY3I.js.gz")),
@@ -92,5 +92,5 @@ pub static ASSETS: &[(&str, &str, &str, &[u8])] = &[
     ("/assets/chunk-ZZ3RZA2A.js", "text/javascript; charset=utf-8", "c9c0c4f093f3df95", include_bytes!("chunk-ZZ3RZA2A.js.gz")),
     ("/assets/codicon-HWILWMUP.ttf", "font/ttf", "64027d2f24db48f8", include_bytes!("codicon-HWILWMUP.ttf.gz")),
     ("/assets/editor.worker-H62FVNMN.js", "text/javascript; charset=utf-8", "36f8ddf3bbc32090", include_bytes!("editor.worker-H62FVNMN.js.gz")),
-    ("/index.html", "text/html; charset=utf-8", "bdf061a9fa2b7fa6", include_bytes!("index.html.gz")),
+    ("/index.html", "text/html; charset=utf-8", "99a7865de9cdc2a7", include_bytes!("index.html.gz")),
 ];

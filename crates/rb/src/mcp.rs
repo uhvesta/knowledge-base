@@ -15,7 +15,7 @@ use crate::{Error, git};
 const PROTOCOL: &str = "2025-06-18";
 const PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
-const INSTRUCTIONS: &str = "review-base checks pull requests out, each in its own folder, and knows which files each one changed against the branch it merges into. `checkout_pr` fetches one and returns its folder and changed files; read the files there with your own tools, and `base_file` for what a file held before. `add_comment` leaves a comment on a line, which the person sees on that line in their editor and in rb web; `list_comments` reads the comments and replies. `mark_seen` marks files as reviewed, which takes their colour off in the person's editor, so only mark what you actually reviewed when they asked you to.";
+const INSTRUCTIONS: &str = "review-base checks pull requests out, each in its own folder, and knows which files each one changed against the branch it merges into. `checkout_pr` fetches one and returns its folder and changed files; read the files there with your own tools, and `base_file` for what a file held before. `add_comment` leaves a comment on a line, which the person sees on that line in their editor and in rb web; `list_comments` reads the comments and replies. When the person asks you to pull or address their comments or feedback, call `pull_comments` and reply on each one; some are questions to answer, not changes to make, and resolving is theirs unless they ask. `mark_seen` marks files as reviewed, which takes their colour off in the person's editor, so only mark what you actually reviewed when they asked you to.";
 
 /// Who comments over MCP are from: the agent's own name, from initialize.
 static CLIENT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -261,6 +261,16 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
             Ok(json!({ "review": state.reviews[i].name, "comments": comments::list(&state.reviews[i], all) }))
         }
+        "pull_comments" => {
+            let i = state.find(&need(args, "review")?)?;
+            let review = &state.reviews[i];
+            Ok(json!({
+                "review": review.name,
+                "folder": review.path,
+                "prompt": comments::prompt(review),
+                "comments": comments::list(review, false),
+            }))
+        }
         "resolve_comment" => {
             let i = state.find(&need(args, "review")?)?;
             let id = args
@@ -366,9 +376,18 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true }
         },
         {
+            "name": "pull_comments",
+            "title": "Pull the comments to answer",
+            "description": "Use this when the person asks you to pull, fetch or address their review comments or feedback. Returns the open comments with the code around each and what to do: answer the questions, make the changes asked for, and reply on every comment with add_comment and reply_to. Don't resolve them unless the person asks; they resolve them after reading your replies.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review
+            }},
+            "annotations": { "readOnlyHint": true }
+        },
+        {
             "name": "resolve_comment",
             "title": "Resolve a comment",
-            "description": "Resolve a comment once it's dealt with, which folds it away for the person, or open it again.",
+            "description": "Resolve a comment, which folds it away for the person, or open it again. Only when the person asks you to: they resolve comments themselves after reading your replies.",
             "inputSchema": { "type": "object", "required": ["review", "id"], "properties": {
                 "review": review,
                 "id": { "type": "integer" },

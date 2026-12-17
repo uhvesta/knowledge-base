@@ -25,7 +25,8 @@
       { "command": "reviewBase.refresh", "title": "Refresh", "category": "Review", "icon": "$(refresh)" },
       { "command": "reviewBase.comment", "title": "Comment", "category": "Review" },
       { "command": "reviewBase.resolve", "title": "Resolve", "category": "Review", "icon": "$(check)" },
-      { "command": "reviewBase.reopen", "title": "Open Again", "category": "Review", "icon": "$(discard)" }
+      { "command": "reviewBase.reopen", "title": "Open Again", "category": "Review", "icon": "$(discard)" },
+      { "command": "reviewBase.copyPrompt", "title": "Copy Comments as Prompt", "category": "Review", "icon": "$(copy)" }
     ],
     "menus": {
       "explorer/context": [
@@ -39,7 +40,8 @@
       "scm/title": [
         { "command": "reviewBase.clearAll", "when": "scmProvider == reviewBase", "group": "navigation@1" },
         { "command": "reviewBase.refresh", "when": "scmProvider == reviewBase", "group": "navigation@2" },
-        { "command": "reviewBase.checkoutPr", "when": "scmProvider == reviewBase", "group": "navigation@3" }
+        { "command": "reviewBase.checkoutPr", "when": "scmProvider == reviewBase", "group": "navigation@3" },
+        { "command": "reviewBase.copyPrompt", "when": "scmProvider == reviewBase", "group": "navigation@4" }
       ],
       "scm/resourceState/context": [
         { "command": "reviewBase.clear", "when": "scmProvider == reviewBase", "group": "inline" }

@@ -183,6 +183,7 @@ class Extension {
     command("reviewBase.comment", (reply) => this.comment(reply));
     command("reviewBase.resolve", (thread) => this.resolve(thread, true));
     command("reviewBase.reopen", (thread) => this.resolve(thread, false));
+    command("reviewBase.copyPrompt", () => this.copyPrompt());
 
     c.push(vscode.workspace.onDidChangeWorkspaceFolders(() => this.syncFolders()));
     c.push(vscode.workspace.onDidSaveTextDocument(() => this.soon()));
@@ -364,6 +365,22 @@ class Extension {
       return failed(err);
     }
     await this.refreshAll();
+  }
+
+  /** Copies the open comments as one prompt for an agent, as `rb pull` prints them. */
+  async copyPrompt() {
+    const editor = vscode.window.activeTextEditor;
+    const review = (editor && this.reviewOf(editor.document.uri)) || this.review();
+    if (!review) return vscode.window.showInformationMessage("Open a review's folder first.");
+    try {
+      const pulled = JSON.parse(await rb(["pull", "--json", "--in", review.path], review.path));
+      const count = pulled.comments.length;
+      if (!count) return vscode.window.showInformationMessage(`${pulled.review} has no open comments.`);
+      await vscode.env.clipboard.writeText(pulled.prompt);
+      vscode.window.showInformationMessage(`Copied ${count} comment${count === 1 ? "" : "s"} as a prompt. Paste it into your agent.`);
+    } catch (err) {
+      failed(err);
+    }
   }
 
   async clear(uris, undo) {

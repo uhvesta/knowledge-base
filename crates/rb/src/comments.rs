@@ -133,6 +133,84 @@ pub fn list(review: &Review, all: bool) -> Vec<Value> {
         .collect()
 }
 
+/// The open comments as one prompt for an agent: each with its place, the
+/// code around it and the thread so far, then how to answer them. Some
+/// comments are questions, so it asks for a reply on every one and leaves
+/// resolving to the reviewer.
+pub fn prompt(review: &Review) -> String {
+    let list = list(review, false);
+    let name = &review.name;
+    if list.is_empty() {
+        return format!("{name} has no open review comments.\n");
+    }
+    let mut cache: std::collections::HashMap<(String, Side), Vec<String>> = Default::default();
+    let count = if list.len() == 1 {
+        "1 open review comment".to_string()
+    } else {
+        format!("{} open review comments", list.len())
+    };
+    let mut out = format!(
+        "Here are the {count} on {name}, whose checkout is {}. Some ask for a change and some are questions.\n\n\
+For each comment, in order:\n\
+- If it's a question, answer it. Read the code first.\n\
+- If it asks for a change, make the change, then say what you changed.\n\
+- If you disagree or it's unclear, say so and why rather than guessing.\n\
+- Reply on the comment itself, so the answer shows on its line in the editor: `rb reply ID --in '{name}' --as YOUR_NAME \"TEXT\"`, or the rb MCP tool add_comment with reply_to.\n\
+- Skip a comment whose last reply already answers it.\n\
+- Don't resolve any comment; the reviewer resolves them after reading your replies.\n\n\
+When you're done, sum up in a few lines what you changed and what you only answered.\n",
+        review.path.display()
+    );
+    for c in &list {
+        let path = c["path"].as_str().unwrap_or_default();
+        let line = c["line"].as_u64().unwrap_or(1) as usize;
+        let side = if c["side"] == "base" { Side::Base } else { Side::Head };
+        let mut place = format!("{path} line {line}");
+        if side == Side::Base {
+            place.push_str(", in the old version of the file");
+        }
+        if c["outdated"] == true {
+            place.push_str(" (its line has since changed)");
+        }
+        out.push_str(&format!("\n## Comment {} on {place}\n\n", c["id"]));
+        let lines = cache
+            .entry((path.to_string(), side))
+            .or_insert_with(|| file_lines(review, path, side).unwrap_or_default());
+        if !lines.is_empty() {
+            let from = line.saturating_sub(2).max(1);
+            let to = (line + 2).min(lines.len());
+            let width = to.to_string().len();
+            out.push_str("```\n");
+            for n in from..=to {
+                let mark = if n == line { ">" } else { " " };
+                out.push_str(&format!("{mark}{n:>width$} | {}\n", lines[n - 1]));
+            }
+            out.push_str("```\n\n");
+        }
+        out.push_str(&quote(
+            c["author"].as_str().unwrap_or_default(),
+            c["body"].as_str().unwrap_or_default(),
+        ));
+        for r in c["replies"].as_array().into_iter().flatten() {
+            out.push_str(&quote(
+                r["author"].as_str().unwrap_or_default(),
+                r["body"].as_str().unwrap_or_default(),
+            ));
+        }
+    }
+    out
+}
+
+fn quote(author: &str, body: &str) -> String {
+    let mut lines = body.lines();
+    let first = lines.next().unwrap_or_default();
+    let mut out = format!("> {author}: {first}\n");
+    for l in lines {
+        out.push_str(&format!("> {l}\n"));
+    }
+    out
+}
+
 /// Where a comment's line is now.
 fn place(comment: &Comment, lines: &[String]) -> (u32, bool) {
     let Some(text) = &comment.text else {

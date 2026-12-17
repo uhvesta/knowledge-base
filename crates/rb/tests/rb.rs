@@ -328,7 +328,7 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         .collect();
     assert_eq!(answers.len(), 11, "the notification gets no answer");
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "rb");
-    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 11);
     let checked = &answers[2]["result"]["structuredContent"];
     assert_eq!(files(checked).len(), 5);
     assert_eq!(answers[3]["result"]["structuredContent"]["text"], "before\n");
@@ -341,4 +341,74 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
     assert_eq!(comment["body"], "Changed on purpose?");
     assert_eq!(comment["replies"][0]["body"], "Yes.");
     assert_eq!(comment["resolved"], true);
+}
+
+#[test]
+fn pull_hands_an_agent_the_open_comments_to_answer() {
+    let world = World::new();
+    let origin = world.origin();
+    let mine = world.root.join("mine");
+    world.git(
+        &world.root,
+        &["clone", "-q", origin.to_str().unwrap(), mine.to_str().unwrap()],
+    );
+    world.write(mine.join("change.txt"), "one\ntwo\nthree\nfour\nfive\nsix\n");
+    world.rb(&mine, &["local"]);
+
+    assert_eq!(world.rb(&mine, &["pull"]), "mine has no open review comments.\n");
+
+    world.rb(&mine, &["comment", "change.txt:4", "Why", "four?", "--as", "Jeff"]);
+    world.rb(&mine, &["comment", "change.txt:1", "Rename", "this", "--as", "Jeff"]);
+    world.rb(
+        &mine,
+        &[
+            "comment",
+            "change.txt:1",
+            "--base",
+            "Was",
+            "this",
+            "needed?",
+            "--as",
+            "Jeff",
+        ],
+    );
+    world.rb(
+        &mine,
+        &["reply", "1", "Because", "of", "the", "count", "--as", "Claude"],
+    );
+    world.rb(&mine, &["resolve", "2"]);
+
+    let prompt = world.rb(&mine, &["pull"]);
+    assert!(
+        prompt.starts_with("Here are the 2 open review comments on mine"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("If it's a question, answer it."), "{prompt}");
+    assert!(prompt.contains("rb reply ID --in 'mine'"), "{prompt}");
+    assert!(prompt.contains("Don't resolve any comment"), "{prompt}");
+    // The comment with the code around its line and its thread so far.
+    assert!(
+        prompt.contains(
+            "## Comment 1 on change.txt line 4\n\n```\n 2 | two\n 3 | three\n>4 | four\n 5 | five\n 6 | six\n```\n\n> Jeff: Why four?\n> Claude: Because of the count\n"
+        ),
+        "{prompt}"
+    );
+    // A comment on a removed line shows the old version of the file.
+    assert!(
+        prompt.contains("## Comment 3 on change.txt line 1, in the old version of the file\n\n```\n>1 | before\n```"),
+        "{prompt}"
+    );
+    // Resolved ones stay out.
+    assert!(!prompt.contains("Rename this"), "{prompt}");
+
+    assert_eq!(world.rb(&mine, &["comments", "--prompt"]), prompt);
+    let pulled = world.json(&mine, &["pull"]);
+    assert_eq!(pulled["review"], "mine");
+    assert_eq!(pulled["prompt"].as_str().unwrap().trim_end(), prompt.trim_end());
+    assert_eq!(pulled["comments"].as_array().unwrap().len(), 2);
+    // Pulling resolves nothing.
+    assert_eq!(
+        world.json(&mine, &["comments"])["comments"].as_array().unwrap().len(),
+        2
+    );
 }

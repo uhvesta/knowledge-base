@@ -5,7 +5,8 @@ description: >-
   request out in its own folder, list the files it changed that nobody has
   marked as seen, read a file as it was at the base, and mark files as seen.
   Use when the user asks to review, check out or look at a pull request, or
-  to see what a branch changed.
+  to see what a branch changed, and when they ask you to pull, fetch, read,
+  address or answer their review comments or feedback.
 ---
 
 # review-base (rb)
@@ -30,6 +31,7 @@ rb --json clear --undo path/to/file
 rb --json ls                            # every review
 rb path 12                              # a review's folder
 rb rm 12                                # remove a checkout
+rb pull                                 # the open comments as one prompt: what to answer and change
 rb --json comments                      # open comments, on the line each belongs to now
 rb comment path/to/file:42 --as "<your name>" Text of the comment
 rb comment path/to/file:42 --base --as "<your name>" On the line as it was
@@ -49,5 +51,21 @@ are written back read-only so they can still be read; git ignores them.
    editor and in `rb web`. Resolve only comments the user asked you to.
 3. Mark only the files you actually reviewed with `rb clear`. Don't clear
    files the user hasn't asked you to review; they use the marks too.
+
+## Answering the user's comments
+
+When the user asks you to pull their comments, fetch their feedback, or
+address or answer what they left, run `rb pull` in the review's folder (or
+`rb pull --in <review>`; the MCP tool `pull_comments` gives the same). It
+prints every open comment with the code around its line and the replies so
+far. Then, for each one:
+
+- Some are questions: answer them, after reading the code. Don't change code
+  to answer a question unless the comment asks for that.
+- The rest ask for a change: make it, then say what you changed.
+- Reply on the comment with `rb reply <id> --as "<your name>" ...`, so the
+  answer shows on its line in their editor and in `rb web`.
+- Don't resolve them. The user resolves comments after reading your replies,
+  unless they ask you to.
 
 `rb --help` and `rb <command> --help` list every command and flag.
