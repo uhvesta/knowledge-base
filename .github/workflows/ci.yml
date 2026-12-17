@@ -89,7 +89,7 @@ jobs:
         run: |
           scripts/package.sh vscode
           RB=$PWD/target/debug/rb RB_VSIX=$PWD/dist/review-base.vsix CHROME=$(command -v google-chrome) OUT=$PWD/target/rb-web node crates/rb/web/test/full.mjs
-      - name: rb web --next, the new editor, in Chrome
+      - name: rb web, the new editor, in Chrome
         run: RB=$PWD/target/debug/rb CHROME=$(command -v google-chrome) OUT=$PWD/target/rb-web node crates/rb/web/test/next.mjs
       - uses: actions/upload-artifact@v4
         if: always()

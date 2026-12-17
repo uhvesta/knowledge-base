@@ -24,7 +24,7 @@ if [ "${1:-}" != vscode ] && [ ! -f target/web/index.html ]; then
   exit 1
 fi
 export KB_WEB_DIST=$root/target/web
-# rb's new editor, for rb web --next, which scripts/build-web.sh builds too.
+# rb web's editor, which scripts/build-web.sh builds too.
 if [ "${1:-}" != vscode ] && [ ! -f target/web-rb/index.html.gz ]; then
   echo "package: build rb's editor first (scripts/build-web.sh)" >&2
   exit 1

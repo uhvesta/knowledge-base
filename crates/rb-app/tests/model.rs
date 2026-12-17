@@ -3,7 +3,7 @@
 
 use rb_app::api::{Api, Side, Verdict};
 use rb_app::fixture::Fake;
-use rb_app::model::{Action, Command, Editor, Overlay, Pick, State, Tab, score};
+use rb_app::model::{Action, Command, Editor, Find, Overlay, Pick, State, Tab, score};
 use tca::TestStore;
 
 fn open() -> (Fake, TestStore<Editor>) {
@@ -312,6 +312,30 @@ fn the_self_review_prompt_can_be_copied() {
         store.state().notice.as_deref(),
         Some("Copied the self-review prompt. Paste it into your agent.")
     );
+}
+
+#[test]
+fn find_opens_moves_and_closes() {
+    let (_, mut store) = open();
+    store.send(Action::Run(Command::Find), |s| s.find = Some(Find::default()));
+    store.send(Action::FindQuery("retry".into()), |s| {
+        s.find = Some(Find {
+            query: "retry".into(),
+            at: 0,
+        })
+    });
+    store.send(Action::FindMove(1), |s| s.find.as_mut().unwrap().at = 1);
+    store.send(Action::FindMove(-2), |s| s.find.as_mut().unwrap().at = -1);
+    // A new query starts at its first match.
+    store.send(Action::FindQuery("retr".into()), |s| {
+        s.find = Some(Find {
+            query: "retr".into(),
+            at: 0,
+        })
+    });
+    // Opening it again keeps what it looks for.
+    store.send(Action::ShowFind, |_| {});
+    store.send(Action::Dismiss, |s| s.find = None);
 }
 
 #[test]

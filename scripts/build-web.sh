@@ -2,7 +2,7 @@
 # Builds the browser app into target/web, which `kb serve --web-dir target/web`
 # serves, and which a release build of kb embeds with KB_WEB_DIST=target/web.
 # Builds rb web's new editor into target/web-rb too, which rb embeds with
-# RB_WEB_DIST=target/web-rb for `rb web --next`.
+# RB_WEB_DIST=target/web-rb, the editor `rb web` serves.
 # target/web is under the repository even when CARGO_TARGET_DIR puts cargo's
 # own output elsewhere.
 #
@@ -117,7 +117,7 @@ const fail = (what) => {
   failed = true;
   loading.style.cssText += ";z-index:10;background:#1f1f1f;padding:24px;text-align:left;white-space:pre-wrap;color:#f14c4c";
   loading.textContent = "rb web's new editor couldn't start in this browser.\n\n" + what +
-    "\n\nrb web without --next still works.";
+    "\n\nrb web --classic still works.";
   document.body.appendChild(loading);
 };
 const error = console.error.bind(console);

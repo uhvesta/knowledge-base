@@ -1,6 +1,6 @@
 //! Embeds the new editor, rb-app built for the browser, when `RB_WEB_DIST`
 //! names its built folder (scripts/build-web.sh writes it to
-//! target/web-rb). Without it, `rb web --next` says this rb doesn't carry it.
+//! target/web-rb). Without it, `rb web` serves its earlier page.
 
 use std::fmt::Write;
 use std::path::Path;

@@ -280,14 +280,17 @@ enum Command {
         /// Linux only; from a Mac, use it with --ssh).
         #[arg(long, conflicts_with = "token")]
         full: bool,
-        /// The new editor, built with GPUI and drawn on a canvas, instead of
-        /// rb web's page. It will become the default once it matches it.
+        /// rb web's earlier page, built on Monaco, instead of the editor
+        /// drawn with GPUI. Scripts in ~/.rb/web/plugins load only there.
         #[arg(long, conflicts_with = "full")]
+        classic: bool,
+        /// The editor drawn with GPUI, which is now the default.
+        #[arg(long, hide = true, conflicts_with_all = ["full", "classic"])]
         next: bool,
-        /// With --next, a terminal on the right that opens a shell in the
-        /// review's folder (⌃`). The shell runs where rb web runs, as you,
-        /// so this also turns --token on: only the browser rb opens gets in.
-        #[arg(long, requires = "next")]
+        /// A terminal on the right that opens a shell in the review's
+        /// folder (⌃`). The shell runs where rb web runs, as you, so this
+        /// also turns --token on: only the browser rb opens gets in.
+        #[arg(long, conflicts_with_all = ["full", "classic"])]
         terminal: bool,
         /// Start it on this SSH host and forward it to this computer.
         #[arg(long, value_name = "HOST")]
@@ -373,6 +376,7 @@ fn run(cli: Cli) -> Result<(), Error> {
         Command::Web {
             port,
             full,
+            classic,
             next,
             terminal,
             ssh,
@@ -386,7 +390,9 @@ fn run(cli: Cli) -> Result<(), Error> {
             return web::run(web::Options {
                 port: port.unwrap_or(if *full { full::DEFAULT_PORT } else { web::DEFAULT_PORT }),
                 full: *full,
-                next: *next,
+                // The new editor, unless this rb was built without it.
+                next: !*full && !*classic && (*next || *terminal || web::has_next()),
+                classic: *classic,
                 terminal: *terminal,
                 open: !no_open,
                 ssh: ssh.clone(),

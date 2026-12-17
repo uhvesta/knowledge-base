@@ -95,7 +95,7 @@ git("commit", "-q", "-m", "auth");
 run("local", "--base", "main");
 run("comment", "src/server.rs:11", "--as", "Claude Code", "Eight workers matches the box this runs on; four left requests queued under load.");
 
-const web = spawn(rb, ["web", "--port", "0", "--no-open", "--json"], { cwd: root, env, stdio: ["pipe", "pipe", "inherit"] });
+const web = spawn(rb, ["web", "--classic", "--port", "0", "--no-open", "--json"], { cwd: root, env, stdio: ["pipe", "pipe", "inherit"] });
 const ready = await new Promise((done, fail) => {
   let text = "";
   web.stdout.on("data", (d) => {

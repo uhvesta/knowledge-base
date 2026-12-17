@@ -1,4 +1,4 @@
-// rb web --next, the new editor built with GPUI, in a real Chrome: it
+// rb web, the new editor built with GPUI, in a real Chrome: it
 // draws its window, reads the review through rb web's API and shows a new
 // comment by itself, and with --terminal opens a shell in the review's
 // folder. Saves screenshots in $OUT.
@@ -59,7 +59,7 @@ git("commit", "-q", "-m", "auth");
 run("local", "--base", "main");
 run("comment", "src/server.rs:7", "--as", "Claude Code", "Eight workers matches the box this runs on.");
 
-const web = spawn(rb, ["web", "--next", "--terminal", "--port", "0", "--no-open", "--json"], {
+const web = spawn(rb, ["web", "--terminal", "--port", "0", "--no-open", "--json"], {
   cwd: repo,
   env,
   stdio: ["pipe", "pipe", "inherit"],
@@ -140,7 +140,7 @@ try {
   // draws nothing wrong.
   const real = errors.filter((e) => !/favicon|can't render at a zero size/.test(e));
   assert.deepEqual(real, [], "no errors in the page");
-  console.log("rb web --next: opened the review, read its files, followed a new comment and ran a shell in the review's folder.");
+  console.log("rb web: opened the review, read its files, followed a new comment and ran a shell in the review's folder.");
 } finally {
   await browser.close();
   web.kill();

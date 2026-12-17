@@ -41,7 +41,10 @@ actions!(
         SelectDown,
         Choose,
         SendComment,
-        CopyPrompt
+        CopyPrompt,
+        Find,
+        FindNext,
+        FindPrevious
     ]
 );
 
@@ -49,6 +52,7 @@ const WORKBENCH: &str = "Workbench";
 const QUICK_INPUT: &str = "QuickInput";
 const COMPOSER: &str = "Composer";
 const SWITCHER: &str = "Switcher";
+const FIND: &str = "Find";
 
 pub const TITLEBAR_HEIGHT: f32 = 35.;
 pub const STATUSBAR_HEIGHT: f32 = 22.;
@@ -114,6 +118,12 @@ pub fn init(mac: bool, cx: &mut App) {
         KeyBinding::new("enter", Choose, Some(SWITCHER)),
         KeyBinding::new(p("enter"), SendComment, Some(COMPOSER)),
         KeyBinding::new("escape", Dismiss, Some(COMPOSER)),
+        KeyBinding::new(p("f"), Find, Some(WORKBENCH)),
+        KeyBinding::new("f3", FindNext, Some(WORKBENCH)),
+        KeyBinding::new("shift-f3", FindPrevious, Some(WORKBENCH)),
+        KeyBinding::new(p("g"), FindNext, Some(WORKBENCH)),
+        KeyBinding::new(p("shift-g"), FindPrevious, Some(WORKBENCH)),
+        KeyBinding::new("escape", Dismiss, Some(FIND)),
     ]);
     // In the terminal, the keys a shell needs go to the shell: Escape, and
     // off a Mac, Ctrl with P, R, B, W and \. ⇧ with them still reaches the
@@ -159,11 +169,20 @@ struct ComposerField {
     _subscription: Subscription,
 }
 
+/// A find: the pane, its file, what's looked for, and which match.
+type Found = (usize, String, String, i64);
+
 pub struct Workbench {
     store: LocalStore<Watched>,
     focus: FocusHandle,
     /// The quick input's field.
     query: Entity<InputState>,
+    /// The find bar's field.
+    find: Entity<InputState>,
+    /// Whether the find bar showed when last drawn, to move focus.
+    find_shown: bool,
+    /// The match the focused editor last scrolled to.
+    found: Option<Found>,
     /// What the quick input showed when last drawn, to clear its field.
     overlay_kind: Option<std::mem::Discriminant<Overlay>>,
     composer: Option<ComposerField>,
@@ -222,6 +241,18 @@ impl Workbench {
                     _ => {}
                 }),
             ];
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+        let mut subscriptions = subscriptions;
+        subscriptions.push(
+            cx.subscribe_in(&find, window, |this, input, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => {
+                    let text = input.read(cx).value().to_string();
+                    this.send(Action::FindQuery(text), cx);
+                }
+                InputEvent::PressEnter { shift, .. } => this.send(Action::FindMove(if *shift { -1 } else { 1 }), cx),
+                _ => {}
+            }),
+        );
         store.send(Action::Load);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -229,6 +260,9 @@ impl Workbench {
             store,
             focus,
             query,
+            find,
+            find_shown: false,
+            found: None,
             overlay_kind: None,
             composer: None,
             diffs: HashMap::new(),
@@ -371,6 +405,57 @@ impl Workbench {
             }
         }
         code::sync(self, cx);
+        // The find bar: focused as it opens, and the editor shows the match.
+        let find = self.read(|s| s.find.clone());
+        if find.is_some() != self.find_shown {
+            self.find_shown = find.is_some();
+            if let Some(find) = &find {
+                self.focus_find(&find.query, window, cx);
+            } else {
+                self.found = None;
+                self.focus.focus(window, cx);
+            }
+        }
+        self.show_match(cx);
+    }
+
+    /// Puts the find bar's text back, all of it picked, and the caret there.
+    fn focus_find(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let query = query.to_string();
+        self.find.update(cx, |field, cx| {
+            if field.value() != query.as_str() {
+                field.set_value(query, window, cx);
+            }
+            field.focus(window, cx);
+            field.select_all(window, cx);
+        });
+    }
+
+    /// Scrolls the focused editor to the find bar's match when it moves.
+    fn show_match(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.read(|s| {
+            let find = s.find.as_ref()?;
+            Some((s.focused, s.shown_path()?.to_string(), find.query.clone(), find.at))
+        });
+        if wanted == self.found {
+            return;
+        }
+        self.found = wanted.clone();
+        let Some((pane, path, query, at)) = wanted else { return };
+        let Some(shown) = self.diffs.get(&(pane, path)) else {
+            // Not read yet: tried again once it is.
+            self.found = None;
+            return;
+        };
+        let state = shown.state.clone();
+        let Some(file) = state.read(cx).files().first().cloned() else {
+            return;
+        };
+        let matches = code::find(&file, &query);
+        if let Some((position, _)) = matches.get(code::current(at, matches.len())) {
+            let position = position.clone();
+            state.update(cx, |s, cx| s.scroll_to_line(position, cx));
+        }
     }
 
     fn on_action<A: gpui_kit::Action>(action: Action) -> impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) {
@@ -415,6 +500,18 @@ impl Workbench {
             .on_action(cx.listener(Self::on_action::<CloseEditor>(Action::CloseEditor)))
             .on_action(cx.listener(Self::on_action::<NextChange>(Action::NextChange)))
             .on_action(cx.listener(Self::on_action::<Dismiss>(Action::Dismiss)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| {
+                this.send(Action::ShowFind, cx);
+                // Again with the bar open: back to its field, as VS Code.
+                if this.find_shown {
+                    let query = this
+                        .read(|s| s.find.as_ref().map(|f| f.query.clone()))
+                        .unwrap_or_default();
+                    this.focus_find(&query, window, cx);
+                }
+            }))
+            .on_action(cx.listener(Self::on_action::<FindNext>(Action::FindMove(1))))
+            .on_action(cx.listener(Self::on_action::<FindPrevious>(Action::FindMove(-1))))
             .on_action(cx.listener(Self::on_action::<SelectUp>(Action::Move(-1))))
             .on_action(cx.listener(Self::on_action::<SelectDown>(Action::Move(1))))
             .on_action(cx.listener(Self::on_action::<Choose>(Action::Choose)))

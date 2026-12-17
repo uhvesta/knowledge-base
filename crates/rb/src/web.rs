@@ -43,7 +43,7 @@ mod assets {
     include!("../web/dist/assets.rs");
 }
 
-/// The new editor, rb-app in the browser, which `--next` serves. Empty
+/// The new editor, rb-app in the browser, which `rb web` serves. Empty
 /// when rb was built without it.
 mod next {
     include!(concat!(env!("OUT_DIR"), "/next_assets.rs"));
@@ -75,6 +75,8 @@ pub struct Options {
     pub full: bool,
     /// The new editor, built with GPUI, instead of rb web's page.
     pub next: bool,
+    /// The earlier page, asked for with --classic.
+    pub classic: bool,
     /// Let the new editor open a shell in a review's folder.
     pub terminal: bool,
 }
@@ -89,7 +91,8 @@ pub fn run(options: Options) -> Result<(), Error> {
     if options.next && !has_next() {
         return Err(Error::new(
             "This rb was built without the new editor. rb's releases carry it: brew upgrade rb, \
-             or build it with scripts/build-web.sh and RB_WEB_DIST=target/web-rb.",
+             or build it with scripts/build-web.sh and RB_WEB_DIST=target/web-rb. \
+             rb web --classic serves the earlier page.",
         ));
     }
     if options.terminal && !crate::terminal::AVAILABLE {
@@ -203,6 +206,9 @@ pub fn run(options: Options) -> Result<(), Error> {
         next: options.next,
         terminal: options.terminal,
     });
+    if shared.next && !options.json && !plugins(&shared).is_empty() {
+        eprintln!("rb web: the plugins in ~/.rb/web/plugins load only in rb web --classic.");
+    }
     let watcher = shared.clone();
     std::thread::spawn(move || watch(&watcher));
     for stream in listener.incoming() {
@@ -1417,12 +1423,14 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
         "exec $SHELL -lc '{} web --port 0 --no-open --lifeline{}{} --json'",
         rb.replace('\'', ""),
         if token.is_some() { " --token-stdin" } else { "" },
+        // The far side picks its own default, so only what was asked for
+        // goes along.
         if options.full {
             " --full"
-        } else if options.next && options.terminal {
+        } else if options.classic {
+            " --classic"
+        } else if options.terminal {
             " --next --terminal"
-        } else if options.next {
-            " --next"
         } else {
             ""
         }

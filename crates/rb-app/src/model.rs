@@ -90,6 +90,7 @@ pub enum Command {
     CopyPrompt,
     CopySelfReview,
     Refresh,
+    Find,
 }
 
 impl Command {
@@ -107,6 +108,7 @@ impl Command {
         Command::CopyPrompt,
         Command::CopySelfReview,
         Command::Refresh,
+        Command::Find,
     ];
 
     pub fn label(self) -> &'static str {
@@ -124,6 +126,7 @@ impl Command {
             Command::CopyPrompt => "Copy Comments as Prompt",
             Command::CopySelfReview => "Copy Self-Review Prompt",
             Command::Refresh => "Refresh",
+            Command::Find => "Find in File",
         }
     }
 
@@ -141,9 +144,19 @@ impl Command {
             (Command::ToggleSidebar, true) => "⌘B",
             (Command::ToggleSidebar, false) => "Ctrl+B",
             (Command::ToggleTerminal, _) => "⌃`",
+            (Command::Find, true) => "⌘F",
+            (Command::Find, false) => "Ctrl+F",
             _ => "",
         }
     }
+}
+
+/// The find bar: what it looks for, and which match is current. `at`
+/// counts moves, and the window wraps it to the matches it finds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Find {
+    pub query: String,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -172,6 +185,8 @@ pub struct State {
     pub prompt: Option<String>,
     /// The prompt being copied asks the agent to review its own change.
     pub self_review: bool,
+    /// What the find bar looks for in the focused editor's file.
+    pub find: Option<Find>,
     pub mac: bool,
 }
 
@@ -426,6 +441,11 @@ pub enum Action {
     PromptLoaded(Result<String, String>),
     /// The window copied the prompt.
     Copied,
+    /// Opens the find bar, or focuses it again.
+    ShowFind,
+    FindQuery(String),
+    /// To the next match, or back with a negative count.
+    FindMove(i32),
 }
 
 /// The editor's reducer, over `rb web`'s API.
@@ -589,6 +609,7 @@ impl Editor {
                 Effect::future(async move { Action::PromptLoaded(api.self_review(&review).await) })
             }
             Command::Refresh => self.reduce(state, Action::Load),
+            Command::Find => self.reduce(state, Action::ShowFind),
         }
     }
 }
@@ -894,8 +915,30 @@ impl Reducer for Editor {
             }
             Action::Run(command) => self.run(state, command),
             Action::Dismiss => {
-                if state.overlay.take().is_none() && state.composer.take().is_none() {
+                if state.overlay.take().is_none() && state.composer.take().is_none() && state.find.take().is_none() {
                     state.notice = None;
+                }
+                Effect::none()
+            }
+            Action::ShowFind => {
+                state.overlay = None;
+                if state.find.is_none() {
+                    state.find = Some(Find::default());
+                }
+                Effect::none()
+            }
+            Action::FindQuery(query) => {
+                if let Some(find) = &mut state.find
+                    && find.query != query
+                {
+                    find.query = query;
+                    find.at = 0;
+                }
+                Effect::none()
+            }
+            Action::FindMove(by) => {
+                if let Some(find) = &mut state.find {
+                    find.at += i64::from(by);
                 }
                 Effect::none()
             }

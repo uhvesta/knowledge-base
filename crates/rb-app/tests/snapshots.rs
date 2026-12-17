@@ -293,6 +293,22 @@ fn screens() {
     });
     screen.shoot(&mut snapshots, "self-review");
 
+    // ⌘F finds text in the file; Enter goes to the next match.
+    screen.act(|window, cx| window.press("cmd-f", cx));
+    screen.settle();
+    screen.act(|window, cx| window.input("left", cx));
+    screen.settle();
+    screen.act(|window, cx| window.press("enter", cx));
+    screen.until("the second match", |window, _| window.try_find("find-count").is_some());
+    assert_eq!(
+        screen.state(|s| s.find.clone().map(|f| (f.query, f.at))),
+        Some(("left".into(), 1))
+    );
+    screen.shoot(&mut snapshots, "find");
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.settle();
+    assert!(screen.state(|s| s.find.is_none()));
+
     // ⇧⌘O finds a file by its letters.
     screen.act(|window, cx| window.press("cmd-shift-o", cx));
     screen.settle();

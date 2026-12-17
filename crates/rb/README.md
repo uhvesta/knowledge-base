@@ -97,6 +97,8 @@ rb pull                       # the open comments as one prompt for an agent
 rb web                        # the viewer, at http://127.0.0.1:7420
 rb web src/lib.rs             # the viewer, at that file of its review
 rb web --ssh devbox           # on devbox, forwarded to localhost:7420 here
+rb web --terminal             # with a shell in the review's folder on the right (⌃`)
+rb web --classic              # the earlier page, built on Monaco
 rb web --full                 # the whole of VS Code with the rb extension, at localhost:7421
 ```
 
@@ -130,13 +132,23 @@ Prompt** in VS Code, `:Rb pull` in Neovim, or `rb pull | pbcopy`.
 
 ## rb web
 
-`rb web` serves a code viewer built on Monaco, VS Code's editor, to your
-browser: the folder tree with changed files yellow, new files green and
-deleted files red and struck through (still openable), file tabs, inline,
-split and whole-file diffs, comments under their lines, Ctrl P to go to a
-file, and Clear colors. It's read-only apart from comments and Clear; edit
-in your editor. It picks up new commits and comments, an agent's included,
-as they happen.
+`rb web` serves a code viewer to your browser, written in Rust with GPUI
+and drawn on a canvas: the folder tree with changed files yellow, new files
+green and deleted files red and struck through (still openable), each file
+whole with its changes marked, tabs and side-by-side groups, comments under
+their lines as a chat, and an agent's self-review comments to accept or
+dismiss. ⇧⌘O goes to a file, ⇧⌘P runs a command, ⌘R switches review, ⌃Tab
+switches editor, ⌘F finds in the file, and ⌘C copies the lines you pick.
+It's read-only apart from comments and marking files seen; edit in your
+editor. It picks up new commits and comments, an agent's included, as they
+happen.
+
+`rb web --terminal` adds a terminal on the right (⌃`) with a shell in the
+review's folder, where rb web runs. Since that shell runs as you, it also
+turns `--token` on, so only the browser rb opens gets in.
+
+`rb web --classic` serves the earlier page, built on Monaco, VS Code's
+editor. It's the one plugins load into.
 
 It's at http://localhost:7420 (`--port` picks another), like a desktop app:
 no token to carry. It listens only on 127.0.0.1, and other sites open in
@@ -195,7 +207,8 @@ the plain address is enough. The token stays the same from run to run.
 
 ### Plugins
 
-Every `.js` file in `~/.rb/web/plugins` is loaded into the page as a module.
+With `rb web --classic`, every `.js` file in `~/.rb/web/plugins` is loaded
+into the page as a module.
 Its default export is called with `rb`:
 
 ```js

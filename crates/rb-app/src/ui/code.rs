@@ -8,13 +8,13 @@ use std::rc::Rc;
 
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffHoverHighlight, DiffLinePosition,
-    DiffLineRange, DiffMode, DiffSide, DiffState,
+    DiffLineRange, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
 };
-use gpui_kit::component::input::Textarea;
+use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Shown, Workbench, ago, markdown};
+use super::{FIND, Shown, Workbench, ago, markdown};
 use crate::api::{Change, Comment, Side, Status, Verdict};
 use crate::model::{Action, Composer, State, Tab, Text};
 use crate::theme::*;
@@ -68,6 +68,48 @@ pub fn patch(path: &str, change: &Change, base: &str, head: &str) -> String {
         _ => (format!("a/{old}"), format!("b/{path}")),
     };
     format!("diff --git a/{old} b/{path}\n--- {from}\n+++ {to}\n{hunks}")
+}
+
+/// A line, and the bytes of a match in it.
+pub type Match = (DiffLinePosition, std::ops::Range<usize>);
+
+/// Where `query` shows in the file, in the order the editor shows its
+/// lines: each line and the bytes of the match in it. Plain text, and
+/// with an ASCII query, any case, as VS Code's find starts.
+pub fn find(file: &DiffFile, query: &str) -> Vec<Match> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let fold = query.is_ascii();
+    let needle = if fold {
+        query.to_ascii_lowercase()
+    } else {
+        query.to_string()
+    };
+    let mut found = Vec::new();
+    for (position, text) in file.source_lines() {
+        let hay = if fold {
+            text.to_ascii_lowercase()
+        } else {
+            text.to_string()
+        };
+        let mut from = 0;
+        while let Some(at) = hay[from..].find(&needle) {
+            let start = from + at;
+            found.push((position.clone(), start..start + needle.len()));
+            from = start + needle.len().max(1);
+        }
+    }
+    found
+}
+
+/// The match the find bar is on, of `count`.
+pub fn current(at: i64, count: usize) -> usize {
+    if count == 0 {
+        0
+    } else {
+        at.rem_euclid(count as i64) as usize
+    }
 }
 
 fn diff_side(side: Side) -> DiffSide {
@@ -146,20 +188,130 @@ pub fn view(
         _ => None,
     });
     let header = breadcrumbs(path, change, cx);
-    let body: AnyElement = match (failed, workbench.diffs.get(&(pane, path.to_string()))) {
+    let shown = workbench.diffs.get(&(pane, path.to_string()));
+    // The find bar sits over the focused editor, as VS Code's.
+    let find = state.find.as_ref().filter(|_| pane == state.focused);
+    let matches = match (find, shown) {
+        (Some(find), Some(shown)) => shown
+            .state
+            .read(cx)
+            .files()
+            .first()
+            .map(|file| self::find(file, &find.query))
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let body: AnyElement = match (failed, shown) {
         (Some(why), _) => message(why),
-        (None, Some(shown)) => code(workbench, state, path, shown, cx).into_any_element(),
+        (None, Some(shown)) => {
+            code(workbench, state, path, shown, find.map(|f| (&matches[..], f.at)), cx).into_any_element()
+        }
         (None, None) => message(format!("Reading {path}…")),
     };
     div()
         .id(SharedString::from(format!("code-{pane}")))
         .test_support()
+        .relative()
         .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
         .child(header)
         .child(body)
+        .when_some(find, |d, find| d.child(find_bar(workbench, find, matches.len(), cx)))
+}
+
+/// The find bar: the field, where it is in the matches, and the arrows.
+fn find_bar(
+    workbench: &Workbench,
+    find: &crate::model::Find,
+    count: usize,
+    cx: &mut Context<Workbench>,
+) -> impl IntoElement {
+    let summary = if find.query.is_empty() {
+        String::new()
+    } else if count == 0 {
+        "No results".to_string()
+    } else {
+        format!("{} of {count}", current(find.at, count) + 1)
+    };
+    let arrow = |id: &'static str, label: &'static str, glyph: &'static str, by: i32| {
+        div()
+            .id(id)
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label)
+            .w(px(22.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(color(HOVER)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::FindMove(by), cx)))
+            .child(glyph)
+    };
+    div()
+        .id("find")
+        .test_support()
+        .role(Role::Search)
+        .aria_label("Find in file")
+        .key_context(FIND)
+        .absolute()
+        .top(px(22.))
+        .right(px(18.))
+        .w(px(380.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .p(px(4.))
+        .rounded(px(4.))
+        .bg(color(WIDGET))
+        .border_1()
+        .border_color(color(0x454545))
+        .shadow_lg()
+        .font_family(kb_app::theme::sans())
+        .text_size(px(12.5))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&workbench.find).id("find-field").aria_label("Find")),
+        )
+        .child(
+            div()
+                .id("find-count")
+                .test_support()
+                .flex_none()
+                .min_w(px(64.))
+                .text_color(color(if count == 0 && !find.query.is_empty() {
+                    DELETED
+                } else {
+                    MUTED
+                }))
+                .child(summary),
+        )
+        .child(arrow("find-previous", "Previous match", "↑", -1))
+        .child(arrow("find-next", "Next match", "↓", 1))
+        .child(
+            div()
+                .id("find-close")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Close find")
+                .w(px(22.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(HOVER)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Dismiss, cx)))
+                .child("×"),
+        )
 }
 
 fn breadcrumbs(path: &str, change: Option<&Change>, cx: &mut Context<Workbench>) -> AnyElement {
@@ -227,8 +379,26 @@ fn code(
     state: &State,
     path: &str,
     shown: &Shown,
+    found: Option<(&[Match], i64)>,
     cx: &mut Context<Workbench>,
 ) -> impl IntoElement {
+    let highlights: Vec<DiffSpanHighlight> = match found {
+        Some((matches, at)) => {
+            let here = current(at, matches.len());
+            matches
+                .iter()
+                .enumerate()
+                .map(|(i, (position, span))| {
+                    DiffSpanHighlight::new(position.clone(), span.clone()).with_background(if i == here {
+                        alpha(0x9E6A03, 0.85)
+                    } else {
+                        alpha(0xEA5C00, 0.33)
+                    })
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
     let comments: Vec<Comment> = state
         .detail()
         .map(|d| {
@@ -297,6 +467,7 @@ fn code(
                 .hover_highlight(DiffHoverHighlight::LineNumber)
                 .annotations(annotations)
                 .decorations(decorations)
+                .span_highlights(highlights)
                 .render_annotation(move |annotation, _, _| {
                     let id = annotation.id().to_string();
                     if id == "composer" {
