@@ -60,11 +60,16 @@ pub struct Options {
     pub json: bool,
     /// A file or folder in a review to open the page at.
     pub path: Option<PathBuf>,
+    /// VS Code in the browser instead of rb web's page.
+    pub full: bool,
 }
 
 pub fn run(options: Options) -> Result<(), Error> {
     if let Some(host) = options.ssh.clone() {
         return over_ssh(&host, &options);
+    }
+    if options.full {
+        return crate::full::run(&options);
     }
     git::NO_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = Store::open()?;
@@ -1026,7 +1031,7 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn token() -> Result<String, Error> {
+pub(crate) fn token() -> Result<String, Error> {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).map_err(|e| Error::new(format!("Couldn't make a token: {e}")))?;
     Ok(hex(&bytes))
@@ -1036,7 +1041,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
@@ -1073,45 +1078,60 @@ fn look_up_host_name() -> String {
         .unwrap_or_else(|| "this computer".into())
 }
 
-/// The part of the page's address that opens a review: the one `path`
-/// is in, or with no path the one this folder is in, at that file.
-fn review_link(store: &Store, path: Option<&std::path::Path>) -> Result<String, Error> {
+/// The review `path` is in, or with no path the one this folder is in,
+/// with the rest of the path inside it. The deepest checkout that holds
+/// it, for one inside another.
+fn find_review(
+    store: &Store,
+    path: Option<&std::path::Path>,
+) -> Result<Option<(crate::store::Review, PathBuf, bool)>, Error> {
     let target = match path {
         Some(path) => std::path::absolute(path).map_err(|e| Error::new(e.to_string()))?,
         None => match std::env::current_dir() {
             Ok(here) => here,
-            Err(_) => return Ok(String::new()),
+            Err(_) => return Ok(None),
         },
     };
     let target = crate::store::canonical(&target);
     let state = store.load()?;
-    // The deepest checkout that holds it, for one inside another.
     let found = state
         .reviews
-        .iter()
+        .into_iter()
         .filter_map(|r| {
             let root = crate::store::canonical(&r.path);
-            target
-                .strip_prefix(&root)
-                .ok()
-                .map(|rest| (r, root, rest.to_path_buf()))
+            let rest = target.strip_prefix(&root).ok()?.to_path_buf();
+            Some((root.components().count(), r, rest))
         })
-        .max_by_key(|(_, root, _)| root.components().count());
-    let Some((review, _, rest)) = found else {
-        return match path {
+        .max_by_key(|(depth, _, _)| *depth);
+    match found {
+        Some((_, review, rest)) => Ok(Some((review, rest, target.is_dir()))),
+        None => match path {
             Some(path) => Err(Error::new(format!(
                 "{} isn't in a review. `rb ls` lists them.",
                 path.display()
             ))),
-            None => Ok(String::new()),
-        };
+            None => Ok(None),
+        },
+    }
+}
+
+/// The folder of the review `path` is in, as [`find_review`] finds it.
+pub(crate) fn review_folder(store: &Store, path: Option<&std::path::Path>) -> Result<Option<PathBuf>, Error> {
+    Ok(find_review(store, path)?.map(|(review, _, _)| review.path))
+}
+
+/// The part of the page's address that opens a review: the one `path`
+/// is in, or with no path the one this folder is in, at that file.
+fn review_link(store: &Store, path: Option<&std::path::Path>) -> Result<String, Error> {
+    let Some((review, rest, is_dir)) = find_review(store, path)? else {
+        return Ok(String::new());
     };
     let mut link = format!("?r={}", encode(&review.name));
     let file: Vec<String> = rest
         .components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
-    if path.is_some() && !file.is_empty() && !target.is_dir() {
+    if path.is_some() && !file.is_empty() && !is_dir {
         link.push_str(&format!("&f={}", encode(&file.join("/"))));
     }
     Ok(link)
@@ -1139,7 +1159,7 @@ fn serving(port: u16) -> bool {
 }
 
 /// cmux, when rb runs in one of its terminals: on PATH, or inside the app.
-fn cmux() -> Option<PathBuf> {
+pub(crate) fn cmux() -> Option<PathBuf> {
     if std::env::var_os("RB_NO_CMUX").is_some() {
         return None;
     }
@@ -1159,7 +1179,7 @@ fn cmux() -> Option<PathBuf> {
 
 /// Opens the page: in a cmux browser split beside the terminal when rb
 /// runs inside cmux, and otherwise in the computer's browser.
-fn open_page(url: &str, quiet: bool) {
+pub(crate) fn open_page(url: &str, quiet: bool) {
     let over_ssh = std::env::var_os("SSH_CONNECTION").is_some();
     if let Some(bin) = cmux() {
         // cmux's browser reaches the machine the terminal is on as
@@ -1250,9 +1270,10 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
     let rb = options.remote_rb.clone().unwrap_or_else(|| "rb".into());
     // A login shell, so rb is on PATH the way it is when you log in.
     let remote = format!(
-        "exec $SHELL -lc '{} web --port 0 --no-open --lifeline{} --json'",
+        "exec $SHELL -lc '{} web --port 0 --no-open --lifeline{}{} --json'",
         rb.replace('\'', ""),
-        if token.is_some() { " --token-stdin" } else { "" }
+        if token.is_some() { " --token-stdin" } else { "" },
+        if options.full { " --full" } else { "" }
     );
     let keepalive = ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
     let local = options.port;
@@ -1313,7 +1334,8 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
             if options.json {
                 println!("{}", json!({ "port": local, "url": url, "host": host }));
             } else {
-                println!("rb web: running on {host} and forwarded here.\n\nOpen {url}\n\nCtrl-C stops both.");
+                let what = if options.full { "rb web --full" } else { "rb web" };
+                println!("{what}: running on {host} and forwarded here.\n\nOpen {url}\n\nCtrl-C stops both.");
             }
             let _ = std::io::stdout().flush();
         }

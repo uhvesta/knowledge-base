@@ -901,3 +901,131 @@ fn rb_web_opens_in_a_cmux_split_and_again_when_it_is_running() {
     assert!(said.contains("Cmd-Shift-L"), "{said}");
     assert!(said.contains(&format!("http://localhost:{port}/?r=widgets")), "{said}");
 }
+
+/// `rb web --full` with a stand-in for openvscode-server: a script that
+/// notes how it was run and answers HTTP, packed the way the release is.
+#[cfg(target_os = "linux")]
+#[test]
+fn rb_web_full_downloads_checks_and_runs_vs_code_for_the_review() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    let repo = world.review();
+    let name = match std::env::consts::ARCH {
+        "x86_64" => "linux-x64",
+        "aarch64" => "linux-arm64",
+        _ => "linux-armhf",
+    };
+    let top = format!("openvscode-server-v1.109.5-{name}");
+    let stage = world.root.join("stage").join(&top);
+    let script = stage.join("bin/openvscode-server");
+    world.write(
+        script.clone(),
+        "#!/bin/sh\n\
+         echo \"$*\" >> \"$(dirname \"$0\")/../calls.log\"\n\
+         port=\n\
+         while [ $# -gt 0 ]; do\n\
+           case \"$1\" in --install-extension) exit 0 ;; --port) port=$2; shift ;; esac\n\
+           shift\n\
+         done\n\
+         cd \"$(dirname \"$0\")\" && exec python3 -m http.server --bind 127.0.0.1 \"$port\"\n",
+    );
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let releases = world.root.join("releases/openvscode-server-v1.109.5");
+    std::fs::create_dir_all(&releases).unwrap();
+    let tarball = releases.join(format!("{top}.tar.gz"));
+    let out = Command::new("tar")
+        .arg("-czf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(world.root.join("stage"))
+        .arg(&top)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let sum = String::from_utf8(Command::new("sha256sum").arg(&tarball).output().unwrap().stdout).unwrap();
+    let sum = sum.split_whitespace().next().unwrap().to_string();
+    world.write(world.root.join("review-base.vsix"), "a stand-in");
+    let full = |sha: &str, args: &[&str]| {
+        let mut command = world.command(&repo, &[&["web", "--full", "--no-open", "--json"][..], args].concat());
+        command
+            .env(
+                "RB_OPENVSCODE_RELEASES",
+                format!("file://{}", world.root.join("releases").display()),
+            )
+            .env("RB_OPENVSCODE_SHA256", sha)
+            .env("RB_VSIX", world.root.join("review-base.vsix"));
+        command
+    };
+    let installed = world.root.join(format!("rb/openvscode/1.109.5-{name}"));
+
+    // A download that isn't the release is turned away and not kept.
+    let out = full(&"0".repeat(64), &["--port", "0"]).output().unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(&format!("its SHA-256 is {sum}")), "{said}");
+    assert!(!installed.exists());
+
+    let mut first = full(&sum, &["--port", "0", "--lifeline"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(first.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line}"));
+    let port = ready["port"].as_u64().unwrap();
+    let url = ready["url"].as_str().unwrap().to_string();
+    let token = std::fs::read_to_string(world.root.join("rb/openvscode/token")).unwrap();
+    assert_eq!(
+        url,
+        format!("http://127.0.0.1:{port}/?tkn={token}&folder={}", repo.display())
+    );
+    let mode = std::fs::metadata(world.root.join("rb/openvscode/token"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // The extension went in first, then the server for the review's folder.
+    let calls = std::fs::read_to_string(installed.join("calls.log")).unwrap();
+    let calls: Vec<&str> = calls.lines().collect();
+    assert!(calls[0].starts_with("--install-extension"), "{calls:?}");
+    assert!(calls[0].contains("--extensions-dir"), "{calls:?}");
+    assert!(
+        calls[1].starts_with(&format!("--host 127.0.0.1 --port {port} --connection-token-file")),
+        "{calls:?}"
+    );
+    assert!(
+        calls[1].contains(&format!("--default-folder {}", repo.display())),
+        "{calls:?}"
+    );
+    let settings: Value = serde_json::from_str(
+        &std::fs::read_to_string(world.root.join("rb/openvscode/data/data/Machine/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(settings["reviewBase.rbPath"].as_str().unwrap().ends_with("rb"));
+
+    // Again, with it running: the same page, and nothing installed twice.
+    let again: Value =
+        serde_json::from_str(&String::from_utf8(full(&sum, &["--port", "0"]).output().unwrap().stdout).unwrap())
+            .unwrap();
+    assert_eq!(again["running"], true);
+    assert_eq!(again["url"], url.as_str());
+    assert_eq!(
+        std::fs::read_to_string(installed.join("calls.log"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+
+    // Closing its stdin, as `rb web --ssh` does when it stops, stops both.
+    drop(first.stdin.take());
+    let status = first.wait().unwrap();
+    assert!(status.success());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(TcpStream::connect(("127.0.0.1", port as u16)).is_err());
+}

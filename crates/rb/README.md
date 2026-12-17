@@ -93,6 +93,7 @@ rb pull                       # the open comments as one prompt for an agent
 rb web                        # the viewer, at http://127.0.0.1:7420
 rb web src/lib.rs             # the viewer, at that file of its review
 rb web --ssh devbox           # on devbox, forwarded to localhost:7420 here
+rb web --full                 # the whole of VS Code with the rb extension, at localhost:7421
 ```
 
 `rb pr` asks GitHub for the pull request's title and base branch, with a
@@ -168,6 +169,25 @@ needs no forward. `RB_NO_CMUX=1` opens your browser instead.
 Keys: `]c` and `[c` move between changes, `]f` and `[f` between changed
 files, `c` comments on the cursor's line, `x` clears the file, `i`, `s` and
 `f` switch view, and `?` lists them all.
+
+### The whole of VS Code: `rb web --full`
+
+`rb web --full` serves VS Code itself in the browser, with the rb extension
+in it: the same colours in the explorer, diffs against the base and comments
+as your own VS Code, plus search, a terminal and your themes. It runs
+[openvscode-server](https://github.com/gitpod-io/openvscode-server), the
+open-source VS Code server, which rb downloads once into `~/.rb/openvscode`
+(about 75 MB) and checks against the SHA-256 it was built with. It listens
+at http://localhost:7421, so it can run beside the light page.
+
+openvscode-server is built for Linux only, so on a Mac use it with `--ssh`:
+`rb web --full --ssh devbox` runs it on devbox and forwards it here. It
+works in cmux the same way as `rb web`.
+
+Because VS Code has a terminal, `--full` always wants a token, so another
+web page in your browser can't reach it. rb opens the address with the
+token for you; after that first visit the browser keeps it in a cookie, and
+the plain address is enough. The token stays the same from run to run.
 
 ### Plugins
 

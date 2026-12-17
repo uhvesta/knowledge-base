@@ -6,6 +6,7 @@
 //! Neovim plugins colour those files in the editor's own file tree.
 
 mod comments;
+mod full;
 mod git;
 mod github;
 mod install;
@@ -190,9 +191,16 @@ enum Command {
     /// forwards it here. In cmux it opens in a browser split; with one
     /// running already, it opens that one's page.
     Web {
-        /// The port, on 127.0.0.1. With --ssh, the port on this computer.
-        #[arg(long, default_value_t = web::DEFAULT_PORT)]
-        port: u16,
+        /// The port, on 127.0.0.1: 7420, or 7421 with --full. With --ssh,
+        /// the port on this computer.
+        #[arg(long)]
+        port: Option<u16>,
+        /// The whole of VS Code in the browser, with rb's extension, instead
+        /// of rb web's light page. It runs openvscode-server, the
+        /// open-source VS Code server, which rb downloads once (about 75 MB,
+        /// Linux only; from a Mac, use it with --ssh).
+        #[arg(long, conflicts_with = "token")]
+        full: bool,
         /// Start it on this SSH host and forward it to this computer.
         #[arg(long, value_name = "HOST")]
         ssh: Option<String>,
@@ -276,6 +284,7 @@ fn run(cli: Cli) -> Result<(), Error> {
         Command::Mcp => return mcp::serve(),
         Command::Web {
             port,
+            full,
             ssh,
             remote_rb,
             no_open,
@@ -285,7 +294,8 @@ fn run(cli: Cli) -> Result<(), Error> {
             path,
         } => {
             return web::run(web::Options {
-                port: *port,
+                port: port.unwrap_or(if *full { full::DEFAULT_PORT } else { web::DEFAULT_PORT }),
+                full: *full,
                 open: !no_open,
                 ssh: ssh.clone(),
                 remote_rb: remote_rb.clone(),

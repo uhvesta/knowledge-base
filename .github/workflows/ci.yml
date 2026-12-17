@@ -80,6 +80,10 @@ jobs:
       - run: cargo build -p review-base --locked
       - name: The page in Chrome, with a screenshot of each step
         run: RB=$PWD/target/debug/rb CHROME=$(command -v google-chrome) OUT=$PWD/target/rb-web node crates/rb/web/test/ui.mjs
+      - name: rb web --full, downloading openvscode-server, in Chrome
+        run: |
+          scripts/package.sh vscode
+          RB=$PWD/target/debug/rb RB_VSIX=$PWD/dist/review-base.vsix CHROME=$(command -v google-chrome) OUT=$PWD/target/rb-web node crates/rb/web/test/full.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

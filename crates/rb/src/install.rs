@@ -261,7 +261,7 @@ fn vscode(options: &Options, all: bool) -> Result<Vec<Step>, Error> {
 }
 
 /// The .vsix from the release this rb came from, so the two match.
-fn download_vsix(to: &Path) -> Result<(), Error> {
+pub(crate) fn download_vsix(to: &Path) -> Result<(), Error> {
     let base = std::env::var("RB_RELEASES")
         .unwrap_or_else(|_| "https://github.com/uhvesta/knowledge-base/releases/download".into());
     let url = format!(
@@ -269,13 +269,22 @@ fn download_vsix(to: &Path) -> Result<(), Error> {
         base.trim_end_matches('/'),
         env!("CARGO_PKG_VERSION")
     );
+    download(&url, to, 64 << 20).map_err(|e| {
+        Error::new(format!(
+            "{e}. A build of rb that wasn't released has no extension to download; give one with --vsix."
+        ))
+    })
+}
+
+/// Saves what's at `url` to `to`, at most `limit` bytes.
+pub(crate) fn download(url: &str, to: &Path, limit: u64) -> Result<(), Error> {
     eprintln!("rb: downloading {url}");
     // curl first: it's on nearly every computer and knows the proxies
     // and certificates set up there.
     let curl = Command::new("curl")
-        .args(["-fsSL", "--retry", "2", "-o"])
+        .args(["-fsSL", "--retry", "2", "--max-filesize", &limit.to_string(), "-o"])
         .arg(to)
-        .arg(&url)
+        .arg(url)
         .stdin(Stdio::null())
         .status();
     if curl.is_ok_and(|s| s.success()) {
@@ -287,21 +296,18 @@ fn download_vsix(to: &Path) -> Result<(), Error> {
                 .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                 .build(),
         )
-        .timeout_global(Some(std::time::Duration::from_secs(120)))
+        .timeout_global(Some(std::time::Duration::from_secs(600)))
         .build()
         .new_agent();
     let response = agent
-        .get(&url)
+        .get(url)
         .header("User-Agent", "review-base")
-        .call().map_err(|e| {
-        Error::new(format!(
-            "Couldn't download the extension from {url}: {e}. A build of rb that wasn't released has no extension to download; give one with --vsix."
-        ))
-    })?;
+        .call()
+        .map_err(|e| Error::new(format!("Couldn't download {url}: {e}")))?;
     let bytes = response
         .into_body()
         .with_config()
-        .limit(64 * 1024 * 1024)
+        .limit(limit)
         .read_to_vec()
         .map_err(|e| Error::new(format!("Couldn't download {url}: {e}")))?;
     std::fs::write(to, bytes).map_err(|e| Error::new(format!("Couldn't save {}: {e}", to.display())))
