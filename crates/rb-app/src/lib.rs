@@ -6,6 +6,7 @@ pub mod api;
 #[doc(hidden)]
 pub mod fixture;
 pub mod model;
+pub mod terminal;
 pub mod theme;
 pub mod ui;
 

@@ -128,6 +128,23 @@ pub struct Comment {
     pub resolved: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<Reply>,
+    /// An agent left it on its own change, in a self-review. It goes to the
+    /// agent with `rb pull` only once the reviewer accepts it or replies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suggested: bool,
+    /// What the reviewer made of a self-review comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+}
+
+/// The reviewer's call on a comment an agent left in a self-review.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    /// It's right: the agent should act on it.
+    Accepted,
+    /// It's wrong or not worth doing: it stays out of `rb pull`.
+    Dismissed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

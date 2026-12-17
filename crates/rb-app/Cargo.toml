@@ -21,6 +21,8 @@ serde_json.workspace = true
 similar.workspace = true
 tca-rust.workspace = true
 tokio = { version = "1", default-features = false, features = ["sync"] }
+# The terminal: what the shell writes, turned into a screen of cells.
+vt100 = "0.18"
 
 [dev-dependencies]
 gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "test-support"] }

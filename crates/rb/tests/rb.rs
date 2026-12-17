@@ -328,7 +328,7 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         .collect();
     assert_eq!(answers.len(), 11, "the notification gets no answer");
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "rb");
-    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 15);
     let checked = &answers[2]["result"]["structuredContent"];
     assert_eq!(files(checked).len(), 5);
     assert_eq!(answers[3]["result"]["structuredContent"]["text"], "before\n");
@@ -411,6 +411,84 @@ fn pull_hands_an_agent_the_open_comments_to_answer() {
         world.json(&mine, &["comments"])["comments"].as_array().unwrap().len(),
         2
     );
+}
+
+#[test]
+fn an_agent_reviews_its_own_change_and_pull_gives_back_what_the_reviewer_kept() {
+    let world = World::new();
+    let origin = world.origin();
+    let mine = world.root.join("mine");
+    world.git(
+        &world.root,
+        &["clone", "-q", origin.to_str().unwrap(), mine.to_str().unwrap()],
+    );
+    world.write(mine.join("change.txt"), "one\ntwo\nthree\nfour\n");
+    world.rb(&mine, &["local"]);
+
+    let ask = world.rb(&mine, &["review", "--self"]);
+    assert!(ask.starts_with("Review your own change in mine"), "{ask}");
+    assert!(ask.contains("--self-review --in 'mine'"), "{ask}");
+    assert!(ask.contains("Don't change any code"), "{ask}");
+
+    let comment = |line: &str, text: &str| world.rb(&mine, &["comment", line, text, "--self-review", "--as", "Claude"]);
+    comment("change.txt:1", "Off by one?");
+    comment("change.txt:2", "Unclear name");
+    comment("change.txt:3", "Missing test");
+    comment("change.txt:4", "Not needed");
+    world.rb(&mine, &["comment", "change.txt:4", "Mine", "--as", "Jeff"]);
+
+    // Nothing from the self-review comes back until the reviewer looks.
+    let prompt = world.rb(&mine, &["pull"]);
+    assert!(
+        prompt.starts_with("Here is the 1 open review comment on mine"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("4 comments from a self-review are still waiting for the reviewer"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Off by one?"), "{prompt}");
+    let listed = world.rb(&mine, &["comments"]);
+    assert!(listed.contains("[self-review, waiting for you]"), "{listed}");
+
+    world.rb(&mine, &["accept", "1"]);
+    world.rb(&mine, &["dismiss", "4"]);
+    // An answer from the reviewer brings it back too.
+    world.rb(&mine, &["reply", "2", "Call", "it", "tries", "--as", "Jeff"]);
+    // The agent answering itself doesn't.
+    world.rb(&mine, &["reply", "3", "Still", "true", "--as", "Claude"]);
+    // Only self-review comments take a verdict.
+    assert!(
+        world
+            .rb_fails(&mine, &["accept", "5"])
+            .contains("isn't from a self-review")
+    );
+
+    let prompt = world.rb(&mine, &["pull"]);
+    assert!(
+        prompt.starts_with("Here are the 3 open review comments on mine"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("## Comment 1 on change.txt line 1, from your self-review, accepted by the reviewer"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("## Comment 2 on change.txt line 2, from your self-review, answered by the reviewer"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("> Jeff: Call it tries"), "{prompt}");
+    assert!(
+        prompt.contains("1 comment from a self-review is still waiting"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Not needed"), "dismissed: {prompt}");
+    assert!(!prompt.contains("Missing test"), "{prompt}");
+    assert_eq!(world.json(&mine, &["pull"])["comments"].as_array().unwrap().len(), 3);
+
+    // Taking the call back puts it back to waiting.
+    world.rb(&mine, &["accept", "1", "--undo"]);
+    assert!(!world.rb(&mine, &["pull"]).contains("Off by one?"));
 }
 
 #[test]

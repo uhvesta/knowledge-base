@@ -75,9 +75,10 @@ class Folder {
         ...(c.replies || []).map((r) => comment(r.author, r.body)),
       ]);
       thread.rb = { id: c.id, review: review.path };
-      thread.label = c.outdated ? "Its line has changed" : undefined;
+      const verdict = c.suggested ? `Self-review: ${c.verdict || "waiting for you"}` : undefined;
+      thread.label = [verdict, c.outdated ? "Its line has changed" : undefined].filter(Boolean).join(" · ") || undefined;
       thread.canReply = true;
-      thread.contextValue = c.resolved ? "rbResolved" : "rbOpen";
+      thread.contextValue = c.resolved ? "rbResolved" : c.suggested && !c.verdict ? "rbSuggested" : "rbOpen";
       if (vscode.CommentThreadState) thread.state = c.resolved ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
       thread.collapsibleState = c.resolved ? vscode.CommentThreadCollapsibleState.Collapsed : vscode.CommentThreadCollapsibleState.Expanded;
       this.threads.push(thread);
@@ -192,6 +193,9 @@ class Extension {
     command("reviewBase.resolve", (thread) => this.resolve(thread, true));
     command("reviewBase.reopen", (thread) => this.resolve(thread, false));
     command("reviewBase.copyPrompt", () => this.copyPrompt());
+    command("reviewBase.accept", (thread) => this.judge(thread, "accept"));
+    command("reviewBase.dismiss", (thread) => this.judge(thread, "dismiss"));
+    command("reviewBase.copySelfReview", () => this.copySelfReview());
 
     c.push(vscode.workspace.onDidChangeWorkspaceFolders(() => this.syncFolders()));
     c.push(vscode.workspace.onDidSaveTextDocument(() => this.soon()));
@@ -285,6 +289,17 @@ class Extension {
     if (!thread || !thread.rb) return;
     try {
       await rb(["resolve", String(thread.rb.id), ...(resolved ? [] : ["--undo"]), "--in", thread.rb.review], thread.rb.review);
+    } catch (err) {
+      return failed(err);
+    }
+    await this.refreshComments(thread.rb.review);
+  }
+
+  /** Accepts or dismisses a comment an agent left in a self-review. */
+  async judge(thread, verb) {
+    if (!thread || !thread.rb) return;
+    try {
+      await rb([verb, String(thread.rb.id), "--in", thread.rb.review], thread.rb.review);
     } catch (err) {
       return failed(err);
     }
@@ -387,6 +402,20 @@ class Extension {
       if (!count) return vscode.window.showInformationMessage(`${pulled.review} has no open comments.`);
       await vscode.env.clipboard.writeText(pulled.prompt);
       vscode.window.showInformationMessage(`Copied ${count} comment${count === 1 ? "" : "s"} as a prompt. Paste it into your agent.`);
+    } catch (err) {
+      failed(err);
+    }
+  }
+
+  /** Copies the prompt that asks an agent to review its own change. */
+  async copySelfReview() {
+    const editor = vscode.window.activeTextEditor;
+    const review = (editor && this.reviewOf(editor.document.uri)) || this.review();
+    if (!review) return vscode.window.showInformationMessage("Open a review's folder first.");
+    try {
+      const asked = JSON.parse(await rb(["review", "--self", "--json", "--in", review.path], review.path));
+      await vscode.env.clipboard.writeText(asked.prompt);
+      vscode.window.showInformationMessage("Copied the self-review prompt. Paste it into your agent.");
     } catch (err) {
       failed(err);
     }

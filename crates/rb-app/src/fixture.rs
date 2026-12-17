@@ -58,14 +58,21 @@ impl Fake {
             "use std::time::Duration;\n\n/// Runs `work` up to `times` times, waiting `pause` between tries.\npub fn retry<T, E>(times: u32, pause: Duration, mut work: impl FnMut() -> Result<T, E>) -> Result<T, E> {\n    let mut left = times;\n    loop {\n        match work() {\n            Ok(value) => return Ok(value),\n            Err(e) if left <= 1 => return Err(e),\n            Err(_) => {\n                left -= 1;\n                std::thread::sleep(pause);\n            }\n        }\n    }\n}\n".into(),
         );
         head.insert("src/lib.rs".into(), "pub mod retry;\npub mod sync;\n".into());
-        let comments = vec![json!({
-            "id": 1, "path": "src/sync.rs", "line": 9, "from": 8, "author": "jeff",
-            "body": "Should this back off?\n\n- 200 ms feels short for a network drive\n- maybe `Duration::from_secs(1)`",
-            "at": AT, "replies": [{
-                "author": "Claude", "at": AT + 120,
-                "body": "It could. I'd make the pause grow each time:\n\n```rust\nlet pause = base * 2u32.pow(tries);\n```",
-            }],
-        })];
+        let comments = vec![
+            json!({
+                "id": 1, "path": "src/sync.rs", "line": 9, "from": 8, "author": "jeff",
+                "body": "Should this back off?\n\n- 200 ms feels short for a network drive\n- maybe `Duration::from_secs(1)`",
+                "at": AT, "replies": [{
+                    "author": "Claude", "at": AT + 120,
+                    "body": "It could. I'd make the pause grow each time:\n\n```rust\nlet pause = base * 2u32.pow(tries);\n```",
+                }],
+            }),
+            json!({
+                "id": 2, "path": "src/retry.rs", "line": 7, "author": "Claude", "suggested": true,
+                "body": "My own change: `times` of 0 still runs `work` once. Should it run zero times instead?",
+                "at": AT + 300,
+            }),
+        ];
         let context = vec![
             json!({
                 "id": 1, "kind": "description", "title": "Retry failed copies", "author": "GitHub",
@@ -197,6 +204,15 @@ impl Fake {
                 }
                 ok(json!({ "id": id }))
             }
+            ("POST", "/api/verdict") => {
+                let id = body["id"].as_u64().unwrap_or(0);
+                for c in review.comments.iter_mut().filter(|c| c["id"] == id) {
+                    c["verdict"] = body["verdict"].clone();
+                    c["resolved"] = json!(body["verdict"] == "dismissed");
+                }
+                ok(json!({ "id": id }))
+            }
+            ("GET", "/api/self-review") => ok(json!({ "prompt": "Review your own change." })),
             ("POST", "/api/clear") => {
                 let paths: Vec<String> = body["paths"]
                     .as_array()
@@ -255,4 +271,59 @@ fn decode(text: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A shell in memory: it echoes what's typed, answers a few commands as a
+/// shell in the review's folder would, and keeps what it was sent.
+#[derive(Clone, Default)]
+pub struct FakeShell {
+    pub sent: Arc<Mutex<Vec<crate::terminal::ToShell>>>,
+}
+
+const PROMPT: &str = "\x1b[32mjeff@devbox\x1b[0m:\x1b[34m~/rb/sync-42\x1b[0m$ ";
+
+impl crate::terminal::Shell for FakeShell {
+    fn open(&self, _review: &str, _cols: u16, _rows: u16) -> crate::terminal::Connection {
+        use crate::terminal::{FromShell, ToShell};
+        let (to, mut inbox) = tokio::sync::mpsc::unbounded_channel::<ToShell>();
+        let (out, from) = tokio::sync::mpsc::unbounded_channel();
+        let _ = out.send(FromShell::Bytes(PROMPT.as_bytes().to_vec()));
+        let sent = self.sent.clone();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while let Some(message) = inbox.blocking_recv() {
+                sent.lock().unwrap().push(message.clone());
+                let ToShell::Bytes(bytes) = message else { continue };
+                for b in bytes {
+                    match b {
+                        b'\r' => {
+                            let answer = match line.trim() {
+                                "git status --short" => {
+                                    " M src/lib.rs\r\n M src/sync.rs\r\nA  src/retry.rs\r\nD  src/old.rs\r\n"
+                                }
+                                "exit" => {
+                                    let _ = out.send(FromShell::Ended(None));
+                                    return;
+                                }
+                                "" => "",
+                                _ => "\x1b[31mcommand not found\x1b[0m\r\n",
+                            };
+                            let _ = out.send(FromShell::Bytes(format!("\r\n{answer}{PROMPT}").into_bytes()));
+                            line.clear();
+                        }
+                        0x7f => {
+                            if line.pop().is_some() {
+                                let _ = out.send(FromShell::Bytes(b"\x08 \x08".to_vec()));
+                            }
+                        }
+                        b => {
+                            line.push(b as char);
+                            let _ = out.send(FromShell::Bytes(vec![b]));
+                        }
+                    }
+                }
+            }
+        });
+        crate::terminal::Connection { to, from }
+    }
 }

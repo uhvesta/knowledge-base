@@ -20,7 +20,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, HeadlessAppContext, Window, px, size};
 use image::{Rgba, RgbaImage};
 use rb_app::api::{Api, Side};
-use rb_app::fixture::Fake;
+use rb_app::fixture::{Fake, FakeShell};
 use rb_app::model::{Action, Editor, State};
 use rb_app::ui::{self, Workbench};
 
@@ -221,12 +221,14 @@ fn screens() {
         ui::init(true, cx);
     });
     let handle = runtime.handle().clone();
+    let shell = FakeShell::default();
     let mut opened = None;
     let window: AnyWindowHandle = cx
         .open_window(size(px(1280.), px(800.)), |window, cx| {
             let editor = Editor::new(Api::new(Fake::new()));
             let workbench =
                 cx.new(|cx| Workbench::new(editor, State::new(true), kb_app::spawn_on(&handle), window, cx));
+            workbench.update(cx, |w, _| w.use_shell(Arc::new(shell.clone())));
             opened = Some(workbench.clone());
             cx.new(|cx| gpui_kit::base::Root::new(workbench, window, cx))
         })
@@ -283,7 +285,13 @@ fn screens() {
     while !screen.state(|s| s.texts.get("src/retry.rs").is_some_and(|t| t.head.is_some())) {
         screen.settle();
     }
+    // The agent's self-review comment waits there for accept or dismiss.
     screen.shoot(&mut snapshots, "panes");
+    screen.act(|window, cx| window.click("accept-2", cx));
+    screen.until("the comment accepted", |window, _| {
+        window.try_find("undo-verdict-2").is_some()
+    });
+    screen.shoot(&mut snapshots, "self-review");
 
     // ⇧⌘O finds a file by its letters.
     screen.act(|window, cx| window.press("cmd-shift-o", cx));
@@ -309,6 +317,69 @@ fn screens() {
     screen.until("the reviews", |window, _| window.try_find("quick-row-1").is_some());
     screen.shoot(&mut snapshots, "reviews");
     screen.act(|window, cx| window.press("escape", cx));
+
+    // ⌃` opens a shell in the review's folder on the right, with --terminal.
+    screen.send(Action::AllowTerminal(true));
+    screen.act(|window, cx| window.press("ctrl-`", cx));
+    screen.until("the terminal", |window, _| window.try_find("terminal").is_some());
+    for key in "git status --short".chars() {
+        let key = if key == ' ' {
+            "space".to_string()
+        } else {
+            key.to_string()
+        };
+        screen.act(|window, cx| window.press(&key, cx));
+    }
+    screen.act(|window, cx| window.press("enter", cx));
+    // Escape and Ctrl+R are the shell's there, not the editor's.
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.act(|window, cx| window.press("ctrl-r", cx));
+    let workbench = screen.workbench.clone();
+    let mut text = String::new();
+    for _ in 0..200 {
+        screen.settle();
+        text = screen.cx.update(|cx| {
+            workbench
+                .read(cx)
+                .terminal("sync-42")
+                .map(|t| t.read(cx).text())
+                .unwrap_or_default()
+        });
+        if text.contains("D  src/old.rs") {
+            break;
+        }
+    }
+    assert!(text.contains("D  src/old.rs"), "the shell answered: {text}");
+    assert!(screen.state(|s| s.overlay.is_none()), "ctrl-r stayed in the shell");
+    let sent: Vec<u8> = shell
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            rb_app::terminal::ToShell::Bytes(b) => Some(b.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(
+        sent.ends_with(b"\r\x1b\x12"),
+        "escape and ctrl-r went to the shell: {sent:?}"
+    );
+    assert!(
+        shell
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, rb_app::terminal::ToShell::Resize { .. })),
+        "the shell was told its size"
+    );
+    screen.shoot(&mut snapshots, "terminal");
+    // ⌃` again closes it, and the editor has the keys back.
+    screen.act(|window, cx| window.press("ctrl-`", cx));
+    screen.settle();
+    assert!(!screen.state(|s| s.terminal), "ctrl-` closes the terminal");
 
     snapshots.finish();
 }

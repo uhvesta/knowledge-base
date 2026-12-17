@@ -810,6 +810,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
             ("GET", "/api/reviews") => reviews(shared),
             ("GET", "/api/review") => one_review(shared, param(request, "r")?),
             ("GET", "/api/prompt") => prompt(shared, param(request, "r")?),
+            ("GET", "/api/self-review") => self_review(shared, param(request, "r")?),
             ("GET", "/api/file") => file(shared, request),
             ("GET", "/api/settings") => Ok(Response::json(&json!({ "terminal": shared.terminal }))),
             ("GET", "/api/plugins") => Ok(Response::json(&json!({ "plugins": plugins(shared) }))),
@@ -838,9 +839,20 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                         side: if body["side"] == "base" { Side::Base } else { Side::Head },
                         author: author(state, i),
                         body: body["body"].as_str().unwrap_or_default().to_string(),
+                        suggested: false,
                     },
                 )?;
                 Ok(json!({ "id": id }))
+            }),
+            ("POST", "/api/verdict") => change(shared, &body, |state, i| {
+                let id = body["id"].as_u64().ok_or_else(|| Error::new("Which comment?"))?;
+                let verdict = match body["verdict"].as_str() {
+                    Some("accepted") => Some(crate::store::Verdict::Accepted),
+                    Some("dismissed") => Some(crate::store::Verdict::Dismissed),
+                    _ => None,
+                };
+                comments::judge(state, i, &[id], verdict)?;
+                Ok(json!({ "id": id, "verdict": verdict }))
             }),
             ("POST", "/api/reply") => change(shared, &body, |state, i| {
                 let id = body["id"].as_u64().ok_or_else(|| Error::new("Which comment?"))?;
@@ -1032,7 +1044,18 @@ fn prompt(shared: &Shared, name: &str) -> Result<Response, Error> {
     Ok(Response::json(&json!({
         "review": review.name,
         "prompt": comments::prompt(review),
-        "count": review.comments.iter().filter(|c| !c.resolved).count(),
+        "count": review.comments.iter().filter(|c| !c.resolved && comments::wanted(c)).count(),
+    })))
+}
+
+/// The prompt that asks an agent to review its own change, as `rb review
+/// --self` prints it.
+fn self_review(shared: &Shared, name: &str) -> Result<Response, Error> {
+    let state = shared.store().load()?;
+    let review = &state.reviews[index(&state, name)?];
+    Ok(Response::json(&json!({
+        "review": review.name,
+        "prompt": comments::self_review_prompt(review),
     })))
 }
 

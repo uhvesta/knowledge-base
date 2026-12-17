@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::Error;
 use crate::review;
-use crate::store::{Comment, Reply, Review, Side, State};
+use crate::store::{Comment, Reply, Review, Side, State, Verdict};
 
 /// Seconds since 1970.
 pub fn now() -> u64 {
@@ -40,6 +40,9 @@ pub struct New {
     pub side: Side,
     pub author: String,
     pub body: String,
+    /// An agent's comment on its own change, for the reviewer to accept or
+    /// dismiss.
+    pub suggested: bool,
 }
 
 /// Adds a comment on a line and returns its id.
@@ -79,6 +82,8 @@ pub fn add(state: &mut State, i: usize, new: New) -> Result<u64, Error> {
         at: now(),
         resolved: false,
         replies: Vec::new(),
+        suggested: new.suggested,
+        verdict: None,
     });
     Ok(id)
 }
@@ -107,6 +112,44 @@ pub fn resolve(state: &mut State, i: usize, ids: &[u64], resolved: bool) -> Resu
     Ok(ids.len())
 }
 
+/// Accepts or dismisses comments an agent left in a self-review, or with
+/// None takes the call back.
+pub fn judge(state: &mut State, i: usize, ids: &[u64], verdict: Option<Verdict>) -> Result<usize, Error> {
+    for id in ids {
+        let comment = find(&mut state.reviews[i], *id)?;
+        if !comment.suggested {
+            return Err(Error::new(format!(
+                "Comment {id} isn't from a self-review, so there's nothing to accept or dismiss."
+            )));
+        }
+        comment.verdict = verdict;
+        // A dismissed comment folds away like a resolved one.
+        comment.resolved = verdict == Some(Verdict::Dismissed);
+    }
+    Ok(ids.len())
+}
+
+/// Whether a comment goes to the agent with `rb pull`: the reviewer's own
+/// comments always, and a self-review comment once the reviewer accepted
+/// it or answered it, unless they dismissed it.
+pub fn wanted(c: &Comment) -> bool {
+    !c.suggested
+        || match c.verdict {
+            Some(Verdict::Accepted) => true,
+            Some(Verdict::Dismissed) => false,
+            None => c.replies.iter().any(|r| r.author != c.author),
+        }
+}
+
+/// Self-review comments the reviewer hasn't got to yet.
+pub fn waiting(review: &Review) -> usize {
+    review
+        .comments
+        .iter()
+        .filter(|c| !c.resolved && c.suggested && c.verdict.is_none() && !wanted(c))
+        .count()
+}
+
 fn find(review: &mut Review, id: u64) -> Result<&mut Comment, Error> {
     let name = review.name.clone();
     review
@@ -120,11 +163,21 @@ fn find(review: &mut Review, id: u64) -> Result<&mut Comment, Error> {
 /// belongs to now: when lines above it moved, it follows its line, and
 /// when its line is gone it stays where it was, marked outdated.
 pub fn list(review: &Review, all: bool) -> Vec<Value> {
+    values(review, |c| all || !c.resolved)
+}
+
+/// The comments `rb pull` gives the agent: open, and not waiting for the
+/// reviewer's call.
+pub fn pulled(review: &Review) -> Vec<Value> {
+    values(review, |c| !c.resolved && wanted(c))
+}
+
+fn values(review: &Review, keep: impl Fn(&Comment) -> bool) -> Vec<Value> {
     let mut cache: std::collections::HashMap<(String, Side), Vec<String>> = Default::default();
     review
         .comments
         .iter()
-        .filter(|c| all || !c.resolved)
+        .filter(|c| keep(c))
         .map(|c| {
             let lines = cache
                 .entry((c.path.clone(), c.side))
@@ -151,11 +204,16 @@ pub fn list(review: &Review, all: bool) -> Vec<Value> {
 /// comments are questions, so it asks for a reply on every one and leaves
 /// resolving to the reviewer.
 pub fn prompt(review: &Review) -> String {
-    let list = list(review, false);
+    let list = pulled(review);
     let name = &review.name;
+    let waiting = match waiting(review) {
+        0 => String::new(),
+        1 => "1 comment from a self-review is still waiting for the reviewer to accept or dismiss it, so it isn't here.\n".into(),
+        n => format!("{n} comments from a self-review are still waiting for the reviewer to accept or dismiss them, so they aren't here.\n"),
+    };
     if list.is_empty() {
         return format!(
-            "{name} has no open review comments.\n{}",
+            "{name} has no open review comments.\n{waiting}{}",
             crate::context::prompt(review)
         );
     }
@@ -166,17 +224,20 @@ pub fn prompt(review: &Review) -> String {
         format!("{} open review comments", list.len())
     };
     let mut out = format!(
-        "Here are the {count} on {name}, whose checkout is {}. Some ask for a change and some are questions.\n\n\
+        "{} the {count} on {name}, whose checkout is {}. Some ask for a change and some are questions.\n\n\
 For each comment, in order:\n\
 - If it's a question, answer it. Read the code first.\n\
 - If it asks for a change, make the change, then say what you changed.\n\
 - If you disagree or it's unclear, say so and why rather than guessing.\n\
+- A comment marked as from your self-review is one you left on your own change, and the reviewer accepted it or answered it: act on it, and on what they said.\n\
 - Reply on the comment itself, so the answer shows on its line in the editor: `rb reply ID --in '{name}' --as YOUR_NAME \"TEXT\"`, or the rb MCP tool add_comment with reply_to.\n\
 - Skip a comment whose last reply already answers it.\n\
 - Don't resolve any comment; the reviewer resolves them after reading your replies.\n\n\
 When you're done, sum up in a few lines what you changed and what you only answered.\n",
+        if list.len() == 1 { "Here is" } else { "Here are" },
         review.path.display()
     );
+    out.push_str(&waiting);
     out.push_str(&crate::context::prompt(review));
     if !review.context.is_empty() {
         out.push_str("\n# The comments\n");
@@ -197,7 +258,12 @@ When you're done, sum up in a few lines what you changed and what you only answe
         if c["outdated"] == true {
             place.push_str(" (its line has since changed)");
         }
-        out.push_str(&format!("\n## Comment {} on {place}\n\n", c["id"]));
+        let from_self = match c["verdict"].as_str() {
+            Some("accepted") => ", from your self-review, accepted by the reviewer",
+            _ if c["suggested"] == true => ", from your self-review, answered by the reviewer",
+            _ => "",
+        };
+        out.push_str(&format!("\n## Comment {} on {place}{from_self}\n\n", c["id"]));
         let lines = cache
             .entry((path.to_string(), side))
             .or_insert_with(|| file_lines(review, path, side).unwrap_or_default());
@@ -223,6 +289,28 @@ When you're done, sum up in a few lines what you changed and what you only answe
             ));
         }
     }
+    out
+}
+
+/// A prompt that asks an agent to review its own change and leave what it
+/// finds as comments for the reviewer to accept or dismiss, as `rb review
+/// --self` prints it.
+pub fn self_review_prompt(review: &Review) -> String {
+    let name = &review.name;
+    let mut out = format!(
+        "Review your own change in {name} before the reviewer reads it, the way a careful reviewer would. Its checkout is {}, and the change is everything since {}: `git diff {}` in that folder shows it, and `rb status --in '{name}'` lists the files.\n\n\
+Look for bugs, missed cases, risks, things that don't match what the change is for, and choices the reviewer should know about or might disagree with. Read the code around each change, not only the diff.\n\n\
+For each thing worth the reviewer's attention, leave a comment on its line:\n\
+- `rb comment FILE:LINE --self-review --in '{name}' --as YOUR_NAME \"TEXT\"`, or FILE:FIRST-LAST for several lines, or the rb MCP tool add_comment with self_review set to true.\n\
+- Say what's wrong or uncertain, why it matters, and what you'd change. Markdown works.\n\
+- Leave nothing to praise the code or to restate what it does.\n\n\
+Don't change any code during the self-review. The reviewer accepts or dismisses each comment, and can answer it; the ones they accept or answer come back to you with `rb pull`.\n\n\
+When you're done, sum up in a few lines how many comments you left and the most important one.\n",
+        review.path.display(),
+        review.base,
+        review.base,
+    );
+    out.push_str(&crate::context::prompt(review));
     out
 }
 
@@ -292,7 +380,38 @@ mod tests {
             at: 0,
             resolved: false,
             replies: Vec::new(),
+            suggested: false,
+            verdict: None,
         }
+    }
+
+    fn reply(author: &str) -> Reply {
+        Reply {
+            author: author.into(),
+            body: "r".into(),
+            at: 0,
+        }
+    }
+
+    #[test]
+    fn rb_pull_takes_self_review_comments_once_the_reviewer_accepts_or_answers_them() {
+        let mine = comment(1, "x");
+        assert!(wanted(&mine));
+        let mut own = Comment {
+            author: "Claude".into(),
+            suggested: true,
+            ..comment(1, "x")
+        };
+        assert!(!wanted(&own), "waiting for the reviewer");
+        own.replies.push(reply("Claude"));
+        assert!(!wanted(&own), "the agent answering itself doesn't count");
+        own.replies.push(reply("Jeff"));
+        assert!(wanted(&own), "the reviewer answered it");
+        own.verdict = Some(Verdict::Dismissed);
+        assert!(!wanted(&own), "dismissed stays out, replies or not");
+        own.verdict = Some(Verdict::Accepted);
+        own.replies.clear();
+        assert!(wanted(&own));
     }
 
     fn lines(text: &str) -> Vec<String> {

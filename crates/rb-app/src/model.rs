@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use tca::{Effect, Reducer};
 
-use crate::api::{Api, ContextItem, Detail, Reviews, Side, Write};
+use crate::api::{Api, ContextItem, Detail, Reviews, Side, Verdict, Write};
 
 /// What a tab shows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -88,6 +88,7 @@ pub enum Command {
     MarkSeen,
     MarkAllSeen,
     CopyPrompt,
+    CopySelfReview,
     Refresh,
 }
 
@@ -104,6 +105,7 @@ impl Command {
         Command::MarkSeen,
         Command::MarkAllSeen,
         Command::CopyPrompt,
+        Command::CopySelfReview,
         Command::Refresh,
     ];
 
@@ -120,6 +122,7 @@ impl Command {
             Command::MarkSeen => "Mark File as Seen",
             Command::MarkAllSeen => "Mark All Files as Seen",
             Command::CopyPrompt => "Copy Comments as Prompt",
+            Command::CopySelfReview => "Copy Self-Review Prompt",
             Command::Refresh => "Refresh",
         }
     }
@@ -167,6 +170,8 @@ pub struct State {
     pub terminal_allowed: bool,
     /// The comments as a prompt, for the window to copy.
     pub prompt: Option<String>,
+    /// The prompt being copied asks the agent to review its own change.
+    pub self_review: bool,
     pub mac: bool,
 }
 
@@ -409,6 +414,8 @@ pub enum Action {
     Send,
     Written(Result<(), String>),
     Resolve(u64, bool),
+    /// Accept or dismiss a comment from a self-review, or take the call back.
+    Judge(u64, Option<Verdict>),
     MarkSeen(Vec<String>, bool),
     AttachNote {
         title: String,
@@ -569,8 +576,17 @@ impl Editor {
                 let Some(review) = state.review.clone() else {
                     return Effect::none();
                 };
+                state.self_review = false;
                 let api = self.api.clone();
                 Effect::future(async move { Action::PromptLoaded(api.prompt(&review).await) })
+            }
+            Command::CopySelfReview => {
+                let Some(review) = state.review.clone() else {
+                    return Effect::none();
+                };
+                state.self_review = true;
+                let api = self.api.clone();
+                Effect::future(async move { Action::PromptLoaded(api.self_review(&review).await) })
             }
             Command::Refresh => self.reduce(state, Action::Load),
         }
@@ -958,6 +974,7 @@ impl Reducer for Editor {
                 }
             }
             Action::Resolve(id, resolved) => self.write(state, Write::Resolve { id, resolved }),
+            Action::Judge(id, verdict) => self.write(state, Write::Judge { id, verdict }),
             Action::MarkSeen(paths, undo) => self.write(state, Write::Clear { paths, undo }),
             Action::AttachNote { title, body } => self.write(
                 state,
@@ -986,8 +1003,13 @@ impl Reducer for Editor {
                 Effect::none()
             }
             Action::Copied => {
-                if state.prompt.take().is_some() {
-                    let count = state.open_comments();
+                if state.prompt.is_some() && state.self_review {
+                    state.prompt = None;
+                    state.notice = Some("Copied the self-review prompt. Paste it into your agent.".into());
+                } else if state.prompt.take().is_some() {
+                    let count = state
+                        .detail()
+                        .map_or(0, |d| d.comments.iter().filter(|c| c.pulled()).count());
                     state.notice = Some(format!(
                         "Copied {} as a prompt. Paste it into your agent.",
                         plural(count, "open comment")

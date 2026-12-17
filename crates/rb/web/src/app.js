@@ -365,6 +365,14 @@ function setMode(mode) {
 
 $("clear").addEventListener("click", () => clear([]));
 $("pull").addEventListener("click", () => copyPrompt().catch(report));
+$("self-review").addEventListener("click", () => copySelfReview().catch(report));
+
+// Asks an agent to review its own change, as `rb review --self` prints it.
+async function copySelfReview() {
+  const { prompt } = await api(`/api/self-review?r=${encodeURIComponent(state.name)}`);
+  await copyText(prompt);
+  toast("Copied the self-review prompt. Paste it into your agent.");
+}
 
 // The open comments as one prompt for an agent, as `rb pull` prints them.
 async function copyPrompt() {
@@ -892,12 +900,25 @@ function body(text) {
   return out;
 }
 
+// Accepts or dismisses a comment from a self-review, or takes the call back.
+async function judge(c, verdict) {
+  try {
+    await api("/api/verdict", { review: state.name, id: c.id, verdict });
+    await loadReview(true);
+    show(state.active, true);
+  } catch (err) {
+    report(err);
+  }
+}
+
 function card(c) {
+  const waiting = c.suggested && !c.verdict;
+  const self = c.suggested ? ` · self-review, ${c.verdict || "waiting for you"}` : "";
   const where = c.side === "base" ? ` on line ${c.line} before the change` : ` on line ${c.line}`;
   return el(
     "div",
     { class: "rb-card" + (c.resolved ? " resolved" : "") },
-    el("div", { class: "rb-head" }, el("span", { class: "rb-who", text: c.author }), el("span", { class: "rb-when", text: `${where} · ${ago(c.at)}${c.outdated ? " · its line has changed" : ""}${c.resolved ? " · resolved" : ""}` })),
+    el("div", { class: "rb-head" }, el("span", { class: "rb-who", text: c.author }), el("span", { class: "rb-when", text: `${where} · ${ago(c.at)}${c.outdated ? " · its line has changed" : ""}${c.resolved ? " · resolved" : ""}${self}` })),
     body(c.body),
     ...(c.replies || []).map((r) =>
       el("div", { class: "rb-reply" }, el("div", { class: "rb-head" }, el("span", { class: "rb-who", text: r.author }), el("span", { class: "rb-when", text: ago(r.at) })), body(r.body)),
@@ -905,6 +926,12 @@ function card(c) {
     el(
       "div",
       { class: "rb-actions" },
+      ...(waiting
+        ? [
+            el("button", { type: "button", class: "primary", text: "Accept", onclick: () => judge(c, "accepted") }),
+            el("button", { type: "button", text: "Dismiss", onclick: () => judge(c, "dismissed") }),
+          ]
+        : []),
       el("button", { type: "button", text: "Reply", onclick: () => startComposing({ path: c.path, side: c.side || "head", line: c.line, reply: c.id }) }),
       el("button", {
         type: "button",

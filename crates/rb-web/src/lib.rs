@@ -15,6 +15,7 @@ use kb_app::backend::Reply;
 use kb_app::remote::{Response, Transport};
 use rb_app::api::Api;
 use rb_app::model::{Action, Editor, State};
+use rb_app::terminal::{Connection, FromShell, Shell, ToShell};
 use rb_app::ui::{self, Workbench};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -34,8 +35,6 @@ pub fn start() {
         .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok());
     let review = query.as_ref().and_then(|q| q.get("r")).filter(|r| !r.is_empty());
     let file = query.as_ref().and_then(|q| q.get("f")).filter(|f| !f.is_empty());
-    // rb web says whether it was started with --terminal.
-    let terminal = query.as_ref().and_then(|q| q.get("terminal")).is_some();
 
     gpui_kit::platform::single_threaded_web()
         .with_assets(Assets)
@@ -61,7 +60,7 @@ pub fn start() {
                         workbench.listen(Box::new(events), receiver, cx);
                     }
                     workbench.use_clipboard(Arc::new(copy));
-                    workbench.send(Action::AllowTerminal(terminal), cx);
+                    workbench.use_shell(Arc::new(WebShell));
                     if let Some(review) = review {
                         workbench.send(Action::OpenReview(review), cx);
                     }
@@ -70,6 +69,20 @@ pub fn start() {
                     }
                     workbench
                 });
+                // rb web says whether it was started with --terminal.
+                let settings = workbench.clone();
+                cx.spawn(async move |cx| {
+                    let Ok(reply) = request("GET", "/api/settings".into(), None).await else {
+                        return;
+                    };
+                    let terminal = reply.status == 200
+                        && serde_json::from_slice::<serde_json::Value>(&reply.body)
+                            .ok()
+                            .and_then(|v| v["terminal"].as_bool())
+                            .unwrap_or(false);
+                    settings.update(cx, |w, cx| w.send(Action::AllowTerminal(terminal), cx));
+                })
+                .detach();
                 cx.new(|cx| gpui_kit::base::Root::new(workbench, window, cx))
             })
             .detach_and_log_err(cx);
@@ -133,6 +146,89 @@ fn request(method: &'static str, path: String, body: Option<(Vec<u8>, &'static s
             body: js_sys::Uint8Array::new(&buffer).to_vec(),
         })
     }))
+}
+
+/// The terminal's shells: rb web runs each in the review's folder and
+/// talks to it over a WebSocket, which carries the page's cookie.
+struct WebShell;
+
+impl Shell for WebShell {
+    fn open(&self, review: &str, cols: u16, rows: u16) -> Connection {
+        let (to, mut inbox) = tokio::sync::mpsc::unbounded_channel::<ToShell>();
+        let (out, from) = tokio::sync::mpsc::unbounded_channel();
+        let location = web_sys::window().map(|w| w.location());
+        let host = location.as_ref().and_then(|l| l.host().ok()).unwrap_or_default();
+        let secure = location
+            .as_ref()
+            .and_then(|l| l.protocol().ok())
+            .is_some_and(|p| p == "https:");
+        let url = format!(
+            "{}://{host}/api/terminal?r={}&cols={cols}&rows={rows}",
+            if secure { "wss" } else { "ws" },
+            String::from(js_sys::encode_uri_component(review)),
+        );
+        let ws = match web_sys::WebSocket::new(&url) {
+            Ok(ws) => ws,
+            Err(_) => {
+                let _ = out.send(FromShell::Ended(Some("couldn't reach rb web".into())));
+                return Connection { to, from };
+            }
+        };
+        ws.set_binary_type(web_sys::BinaryType::Arraybuffer);
+        let (opened, is_open) = tokio::sync::oneshot::channel::<()>();
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Some(opened)));
+        let on_open = {
+            let opened = opened.clone();
+            Closure::<dyn FnMut()>::new(move || {
+                if let Some(opened) = opened.borrow_mut().take() {
+                    let _ = opened.send(());
+                }
+            })
+        };
+        let on_message = {
+            let out = out.clone();
+            Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+                if let Ok(buffer) = event.data().dyn_into::<js_sys::ArrayBuffer>() {
+                    let _ = out.send(FromShell::Bytes(js_sys::Uint8Array::new(&buffer).to_vec()));
+                }
+            })
+        };
+        let on_close = Closure::<dyn FnMut(web_sys::CloseEvent)>::new(move |event: web_sys::CloseEvent| {
+            // Never opened: the task waiting for it ends.
+            opened.borrow_mut().take();
+            let why = (event.code() != 1000).then(|| {
+                let reason = event.reason();
+                if reason.is_empty() {
+                    "rb web closed it".to_string()
+                } else {
+                    reason
+                }
+            });
+            let _ = out.send(FromShell::Ended(why));
+        });
+        ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+        ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+        wasm_bindgen_futures::spawn_local(async move {
+            let _keep = (on_open, on_message, on_close);
+            if is_open.await.is_ok() {
+                while let Some(message) = inbox.recv().await {
+                    let sent = match message {
+                        ToShell::Bytes(bytes) => ws.send_with_u8_array(&bytes),
+                        ToShell::Resize { cols, rows } => {
+                            ws.send_with_str(&format!("{{\"cols\":{cols},\"rows\":{rows}}}"))
+                        }
+                    };
+                    if sent.is_err() {
+                        break;
+                    }
+                }
+            }
+            // The terminal went away, or the shell did.
+            let _ = ws.close();
+        });
+        Connection { to, from }
+    }
 }
 
 /// rb web's change feed: the name of each review that changed.

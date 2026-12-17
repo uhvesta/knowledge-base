@@ -1,7 +1,7 @@
 //! The editor's reducer over a fake `rb web`, step by step, with
 //! tca-rust's TestStore: what each action changes and what comes back.
 
-use rb_app::api::{Api, Side};
+use rb_app::api::{Api, Side, Verdict};
 use rb_app::fixture::Fake;
 use rb_app::model::{Action, Command, Editor, Overlay, Pick, State, Tab, score};
 use tca::TestStore;
@@ -220,7 +220,8 @@ fn replies_and_resolving_go_to_the_thread() {
     store.send(Action::Resolve(1, true), |_| {});
     store.receive_matching("Written", |a| matches!(a, Action::Written(Ok(()))), |_| {});
     store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
-    assert_eq!(store.state().open_comments(), 0);
+    // The self-review comment on another file is still open.
+    assert_eq!(store.state().open_comments(), 1);
 }
 
 #[test]
@@ -277,6 +278,39 @@ fn copying_the_prompt_says_how_many_comments_it_holds() {
     assert_eq!(
         store.state().notice.as_deref(),
         Some("Copied 1 open comment as a prompt. Paste it into your agent.")
+    );
+}
+
+#[test]
+fn a_self_review_comment_is_accepted_or_dismissed() {
+    let (fake, mut store) = open();
+    let waiting = |s: &State| {
+        let c = s.detail().unwrap().comments.iter().find(|c| c.id == 2).unwrap().clone();
+        (c.suggested, c.verdict, c.pulled())
+    };
+    assert_eq!(waiting(store.state()), (true, None, false));
+    store.send(Action::Judge(2, Some(Verdict::Accepted)), |_| {});
+    store.receive_matching("Written", |a| matches!(a, Action::Written(Ok(()))), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    assert_eq!(waiting(store.state()), (true, Some(Verdict::Accepted), true));
+    assert!(fake.calls().contains(&"POST /api/verdict".to_string()));
+    store.send(Action::Judge(2, Some(Verdict::Dismissed)), |_| {});
+    store.receive_matching("Written", |a| matches!(a, Action::Written(Ok(()))), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    assert_eq!(waiting(store.state()), (true, Some(Verdict::Dismissed), false));
+    assert_eq!(store.state().open_comments(), 1, "dismissed folds away");
+}
+
+#[test]
+fn the_self_review_prompt_can_be_copied() {
+    let (_, mut store) = open();
+    store.send(Action::Run(Command::CopySelfReview), |s| s.self_review = true);
+    store.receive_matching("PromptLoaded", |a| matches!(a, Action::PromptLoaded(Ok(_))), |_| {});
+    assert_eq!(store.state().prompt.as_deref(), Some("Review your own change."));
+    store.send(Action::Copied, |s| s.prompt = None);
+    assert_eq!(
+        store.state().notice.as_deref(),
+        Some("Copied the self-review prompt. Paste it into your agent.")
     );
 }
 

@@ -87,6 +87,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                 .text_color(color(TEXT))
                 .child(
                     svg()
+                        .flex_none()
                         .path(kb_app::assets::icon("chevron-down"))
                         .size(px(14.))
                         .text_color(color(TEXT)),
@@ -115,6 +116,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowAbout, cx)))
                     .child(
                         svg()
+                            .flex_none()
                             .path(kb_app::assets::icon("note"))
                             .size(px(14.))
                             .text_color(color(LINK)),
@@ -181,6 +183,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                                     .when(row.folder, |d| {
                                         d.child(
                                             svg()
+                                                .flex_none()
                                                 .path(kb_app::assets::icon(if row.open {
                                                     "chevron-down"
                                                 } else {

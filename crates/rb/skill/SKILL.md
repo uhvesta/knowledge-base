@@ -5,8 +5,9 @@ description: >-
   request out in its own folder, list the files it changed that nobody has
   marked as seen, read a file as it was at the base, and mark files as seen.
   Use when the user asks to review, check out or look at a pull request, or
-  to see what a branch changed, and when they ask you to pull, fetch, read,
-  address or answer their review comments or feedback.
+  to see what a branch changed, when they ask you to pull, fetch, read,
+  address or answer their review comments or feedback, and when they ask you
+  to self-review or review your own change.
 ---
 
 # review-base (rb)
@@ -41,6 +42,8 @@ rb context add --text - --title "Summary" --as "<your name>"   # attach a note i
 rb context add --kb "<note>" | --url <url> | --file <path>    # attach a Knowledge Base note, link or file
 rb reply 3 --as "<your name>" Text of the reply
 rb resolve 3
+rb review --self                        # how to review your own change, as a prompt
+rb comment path/to/file:42 --self-review --as "<your name>" Text  # a self-review comment
 ```
 
 `rb pr` prints the folder: `cd` there to read and run the code. Deleted files
@@ -70,6 +73,17 @@ When the user asks for a summary or write-up of a change, attach it with
 About this review; don't attach things they didn't ask for. `rb pull` includes
 the context ahead of the comments.
 
+## Reviewing your own change
+
+When the user asks you to self-review, or to review your own work before
+they read it, run `rb review --self` (MCP: `self_review`) and follow it. Look
+for bugs, missed cases, risks and choices the user should know about, and
+leave each as a comment on its line with `--self-review` (MCP: `add_comment`
+with `self_review` true). Don't change code during a self-review, and leave
+nothing that only praises or restates the code. The user accepts or dismisses
+each one, and can answer it; `rb pull` gives back the ones they accepted or
+answered, and leaves out the ones they dismissed or haven't looked at yet.
+
 ## Answering the user's comments
 
 When the user asks you to pull their comments, fetch their feedback, or
@@ -81,6 +95,8 @@ far. Then, for each one:
 - Some are questions: answer them, after reading the code. Don't change code
   to answer a question unless the comment asks for that.
 - The rest ask for a change: make it, then say what you changed.
+- A comment marked as from your self-review is one you left that the user
+  accepted or answered: act on it and on what they said.
 - Reply on the comment with `rb reply <id> --as "<your name>" ...`, so the
   answer shows on its line in their editor and in `rb web`.
 - Don't resolve them. The user resolves comments after reading your replies,

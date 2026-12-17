@@ -7,6 +7,7 @@ mod about;
 mod code;
 pub mod markdown;
 mod overlay;
+pub mod terminal;
 mod tree;
 
 use std::collections::HashMap;
@@ -19,7 +20,9 @@ use tca::{Effect, LocalStore, Reducer};
 use tokio::sync::Notify;
 
 use crate::model::{Action, Command, Editor, Overlay, Pane, State, Tab};
+use crate::terminal::Shell;
 use crate::theme::*;
+use terminal::TerminalView;
 
 actions!(
     rb,
@@ -112,6 +115,16 @@ pub fn init(mac: bool, cx: &mut App) {
         KeyBinding::new(p("enter"), SendComment, Some(COMPOSER)),
         KeyBinding::new("escape", Dismiss, Some(COMPOSER)),
     ]);
+    // In the terminal, the keys a shell needs go to the shell: Escape, and
+    // off a Mac, Ctrl with P, R, B, W and \. ⇧ with them still reaches the
+    // editor, as VS Code leaves them.
+    let mut shell_keys = vec![KeyBinding::new("escape", NoAction, Some(terminal::CONTEXT))];
+    if !mac {
+        for key in ["p", "r", "b", "w", "\\", "alt-c"] {
+            shell_keys.push(KeyBinding::new(p(key), NoAction, Some(terminal::CONTEXT)));
+        }
+    }
+    cx.bind_keys(shell_keys);
 }
 
 /// The reducer, with a nudge to draw the window again after each change.
@@ -161,6 +174,12 @@ pub struct Workbench {
     watch: Option<Box<dyn std::any::Any>>,
     /// The browser's clipboard, where GPUI's can't reach.
     clipboard: Option<Arc<dyn Fn(String)>>,
+    /// Opens the terminal's shells, when rb web allows it.
+    shell: Option<Arc<dyn Shell>>,
+    /// Each review's terminal, kept while the window is open.
+    terminals: HashMap<String, Entity<TerminalView>>,
+    /// Whether the terminal showed when last drawn, to move focus.
+    terminal_shown: bool,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -216,6 +235,9 @@ impl Workbench {
             tree_scroll: UniformListScrollHandle::new(),
             watch: None,
             clipboard: None,
+            shell: None,
+            terminals: HashMap::new(),
+            terminal_shown: false,
             _tasks: tasks,
             _subscriptions: subscriptions,
         }
@@ -253,6 +275,31 @@ impl Workbench {
 
     pub fn use_clipboard(&mut self, write: Arc<dyn Fn(String)>) {
         self.clipboard = Some(write);
+    }
+
+    /// Lets the terminal open shells.
+    pub fn use_shell(&mut self, shell: Arc<dyn Shell>) {
+        self.shell = Some(shell);
+    }
+
+    /// The review's terminal, once it has been opened.
+    pub fn terminal(&self, review: &str) -> Option<Entity<TerminalView>> {
+        self.terminals.get(review).cloned()
+    }
+
+    /// The terminal to show, if any: the review's, made the first time.
+    fn shown_terminal(&mut self, cx: &mut Context<Self>) -> Option<(String, Entity<TerminalView>)> {
+        let review = self.read(|s| (s.terminal && s.terminal_allowed).then(|| s.review.clone()).flatten())?;
+        let shell = self.shell.clone()?;
+        let view = self
+            .terminals
+            .entry(review.clone())
+            .or_insert_with(|| {
+                let review = review.clone();
+                cx.new(|cx| TerminalView::new(review, shell, cx))
+            })
+            .clone();
+        Some((review, view))
     }
 
     /// Keeps the window's own parts in step with the state: the quick
@@ -313,6 +360,15 @@ impl Workbench {
                 None => cx.write_to_clipboard(ClipboardItem::new_string(prompt)),
             }
             self.store.send(Action::Copied);
+        }
+        // The terminal: focused as it opens, and focus back as it closes.
+        let shown = self.shown_terminal(cx);
+        if shown.is_some() != self.terminal_shown {
+            self.terminal_shown = shown.is_some();
+            match shown {
+                Some((_, view)) => view.read(cx).focus.clone().focus(window, cx),
+                None => self.focus.focus(window, cx),
+            }
         }
         code::sync(self, cx);
     }
@@ -380,7 +436,15 @@ impl Workbench {
                     .min_h_0()
                     .flex()
                     .when(state.sidebar, |d| d.child(tree::view(self, state, cx)))
-                    .child(editors),
+                    .child(editors)
+                    .when_some(self.shown_terminal(cx), |d, (review, view)| {
+                        let me = cx.entity().downgrade();
+                        d.child(terminal::panel(&view, &review, move |_, cx| {
+                            if let Some(me) = me.upgrade() {
+                                me.update(cx, |this, cx| this.send(Action::ToggleTerminal, cx));
+                            }
+                        }))
+                    }),
             )
             .child(self.statusbar(state, cx))
             .when(state.overlay.is_some(), |d| d.child(overlay::view(self, state, cx)))
@@ -428,6 +492,7 @@ impl Workbench {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowReviews, cx)))
                     .child(
                         svg()
+                            .flex_none()
                             .path(kb_app::assets::icon("search"))
                             .size(px(13.))
                             .text_color(color(MUTED)),
@@ -594,6 +659,7 @@ impl Workbench {
                             }))
                             .child(
                                 svg()
+                                    .flex_none()
                                     .path(kb_app::assets::icon("close"))
                                     .size(px(12.))
                                     .text_color(color(TEXT)),

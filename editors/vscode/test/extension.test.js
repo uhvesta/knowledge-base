@@ -234,5 +234,20 @@ test("comments show under their lines, and the editor's comment box adds, answer
   assert.strictEqual(registered.error, undefined);
   assert.strictEqual(registered.info, "Copied 2 comments as a prompt. Paste it into your agent.");
   assert.strictEqual(registered.clipboard, JSON.parse(execFileSync(RB, ["pull", "--json"], { cwd: repo, encoding: "utf8" })).prompt);
+
+  // An agent's self-review comment waits for Accept or Dismiss.
+  execFileSync(RB, ["comment", "a.txt:3", "--self-review", "--as", "Claude Code", "Is three right?"], { cwd: repo });
+  await registered.commands["reviewBase.refresh"]();
+  const own = live().find((t) => t.comments[0].body.value === "Is three right?");
+  assert.strictEqual(own.contextValue, "rbSuggested");
+  assert.strictEqual(own.label, "Self-review: waiting for you");
+  await registered.commands["reviewBase.accept"](own);
+  const accepted = live().find((t) => t.comments[0].body.value === "Is three right?");
+  assert.strictEqual(accepted.contextValue, "rbOpen");
+  assert.strictEqual(accepted.label, "Self-review: accepted");
+  assert.match(JSON.parse(execFileSync(RB, ["pull", "--json"], { cwd: repo, encoding: "utf8" })).prompt, /Is three right\?/);
+  await registered.commands["reviewBase.copySelfReview"]();
+  assert.strictEqual(registered.error, undefined);
+  assert.match(registered.clipboard, /^Review your own change/);
   fs.rmSync(work, { recursive: true, force: true });
 });

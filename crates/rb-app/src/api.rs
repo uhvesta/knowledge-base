@@ -116,11 +116,27 @@ pub struct Comment {
     pub at: u64,
     pub resolved: bool,
     pub replies: Vec<Answer>,
+    /// An agent left it on its own change, in a self-review.
+    pub suggested: bool,
+    /// What the reviewer made of a self-review comment.
+    pub verdict: Option<Verdict>,
     /// The lines it was on are gone.
     pub outdated: bool,
 }
 
 impl Comment {
+    /// Whether `rb pull` gives it to the agent: the reviewer's own, and a
+    /// self-review comment once accepted or answered, unless dismissed.
+    pub fn pulled(&self) -> bool {
+        !self.resolved
+            && (!self.suggested
+                || match self.verdict {
+                    Some(Verdict::Accepted) => true,
+                    Some(Verdict::Dismissed) => false,
+                    None => self.replies.iter().any(|r| r.author != self.author),
+                })
+    }
+
     pub fn first(&self) -> u32 {
         self.from.unwrap_or(self.line).min(self.line)
     }
@@ -198,6 +214,23 @@ impl Detail {
     }
 }
 
+/// The reviewer's call on a comment from a self-review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    Accepted,
+    Dismissed,
+}
+
+impl Verdict {
+    fn name(self) -> &'static str {
+        match self {
+            Verdict::Accepted => "accepted",
+            Verdict::Dismissed => "dismissed",
+        }
+    }
+}
+
 /// A new comment, a reply or a resolve, as the page sends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Write {
@@ -215,6 +248,10 @@ pub enum Write {
     Resolve {
         id: u64,
         resolved: bool,
+    },
+    Judge {
+        id: u64,
+        verdict: Option<Verdict>,
     },
     Clear {
         paths: Vec<String>,
@@ -253,6 +290,10 @@ impl Write {
             Write::Resolve { id, resolved } => (
                 "/api/resolve",
                 json!({ "review": review, "id": id, "resolved": resolved }),
+            ),
+            Write::Judge { id, verdict } => (
+                "/api/verdict",
+                json!({ "review": review, "id": id, "verdict": verdict.map(Verdict::name) }),
             ),
             Write::Clear { paths, undo } => ("/api/clear", json!({ "review": review, "paths": paths, "undo": undo })),
             Write::AddContext {
@@ -314,6 +355,12 @@ impl Api {
 
     pub fn prompt(&self, review: &str) -> Reply<String> {
         let reply = self.get::<Value>(format!("/api/prompt?r={}", encode(review)));
+        Box::pin(async move { Ok(reply.await?["prompt"].as_str().unwrap_or_default().to_string()) })
+    }
+
+    /// The prompt that asks an agent to review its own change.
+    pub fn self_review(&self, review: &str) -> Reply<String> {
+        let reply = self.get::<Value>(format!("/api/self-review?r={}", encode(review)));
         Box::pin(async move { Ok(reply.await?["prompt"].as_str().unwrap_or_default().to_string()) })
     }
 

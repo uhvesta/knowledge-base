@@ -174,6 +174,42 @@ enum Command {
         /// Who it's from; git's user.name by default.
         #[arg(long = "as", value_name = "NAME")]
         author: Option<String>,
+        /// It's an agent's comment on its own change. The reviewer accepts
+        /// or dismisses it, and `rb pull` gives it back only once they
+        /// accept it or answer it.
+        #[arg(long)]
+        self_review: bool,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// Print a prompt that asks an agent to review its own change and leave
+    /// what it finds as comments, for you to accept or dismiss.
+    Review {
+        /// The agent reviews its own change: the only kind there is so far.
+        #[arg(long = "self", required = true)]
+        own: bool,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// Accept comments an agent left in a self-review, so `rb pull` gives
+    /// them back to it to act on.
+    Accept {
+        #[arg(required = true)]
+        ids: Vec<u64>,
+        /// Take the call back.
+        #[arg(long)]
+        undo: bool,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// Dismiss comments an agent left in a self-review: they fold away and
+    /// stay out of `rb pull`.
+    Dismiss {
+        #[arg(required = true)]
+        ids: Vec<u64>,
+        /// Take the call back.
+        #[arg(long)]
+        undo: bool,
         #[arg(long, value_name = "REVIEW")]
         r#in: Option<String>,
     },
@@ -392,6 +428,8 @@ fn run(cli: Cli) -> Result<(), Error> {
     let mut say = |text: String| {
         let _ = writeln!(out, "{text}");
     };
+    // Accept and dismiss differ only in the call they make.
+    let accepting = matches!(cli.command, Command::Accept { .. });
     match cli.command {
         Command::Pr {
             pr,
@@ -505,6 +543,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             text,
             base,
             author,
+            self_review,
             r#in,
         } => {
             let (path, from, line) = at
@@ -536,6 +575,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                     side: if base { store::Side::Base } else { store::Side::Head },
                     author,
                     body: words(text)?,
+                    suggested: self_review,
                 },
             )?;
             store.save(&state)?;
@@ -642,7 +682,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                     "review": review.name,
                     "folder": review.path,
                     "prompt": text,
-                    "comments": comments::list(review, false),
+                    "comments": comments::pulled(review),
                 })));
             } else {
                 say(text.trim_end().to_string());
@@ -664,6 +704,12 @@ fn run(cli: Cli) -> Result<(), Error> {
                     }
                     if c["outdated"] == true {
                         marks.push("its line changed");
+                    }
+                    match c["verdict"].as_str() {
+                        Some("accepted") => marks.push("self-review, accepted"),
+                        Some("dismissed") => marks.push("self-review, dismissed"),
+                        _ if c["suggested"] == true => marks.push("self-review, waiting for you"),
+                        _ => {}
                     }
                     let marks = if marks.is_empty() {
                         String::new()
@@ -689,6 +735,38 @@ fn run(cli: Cli) -> Result<(), Error> {
                         ));
                     }
                 }
+            }
+        }
+        Command::Review { own: _, r#in } => {
+            let i = pick(&state, r#in.as_deref(), &here)?;
+            let review = &state.reviews[i];
+            let text = comments::self_review_prompt(review);
+            if cli.json {
+                say(pretty(
+                    &json!({ "review": review.name, "folder": review.path, "prompt": text }),
+                ));
+            } else {
+                say(text.trim_end().to_string());
+            }
+        }
+        Command::Accept { ids, undo, r#in } | Command::Dismiss { ids, undo, r#in } => {
+            let i = pick(&state, r#in.as_deref(), &here)?;
+            let verdict = match (undo, accepting) {
+                (true, _) => None,
+                (false, true) => Some(store::Verdict::Accepted),
+                (false, false) => Some(store::Verdict::Dismissed),
+            };
+            let count = comments::judge(&mut state, i, &ids, verdict)?;
+            store.save(&state)?;
+            if cli.json {
+                say(pretty(&json!({ "verdict": verdict, "count": count })));
+            } else {
+                let what = plural_comments(count);
+                say(match verdict {
+                    None => format!("Took back the call on {what}."),
+                    Some(store::Verdict::Accepted) => format!("Accepted {what}. `rb pull` gives them to the agent."),
+                    Some(store::Verdict::Dismissed) => format!("Dismissed {what}."),
+                });
             }
         }
         Command::Resolve { ids, undo, r#in } => {

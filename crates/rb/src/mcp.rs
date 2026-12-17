@@ -251,6 +251,7 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                             side,
                             author: author(),
                             body,
+                            suggested: args.get("self_review").and_then(Value::as_bool).unwrap_or(false),
                         },
                     )?
                 }
@@ -301,7 +302,16 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                 "review": review.name,
                 "folder": review.path,
                 "prompt": comments::prompt(review),
-                "comments": comments::list(review, false),
+                "comments": comments::pulled(review),
+            }))
+        }
+        "self_review" => {
+            let i = state.find(&need(args, "review")?)?;
+            let review = &state.reviews[i];
+            Ok(json!({
+                "review": review.name,
+                "folder": review.path,
+                "prompt": comments::self_review_prompt(review),
             }))
         }
         "resolve_comment" => {
@@ -395,7 +405,8 @@ fn tools() -> Value {
                 "end_line": { "type": "integer", "minimum": 1, "description": "The last line, for a comment on several lines." },
                 "side": { "type": "string", "enum": ["head", "base"], "description": "base for a line the change removed, counted in base_file's text. Default head." },
                 "body": { "type": "string", "description": "The comment, in Markdown." },
-                "reply_to": { "type": "integer", "description": "A comment's id, to reply to it instead." }
+                "reply_to": { "type": "integer", "description": "A comment's id, to reply to it instead." },
+                "self_review": { "type": "boolean", "description": "true when you're reviewing your own change: the person accepts or dismisses the comment, and pull_comments gives it back once they accept or answer it." }
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
         },
@@ -443,6 +454,15 @@ fn tools() -> Value {
             "name": "pull_comments",
             "title": "Pull the comments to answer",
             "description": "Use this when the person asks you to pull, fetch or address their review comments or feedback. Returns the open comments with the code around each and what to do: answer the questions, make the changes asked for, and reply on every comment with add_comment and reply_to. Don't resolve them unless the person asks; they resolve them after reading your replies.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review
+            }},
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "self_review",
+            "title": "Review your own change",
+            "description": "Use this when the person asks you to review your own work, self-review, or check your change before they read it. Returns what to look for and how to leave each finding as a comment with add_comment and self_review set to true. Don't change code during a self-review.",
             "inputSchema": { "type": "object", "required": ["review"], "properties": {
                 "review": review
             }},

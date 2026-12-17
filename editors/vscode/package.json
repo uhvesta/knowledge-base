@@ -33,7 +33,10 @@
       { "command": "reviewBase.comment", "title": "Comment", "category": "Review" },
       { "command": "reviewBase.resolve", "title": "Resolve", "category": "Review", "icon": "$(check)" },
       { "command": "reviewBase.reopen", "title": "Open Again", "category": "Review", "icon": "$(discard)" },
-      { "command": "reviewBase.copyPrompt", "title": "Copy Comments as Prompt", "category": "Review", "icon": "$(copy)" }
+      { "command": "reviewBase.copyPrompt", "title": "Copy Comments as Prompt", "category": "Review", "icon": "$(copy)" },
+      { "command": "reviewBase.copySelfReview", "title": "Copy Self-Review Prompt", "category": "Review" },
+      { "command": "reviewBase.accept", "title": "Accept", "category": "Review", "icon": "$(thumbsup)" },
+      { "command": "reviewBase.dismiss", "title": "Dismiss", "category": "Review", "icon": "$(close)" }
     ],
     "menus": {
       "explorer/context": [
@@ -58,12 +61,16 @@
       ],
       "comments/commentThread/title": [
         { "command": "reviewBase.resolve", "when": "commentController == reviewBase && commentThread == rbOpen", "group": "inline" },
-        { "command": "reviewBase.reopen", "when": "commentController == reviewBase && commentThread == rbResolved", "group": "inline" }
+        { "command": "reviewBase.reopen", "when": "commentController == reviewBase && commentThread == rbResolved", "group": "inline" },
+        { "command": "reviewBase.accept", "when": "commentController == reviewBase && commentThread == rbSuggested", "group": "inline@1" },
+        { "command": "reviewBase.dismiss", "when": "commentController == reviewBase && commentThread == rbSuggested", "group": "inline@2" }
       ],
       "commandPalette": [
         { "command": "reviewBase.comment", "when": "false" },
         { "command": "reviewBase.resolve", "when": "false" },
-        { "command": "reviewBase.reopen", "when": "false" }
+        { "command": "reviewBase.reopen", "when": "false" },
+        { "command": "reviewBase.accept", "when": "false" },
+        { "command": "reviewBase.dismiss", "when": "false" }
       ]
     },
     "colors": [

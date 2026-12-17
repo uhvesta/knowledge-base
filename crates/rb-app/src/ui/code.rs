@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Shown, Workbench, ago, markdown};
-use crate::api::{Change, Comment, Side, Status};
+use crate::api::{Change, Comment, Side, Status, Verdict};
 use crate::model::{Action, Composer, State, Tab, Text};
 use crate::theme::*;
 
@@ -438,7 +438,26 @@ fn thread(
                 .text_size(px(11.5))
                 .text_color(color(MUTED))
                 .child(format!("{} · {}", comment.path, comment.place()))
-                .when(comment.outdated, |d| d.child("· outdated")),
+                .when(comment.outdated, |d| d.child("· outdated"))
+                .when(comment.suggested, |d| {
+                    let (label, tone) = match comment.verdict {
+                        Some(Verdict::Accepted) => ("Self-review · accepted", ADDED),
+                        Some(Verdict::Dismissed) => ("Self-review · dismissed", FAINT),
+                        None => ("Self-review · waiting for you", MODIFIED),
+                    };
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("verdict-{id}")))
+                            .test_support()
+                            .aria_label(label)
+                            .ml_auto()
+                            .px(px(6.))
+                            .rounded(px(3.))
+                            .bg(alpha(tone, 0.16))
+                            .text_color(color(tone))
+                            .child(label),
+                    )
+                }),
         )
         .child(message_bubble(
             format!("comment-{id}"),
@@ -455,6 +474,26 @@ fn thread(
         )
         .map(|d| match replying {
             Some((composer, Some(field))) => d.child(composer_card(composer, &field, Some(id), workbench.clone())),
+            _ if comment.suggested && comment.verdict.is_none() => d.child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(primary_button(
+                        format!("accept-{id}"),
+                        "Accept",
+                        send(Action::Judge(id, Some(Verdict::Accepted))),
+                    ))
+                    .child(button(
+                        format!("dismiss-{id}"),
+                        "Dismiss",
+                        send(Action::Judge(id, Some(Verdict::Dismissed))),
+                    ))
+                    .child(button(
+                        format!("reply-button-{id}"),
+                        "Reply",
+                        send(Action::StartReply(id)),
+                    )),
+            ),
             _ => d.child(
                 div()
                     .flex()
@@ -468,7 +507,14 @@ fn thread(
                         format!("resolve-{id}"),
                         "Resolve",
                         send(Action::Resolve(id, true)),
-                    )),
+                    ))
+                    .when(comment.suggested, |d| {
+                        d.child(button(
+                            format!("undo-verdict-{id}"),
+                            "Undo Accept",
+                            send(Action::Judge(id, None)),
+                        ))
+                    }),
             ),
         })
 }

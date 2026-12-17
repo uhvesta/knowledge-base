@@ -1,13 +1,14 @@
 // rb web --next, the new editor built with GPUI, in a real Chrome: it
 // draws its window, reads the review through rb web's API and shows a new
-// comment by itself. Saves screenshots in $OUT.
+// comment by itself, and with --terminal opens a shell in the review's
+// folder. Saves screenshots in $OUT.
 //
 //   RB=target/debug/rb CHROME=/usr/bin/google-chrome OUT=target/rb-web node crates/rb/web/test/next.mjs
 //
 // rb has to be built with RB_WEB_DIST=target/web-rb (scripts/build-web.sh).
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import assert from "node:assert/strict";
@@ -58,7 +59,7 @@ git("commit", "-q", "-m", "auth");
 run("local", "--base", "main");
 run("comment", "src/server.rs:7", "--as", "Claude Code", "Eight workers matches the box this runs on.");
 
-const web = spawn(rb, ["web", "--next", "--port", "0", "--no-open", "--json"], {
+const web = spawn(rb, ["web", "--next", "--terminal", "--port", "0", "--no-open", "--json"], {
   cwd: repo,
   env,
   stdio: ["pipe", "pipe", "inherit"],
@@ -119,10 +120,27 @@ try {
   await page.keyboard.up("Control");
   await new Promise((r) => setTimeout(r, 1000));
   await page.screenshot({ path: join(out, "next-02-command-palette.png") });
+  await page.keyboard.press("Escape");
+  await new Promise((r) => setTimeout(r, 500));
 
-  const real = errors.filter((e) => !/favicon/.test(e));
+  // ⌃` opens a shell on the right, in the review's folder.
+  await page.keyboard.down("Control");
+  await page.keyboard.press("Backquote");
+  await page.keyboard.up("Control");
+  await new Promise((r) => setTimeout(r, 2000));
+  await page.keyboard.type("echo from-the-terminal > made-here.txt; ls src", { delay: 20 });
+  await page.keyboard.press("Enter");
+  const made = join(repo, "made-here.txt");
+  await until("the shell to run the command", () => existsSync(made), 20000);
+  assert.equal(readFileSync(made, "utf8").trim(), "from-the-terminal");
+  await new Promise((r) => setTimeout(r, 1000));
+  await page.screenshot({ path: join(out, "next-03-terminal.png") });
+
+  // gpui skips an icon whose box is empty for a frame and says so; that
+  // draws nothing wrong.
+  const real = errors.filter((e) => !/favicon|can't render at a zero size/.test(e));
   assert.deepEqual(real, [], "no errors in the page");
-  console.log("rb web --next: opened the review, read its files and followed a new comment.");
+  console.log("rb web --next: opened the review, read its files, followed a new comment and ran a shell in the review's folder.");
 } finally {
   await browser.close();
   web.kill();

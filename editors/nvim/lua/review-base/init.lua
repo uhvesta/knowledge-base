@@ -177,7 +177,12 @@ function M.draw(buf)
           })
         end
       end
-      add(("#%d %s:"):format(c.id, c.author), c.body)
+      local lead = ("#%d %s:"):format(c.id, c.author)
+      if c.suggested == true then
+        local verdict = c.verdict or "waiting for you, :Rb accept or :Rb dismiss"
+        lead = ("#%d %s (self-review, %s):"):format(c.id, c.author, verdict)
+      end
+      add(lead, c.body)
       for _, r in ipairs(c.replies or {}) do
         add("  " .. r.author .. ":", r.body)
       end
@@ -501,6 +506,20 @@ function M.command(opts)
       table.insert(cmd, "--undo")
     end
     run(vim.list_extend(cmd, args))
+  elseif sub == "accept" or sub == "dismiss" then
+    if #args == 0 then
+      return notify("Which comment? :Rb " .. sub .. " 3", vim.log.levels.WARN)
+    end
+    run(vim.list_extend({ sub }, args))
+  elseif sub == "self-review" then
+    run({ "review", "--self" }, function(stdout)
+      vim.fn.setreg('"', stdout)
+      local where = "the \" register"
+      if vim.fn.has("clipboard") == 1 and pcall(vim.fn.setreg, "+", stdout) then
+        where = "the clipboard"
+      end
+      notify("Copied the self-review prompt to " .. where .. ". Paste it into your agent.")
+    end)
   elseif sub == "pull" then
     M.pull()
   elseif sub == "comments" then
@@ -520,7 +539,7 @@ function M.command(opts)
     end)
   else
     notify(
-      "Rb doesn't know " .. sub .. ". Try pr, local, status, clear, undo, diff, ls, rm, comment, comments, reply, resolve, pull.",
+      "Rb doesn't know " .. sub .. ". Try pr, local, status, clear, undo, diff, ls, rm, comment, comments, reply, resolve, accept, dismiss, self-review, pull.",
       vim.log.levels.WARN
     )
   end
