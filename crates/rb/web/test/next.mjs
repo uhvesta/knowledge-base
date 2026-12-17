@@ -99,7 +99,8 @@ try {
   await page.waitForFunction(() => !document.getElementById("loading"), { timeout: 60000 });
   // It opens the review, then its first change, both sides.
   await until("the review", () => asked.some((a) => a.startsWith("/api/review?r=")));
-  await until("a file", () => asked.some((a) => a.startsWith("/api/file?") && a.includes("side=base")));
+  // The first change here is a new file, so only its new side.
+  await until("a file", () => asked.some((a) => a.startsWith("/api/file?r=widgets&p=src/auth.rs")));
   await new Promise((r) => setTimeout(r, 1500));
   await page.screenshot({ path: join(out, "next-01-opens-the-review.png") });
 
