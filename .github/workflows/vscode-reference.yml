@@ -1,0 +1,39 @@
+name: VS Code reference
+
+# Screenshots of real VS Code (code-server) on the review rb-app's snapshots
+# show, at the same size, for matching rb web's look by eye.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [crates/rb/web/test/vscode-reference.mjs, .github/workflows/vscode-reference.yml]
+
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix crates/rb/web
+      - name: code-server 4.151.0
+        run: |
+          curl -sSfL -o cs.tgz https://github.com/coder/code-server/releases/download/v4.151.0/code-server-4.151.0-linux-amd64.tar.gz
+          echo "91df6a8166151ff511b353a9e6b55eb07ac510c72f22d1ec2b6283e97a3bdd1a  cs.tgz" | sha256sum -c
+          mkdir cs && tar -xzf cs.tgz -C cs --strip-components 1
+      - run: CODE_SERVER=$PWD/cs/bin/code-server CHROME=$(command -v google-chrome) OUT=$PWD/target/rb-web node crates/rb/web/test/vscode-reference.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vscode-reference
+          path: target/rb-web
+      - name: The screenshots, as text, for reading from the log
+        if: always()
+        run: |
+          shopt -s nullglob
+          for f in target/rb-web/*.png; do
+            echo "::group::$(basename "$f")"
+            base64 -w 60000 "$f" | sed "s|^|SCREEN $(basename "$f") |"
+            echo "::endgroup::"
+          done
