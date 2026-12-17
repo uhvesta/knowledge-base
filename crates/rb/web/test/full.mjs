@@ -163,9 +163,19 @@ try {
   await optional("docs", () => listed("guide.md"));
   await shot("explorer-coloured-by-rb");
 
-  await item("lib.rs");
+  // Open lib.rs the way a person would: Go to File.
+  await keys("Control", "p");
+  await page.waitForSelector(".quick-input-widget input", { visible: true, timeout: 10000 });
+  await page.keyboard.type("src/lib.rs", { delay: 20 });
+  await new Promise((r) => setTimeout(r, 1500));
+  await page.keyboard.press("Enter");
   // The agent's comment shows on its line, from the rb extension.
-  await page.waitForFunction(() => document.body.innerText.includes("Eight matches the box this runs on."), { timeout: 60000 });
+  try {
+    await page.waitForFunction(() => document.body.innerText.includes("Eight matches the box this runs on."), { timeout: 60000 });
+  } catch (err) {
+    await shot("comment-missing");
+    throw err;
+  }
   await shot("a-comment-on-its-line");
 
   await optional("diff", async () => {
