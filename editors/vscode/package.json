@@ -12,6 +12,13 @@
   "main": "./extension.js",
   "extensionKind": ["workspace"],
   "activationEvents": ["onStartupFinished"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "review-base only reads the files and asks rb about them, so it works in Restricted Mode too, where a folder's own settings can't choose which rb it runs.",
+      "restrictedConfigurations": ["reviewBase.rbPath"]
+    }
+  },
   "contributes": {
     "commands": [
       { "command": "reviewBase.checkoutPr", "title": "Check Out Pull Request…", "category": "Review", "icon": "$(git-pull-request)" },
@@ -67,7 +74,7 @@
     "configuration": {
       "title": "review-base",
       "properties": {
-        "reviewBase.rbPath": { "type": "string", "default": "rb", "description": "The rb command, if it isn't on PATH." },
+        "reviewBase.rbPath": { "type": "string", "default": "rb", "scope": "machine", "description": "The rb command, if it isn't on PATH." },
         "reviewBase.refreshSeconds": { "type": "number", "default": 10, "description": "How often to look for changes, besides on save. 0 turns it off." }
       }
     }

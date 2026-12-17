@@ -105,8 +105,19 @@ try {
     timeout: 60000,
   });
   await shot("explorer");
-  await page.evaluate(() => [...document.querySelectorAll(".explorer-item")].find((n) => n.textContent.includes("src"))?.click());
-  await shot("src-open");
+  // Reviewing someone's code, you'd keep the folder in Restricted Mode, and
+  // the rb extension still works there.
+  const untrusted = await page.waitForFunction(
+    () => [...document.querySelectorAll(".monaco-dialog-box button, .dialog-buttons a, .dialog-buttons button")].find((b) => /don't trust/i.test(b.textContent)),
+    { timeout: 30000 },
+  ).catch(() => null);
+  if (untrusted) await untrusted.asElement()?.click();
+  await page.evaluate(() => [...document.querySelectorAll(".explorer-item")].find((n) => n.textContent.trim() === "src")?.click());
+  await page.waitForFunction(() => [...document.querySelectorAll(".explorer-item")].some((n) => n.textContent.trim() === "lib.rs"), { timeout: 30000 });
+  await page.evaluate(() => [...document.querySelectorAll(".explorer-item")].find((n) => n.textContent.trim() === "lib.rs").click());
+  // The agent's comment shows on its line, from the rb extension.
+  await page.waitForFunction(() => document.body.innerText.includes("Eight matches the box this runs on."), { timeout: 60000 });
+  await shot("a-comment-from-rb-in-restricted-mode");
 
   // Now the plain address works, from the cookie.
   const again = await page.goto(ready.url.replace(/\?.*/, "") + `?folder=${encodeURIComponent(repo)}`, { waitUntil: "load" });
