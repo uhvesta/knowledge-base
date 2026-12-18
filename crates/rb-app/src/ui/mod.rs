@@ -4,10 +4,11 @@
 //! between open editors, and the title bar switches reviews.
 
 mod about;
-mod code;
+pub mod code;
 pub mod icons;
 pub mod markdown;
 mod overlay;
+mod pr;
 mod pull;
 mod seti;
 pub mod terminal;
@@ -22,7 +23,7 @@ use gpui_kit::*;
 use tca::{Effect, LocalStore, Reducer};
 use tokio::sync::Notify;
 
-use crate::model::{Action, Command, Editor, Overlay, Pane, State, Tab, View};
+use crate::model::{Action, Command, Editor, Overlay, Pane, Panel, State, Tab, View};
 use crate::terminal::Shell;
 use crate::theme::*;
 use terminal::TerminalView;
@@ -47,7 +48,9 @@ actions!(
         CopyPrompt,
         Find,
         FindNext,
-        FindPrevious
+        FindPrevious,
+        Definition,
+        Callers
     ]
 );
 
@@ -138,6 +141,8 @@ pub fn init(mac: bool, cx: &mut App) {
         KeyBinding::new(p("g"), FindNext, Some(WORKBENCH)),
         KeyBinding::new(p("shift-g"), FindPrevious, Some(WORKBENCH)),
         KeyBinding::new("escape", Dismiss, Some(FIND)),
+        KeyBinding::new("f12", Definition, Some(WORKBENCH)),
+        KeyBinding::new("shift-f12", Callers, Some(WORKBENCH)),
     ]);
     // In the terminal, the keys a shell needs go to the shell: Escape, and
     // off a Mac, Ctrl with P, R, B, W and \. ⇧ with them still reaches the
@@ -177,7 +182,7 @@ struct Shown {
     state: Entity<DiffState>,
 }
 
-use gpui_kit::component::diff::DiffState;
+use gpui_kit::component::diff::{DiffLinePosition, DiffSide, DiffState};
 
 /// The comment being written, and its field.
 struct ComposerField {
@@ -205,12 +210,19 @@ pub struct Workbench {
     find_shown: bool,
     /// The match the focused editor last scrolled to.
     found: Option<Found>,
+    /// The name under the pointer in the editor, and whether its card
+    /// shows yet.
+    hover: Option<code::Hover>,
+    _hover_wait: Option<Task<()>>,
+    /// The last go to definition the editor scrolled for.
+    went: u64,
     /// What the quick input showed when last drawn, to clear its field.
     overlay_kind: Option<std::mem::Discriminant<Overlay>>,
     composer: Option<ComposerField>,
     /// Each pane's open file, by pane and path.
     diffs: HashMap<(usize, String), Shown>,
     tree_scroll: UniformListScrollHandle,
+    pull_tree_scroll: UniformListScrollHandle,
     /// The pull request view's page.
     pull_scroll: ScrollHandle,
     /// Files changed, as one list of rows, and the rows it last drew.
@@ -239,6 +251,8 @@ pub struct Workbench {
     clipboard: Option<Arc<dyn Fn(String)>>,
     /// Puts an address in the browser's bar, and the address it shows.
     router: Option<(Go, String)>,
+    /// Opens an address in a new browser tab.
+    new_tab: Option<Go>,
     /// Opens the terminal's shells, when rb web allows it.
     shell: Option<Arc<dyn Shell>>,
     /// Each review's terminal, kept while the window is open.
@@ -321,10 +335,14 @@ impl Workbench {
             find,
             find_shown: false,
             found: None,
+            hover: None,
+            _hover_wait: None,
+            went: 0,
             overlay_kind: None,
             composer: None,
             diffs: HashMap::new(),
             tree_scroll: UniformListScrollHandle::new(),
+            pull_tree_scroll: UniformListScrollHandle::new(),
             pull_scroll: ScrollHandle::new(),
             // Little more than what shows is laid out, since every frame of a
             // scroll lays all of it out again. The rows just above the top are,
@@ -341,6 +359,7 @@ impl Workbench {
             watch: None,
             clipboard: None,
             router: None,
+            new_tab: None,
             shell: None,
             terminals: HashMap::new(),
             terminal_shown: false,
@@ -384,6 +403,11 @@ impl Workbench {
         &self.pull_scroll
     }
 
+    /// The name under the pointer in an editor, and whether its card shows.
+    pub fn hovered_word(&self) -> Option<(&str, bool)> {
+        self.hover.as_ref().map(|h| (h.word.as_str(), h.card))
+    }
+
     /// Files changed's page, one row at a time.
     pub fn files_list(&self) -> &ListState {
         &self.files_list
@@ -393,6 +417,12 @@ impl Workbench {
     /// the address it shows.
     pub fn use_router(&mut self, go: Go, at: String) {
         self.router = Some((go, at));
+    }
+
+    /// Lets `>` open pull request mode in a new browser tab. Without it,
+    /// `>` opens it here, as `.` does.
+    pub fn use_new_tab(&mut self, open: Go) {
+        self.new_tab = Some(open);
     }
 
     /// The browser went back or forward to an address.
@@ -503,6 +533,14 @@ impl Workbench {
                 go(at);
             }
         }
+        // An address for a new browser tab.
+        if let Some(address) = self.read(|s| s.new_tab.clone()) {
+            self.store.send(Action::TabOpened);
+            match &self.new_tab {
+                Some(open) => open(address),
+                None => self.store.send(Action::OpenPullMode(false)),
+            }
+        }
         // The prompt, onto the clipboard.
         if let Some(prompt) = self.read(|s| s.prompt.clone()) {
             match &self.clipboard {
@@ -521,6 +559,7 @@ impl Workbench {
             }
         }
         code::sync(self, cx);
+        self.go_to_line(cx);
         // The find bar: focused as it opens, and the editor shows the match.
         let find = self.read(|s| s.find.clone());
         if find.is_some() != self.find_shown {
@@ -571,6 +610,61 @@ impl Workbench {
         if let Some((position, _)) = matches.get(code::current(at, matches.len())) {
             let position = position.clone();
             state.update(cx, |s, cx| s.scroll_to_line(position, cx));
+        }
+    }
+
+    /// Scrolls the focused editor to the line a go to definition went to,
+    /// once its file is read.
+    fn go_to_line(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.read(|s| s.goto.clone().map(|g| (s.focused, g)));
+        let Some((pane, (path, line, jump))) = wanted else {
+            return;
+        };
+        if jump == self.went {
+            return;
+        }
+        let Some(shown) = self.diffs.get(&(pane, path.clone())) else {
+            return;
+        };
+        self.went = jump;
+        let position = DiffLinePosition::new(path, DiffSide::Modified, line as usize);
+        shown.state.update(cx, |s, cx| s.scroll_to_line(position, cx));
+    }
+
+    /// The pointer moved over the editor's text: a name defined in the
+    /// checkout lights up as a link while ⌘ (Ctrl) is down, and its card
+    /// shows once the pointer rests.
+    pub(crate) fn hovered(&mut self, hover: Option<code::Hover>, cx: &mut Context<Self>) {
+        let same = match (&self.hover, &hover) {
+            (Some(a), Some(b)) => a.same_word(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            if let (Some(now), Some(new)) = (&mut self.hover, hover)
+                && now.link != new.link
+            {
+                now.link = new.link;
+                cx.notify();
+            }
+            return;
+        }
+        self.hover = hover;
+        self._hover_wait = None;
+        cx.notify();
+        if self.hover.is_some() {
+            self._hover_wait = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(450))
+                    .await;
+                this.update(cx, |this, cx| {
+                    if let Some(hover) = &mut this.hover {
+                        hover.card = true;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
         }
     }
 
@@ -625,6 +719,42 @@ impl Workbench {
             .on_action(cx.listener(Self::on_action::<Choose>(Action::Choose)))
             .on_action(cx.listener(Self::on_action::<SendComment>(Action::Send)))
             .on_action(cx.listener(Self::on_action::<CopyPrompt>(Action::Run(Command::CopyPrompt))))
+            // F12 and Shift-F12 act on the name last clicked, as VS Code's
+            // act on the one the cursor is in.
+            .on_action(
+                cx.listener(|this, _: &Definition, _, cx| match this.read(|s| s.highlight.clone()) {
+                    Some(word) => this.send(Action::GoToDefinition(word), cx),
+                    None => this.send(Action::Notice("Click a name, then press F12.".into()), cx),
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &Callers, _, cx| match this.read(|s| s.highlight.clone()) {
+                    Some(word) => this.send(Action::ShowCallers(word), cx),
+                    None => this.send(Action::Notice("Click a name, then press Shift-F12.".into()), cx),
+                }),
+            )
+            // `.` on the GitHub view opens the editor in pull request mode,
+            // and `>` does in a new tab, as on GitHub. Only while nothing
+            // that takes typing has focus, so `.` still types in a field.
+            .when(state.view != View::Editor && state.review.is_some(), |d| {
+                d.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    let keys = &event.keystroke;
+                    if !this.focus.is_focused(window)
+                        || keys.modifiers.control
+                        || keys.modifiers.platform
+                        || keys.modifiers.alt
+                    {
+                        return;
+                    }
+                    let new_tab = match (keys.key.as_str(), keys.key_char.as_deref(), keys.modifiers.shift) {
+                        (_, Some(">"), _) | (">", _, _) | (".", _, true) => true,
+                        (".", _, false) | (_, Some("."), _) => false,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    this.send(Action::OpenPullMode(new_tab), cx);
+                }))
+            })
             .relative()
             .size_full()
             .flex()
@@ -678,7 +808,10 @@ impl Workbench {
                         .child(self.activitybar(state, cx))
                         .when(state.sidebar, |d| {
                             d.child(div().w(px(1.)).h_full().bg(color(CARD_BORDER)))
-                                .child(tree::view(self, state, cx))
+                                .map(|d| match state.panel {
+                                    Panel::Explorer => d.child(tree::view(self, state, cx).into_any_element()),
+                                    Panel::Pull => d.child(pr::view(self, state, cx).into_any_element()),
+                                })
                         }),
                 )
                 .child(editors)
@@ -814,13 +947,29 @@ impl Workbench {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowCommands, cx))),
             )
             .child(
-                item("activity-explorer", "Explorer", "files", state.sidebar)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ToggleSidebar, cx))),
+                item(
+                    "activity-explorer",
+                    "Explorer",
+                    "files",
+                    pr::shows(state, Panel::Explorer),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowPanel(Panel::Explorer), cx))),
             )
             .child(
                 item("activity-search", "Go to File", "search", false)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowFiles, cx))),
             )
+            .when(state.detail().is_some(), |d| {
+                d.child(
+                    item(
+                        "activity-pull",
+                        "Pull Request",
+                        "git-pull-request",
+                        pr::shows(state, Panel::Pull),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowPanel(Panel::Pull), cx))),
+                )
+            })
     }
 
     fn statusbar(&self, state: &State, cx: &mut Context<Self>) -> impl IntoElement {

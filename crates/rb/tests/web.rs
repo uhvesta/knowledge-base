@@ -28,6 +28,9 @@ impl World {
             .env("HOME", self.root.join("home"))
             .env("RB_HOME", self.root.join("rb"))
             .env("RB_GITHUB_API", "off")
+            // So the editor's definitions come from rb's own scan, whether
+            // or not uh is installed here.
+            .env("RB_UH", "/nonexistent/uh")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", self.root.join("home/.gitconfig"))
             .env("GIT_AUTHOR_NAME", "Ada")
@@ -502,6 +505,31 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
         .map(|p| p.as_str().unwrap())
         .collect();
     assert_eq!(tree, ["README.md", "src/gone.rs", "src/lib.rs", "src/new.rs"]);
+    // Where things are defined, for go to definition: without uh, from a
+    // scan of the checkout.
+    let symbols = server.get("/api/symbols?r=widgets");
+    assert_eq!(symbols["source"], "scan");
+    let found: Vec<(&str, &str, u64)> = symbols["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["name"].as_str().unwrap(),
+                s["file"].as_str().unwrap(),
+                s["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("one", "src/lib.rs", 1),
+            ("two", "src/lib.rs", 2),
+            ("three", "src/lib.rs", 3),
+            ("new", "src/new.rs", 1)
+        ]
+    );
 
     assert_eq!(
         server.text("/api/file?r=widgets&p=src/lib.rs&side=head"),

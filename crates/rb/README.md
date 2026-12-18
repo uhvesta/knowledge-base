@@ -133,6 +133,15 @@ the review in rb web's pull request view, so an agent can send you straight
 to a review, a file or a line. The port is rb web's own, 7420, so links stay
 good; set `RB_WEB_URL` when you reach rb web at another address.
 
+In the pull request view, `.` opens the editor in pull request mode, as on
+GitHub: the changes as a tree with a Viewed box on each file, and Split,
+Unified, Changes only and Full file over the code (`>` opens it in a new
+tab). Clicking a name lights up everywhere it shows; F12 or ⌘-click (Ctrl
+on Linux) goes to its definition, and Shift-F12 lists who calls it. rb web
+asks [uh](https://github.com/uhvesta/uh) where things are defined when `uh`
+is on its PATH (or at `RB_UH`); without it, go to definition still works
+from a scan of the checkout, but callers need uh.
+
 `rb submit` opens a pull request in rb, not on GitHub: it reviews the branch
 you're on against its base, as `rb local` does, with a title, a Markdown
 description (`-b -` reads it from stdin) and who opened it (`--as Claude`),

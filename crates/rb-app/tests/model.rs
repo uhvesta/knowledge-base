@@ -501,3 +501,205 @@ fn copy_link_puts_the_pull_requests_link_on_the_clipboard() {
         assert_eq!(s.notice.as_deref(), Some("Copied http://localhost:7420/pull/7."));
     });
 }
+
+#[test]
+fn pull_request_mode_has_its_own_address() {
+    use rb_app::model::{Route, View};
+    let code = Route::parse("/pull/7/code", "#src/sync.rs");
+    assert_eq!(code.view, View::Editor);
+    assert_eq!(code.number, Some(7));
+    assert_eq!(code.file.as_deref(), Some("src/sync.rs"));
+    assert_eq!(code.address(), "/pull/7/code#src/sync.rs");
+    assert_eq!(Route::parse("/pull/7/code", "").address(), "/pull/7/code");
+}
+
+#[test]
+fn dot_opens_the_editor_in_pull_request_mode_on_the_file_at_hand() {
+    use rb_app::model::{Panel, View};
+    let (_, mut store) = open();
+    store.send(Action::Run(Command::OpenAsPullRequest), |_| {});
+    store.send(Action::JumpTo("src/retry.rs".into(), Some(3)), |_| {});
+    texts(&mut store, 4);
+    // `>`: the same, in a new tab, and this one stays where it is.
+    store.send(Action::OpenPullMode(true), |s| {
+        assert_eq!(s.view, View::Files);
+        assert_eq!(s.new_tab.as_deref(), Some("/pull/7/code#src/retry.rs"));
+    });
+    store.send(Action::TabOpened, |s| assert!(s.new_tab.is_none()));
+    // `.`: here.
+    store.send(Action::OpenPullMode(false), |s| {
+        assert_eq!(s.view, View::Editor);
+        assert_eq!(s.panel, Panel::Pull);
+        assert!(s.sidebar);
+        assert_eq!(s.shown_path(), Some("src/retry.rs"));
+    });
+    assert_eq!(store.state().route().address(), "/pull/7/code#src/retry.rs");
+    // The activity bar's Pull Request button hides the side bar, then the
+    // explorer's button shows the folders.
+    store.send(Action::ShowPanel(Panel::Pull), |s| assert!(!s.sidebar));
+    store.send(Action::ShowPanel(Panel::Explorer), |s| {
+        assert!(s.sidebar);
+        assert_eq!(s.panel, Panel::Explorer);
+    });
+    assert_eq!(store.state().route().address(), "/");
+}
+
+#[test]
+fn an_address_opens_pull_request_mode() {
+    use rb_app::model::{Panel, Route, View};
+    let (_, mut store) = open();
+    store.send(Action::Navigate(Route::parse("/pull/7/code", "#src/retry.rs")), |s| {
+        assert_eq!(s.view, View::Editor);
+        assert_eq!(s.panel, Panel::Pull);
+        assert_eq!(s.shown_path(), Some("src/retry.rs"));
+    });
+}
+
+#[test]
+fn the_pull_requests_tree_folds_lone_folders_and_closes_on_request() {
+    use rb_app::model::pull_rows;
+    use std::collections::BTreeSet;
+    let paths: Vec<String> = [
+        "src/lib.rs",
+        "src/copy/retry.rs",
+        "src/copy/sync.rs",
+        "docs/guide/retry.md",
+        "Cargo.toml",
+    ]
+    .iter()
+    .map(|p| p.to_string())
+    .collect();
+    let shown = |rows: Vec<rb_app::model::TreeRow>| -> Vec<String> {
+        rows.iter()
+            .map(|r| format!("{}{}{}", "  ".repeat(r.depth), r.name, if r.folder { "/" } else { "" }))
+            .collect()
+    };
+    assert_eq!(
+        shown(pull_rows(&paths, &BTreeSet::new(), false)),
+        [
+            "docs/guide/",
+            "  retry.md",
+            "src/",
+            "  copy/",
+            "    retry.rs",
+            "    sync.rs",
+            "  lib.rs",
+            "Cargo.toml",
+        ]
+    );
+    let closed: BTreeSet<String> = ["src/copy".to_string(), "docs/guide".to_string()].into();
+    assert_eq!(
+        shown(pull_rows(&paths, &closed, false)),
+        ["docs/guide/", "src/", "  copy/", "  lib.rs", "Cargo.toml"]
+    );
+    assert_eq!(
+        shown(pull_rows(&paths, &BTreeSet::new(), true)),
+        [
+            "Cargo.toml",
+            "docs/guide/retry.md",
+            "src/copy/retry.rs",
+            "src/copy/sync.rs",
+            "src/lib.rs",
+        ]
+    );
+}
+
+#[test]
+fn hiding_whitespace_leaves_out_lines_that_only_moved_spaces() {
+    use rb_app::api::{Change, Status};
+    use rb_app::ui::code::patch_with;
+    let change = Change {
+        path: "a.rs".into(),
+        status: Status::Modified,
+        ..Change::default()
+    };
+    let base = "fn a() {\n  one();\n  two();\n}\n";
+    let head = "fn a() {\n    one();\n    two();\n    three();\n}\n";
+    let all = patch_with("a.rs", &change, base, head, false);
+    assert!(all.contains("-  one();"));
+    let some = patch_with("a.rs", &change, base, head, true);
+    assert!(!some.contains("-  one();"), "{some}");
+    assert!(some.contains("     one();"), "{some}");
+    assert!(some.contains("+    three();"), "{some}");
+    assert!(some.contains("@@ -1,4 +1,5 @@"), "{some}");
+    assert!(patch_with("a.rs", &change, "x\n", "  x\n", true).is_empty());
+}
+
+fn symbols_read(store: &mut TestStore<Editor>) {
+    // It may have come while the files were read.
+    if store.state().symbols.is_some() {
+        return;
+    }
+    store.receive_matching(
+        "SymbolsLoaded",
+        |a| matches!(a, Action::SymbolsLoaded(_, Ok(_))),
+        |s| assert!(s.symbols.is_some()),
+    );
+}
+
+fn word(path: &str, line: u32, word: &str) -> rb_app::model::Word {
+    rb_app::model::Word {
+        path: path.into(),
+        line,
+        word: word.into(),
+    }
+}
+
+#[test]
+fn the_editor_asks_where_things_are_defined_once() {
+    let (fake, mut store) = open();
+    symbols_read(&mut store);
+    store.send(Action::OpenFile("src/sync.rs".into()), |_| {});
+    let asked = fake
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("GET /api/symbols"))
+        .count();
+    assert_eq!(asked, 1);
+}
+
+#[test]
+fn go_to_definition_opens_the_file_at_the_line() {
+    let (_, mut store) = open();
+    symbols_read(&mut store);
+    store.send(Action::OpenFile("src/sync.rs".into()), |_| {});
+    store.send(Action::GoToDefinition(word("src/sync.rs", 9, "retry")), |s| {
+        assert_eq!(s.shown_path(), Some("src/retry.rs"));
+        assert_eq!(s.goto.as_ref().map(|g| (g.0.as_str(), g.1)), Some(("src/retry.rs", 4)));
+        assert_eq!(s.highlight.as_ref().map(|w| w.word.as_str()), Some("retry"));
+    });
+    // In the same file too.
+    store.send(Action::GoToDefinition(word("src/sync.rs", 7, "scan")), |s| {
+        assert_eq!(s.shown_path(), Some("src/sync.rs"));
+        assert_eq!(s.goto.as_ref().map(|g| g.1), Some(14));
+    });
+    store.send(Action::GoToDefinition(word("src/sync.rs", 7, "Duration")), |s| {
+        assert_eq!(s.notice.as_deref(), Some("No definition found for Duration."));
+    });
+}
+
+#[test]
+fn callers_list_where_a_function_is_called_and_go_there() {
+    let (_, mut store) = open();
+    symbols_read(&mut store);
+    store.send(Action::ShowCallers(word("src/retry.rs", 4, "retry")), |s| {
+        let peek = s.peek.as_ref().expect("a peek");
+        assert_eq!(peek.title, "1 call of retry");
+        assert_eq!((peek.path.as_str(), peek.line), ("src/retry.rs", 4));
+        let places: Vec<_> = peek
+            .places
+            .iter()
+            .map(|p| (p.name.as_str(), p.path.as_str(), p.line))
+            .collect();
+        assert_eq!(places, [("sync", "src/sync.rs", 9)]);
+    });
+    store.send(Action::GoToLine("src/sync.rs".into(), 9), |s| {
+        assert!(s.peek.is_none());
+        assert_eq!(s.shown_path(), Some("src/sync.rs"));
+        assert_eq!(s.goto.as_ref().map(|g| g.1), Some(9));
+    });
+    store.send(Action::ShowCallers(word("src/sync.rs", 6, "sync")), |s| {
+        assert_eq!(s.peek.as_ref().map(|p| p.title.as_str()), Some("Nothing calls sync"));
+    });
+    store.send(Action::ClosePeek, |s| assert!(s.peek.is_none()));
+}

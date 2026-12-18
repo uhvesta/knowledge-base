@@ -65,6 +65,7 @@ pub fn start() {
                     workbench.use_clipboard(Arc::new(copy));
                     workbench.use_shell(Arc::new(WebShell));
                     workbench.use_router(Arc::new(go), format!("{}{}", here.0, here.1));
+                    workbench.use_new_tab(Arc::new(open_tab));
                     if route != Route::default() {
                         workbench.send(Action::Navigate(route), cx);
                     }
@@ -122,6 +123,13 @@ fn address(window: &web_sys::Window) -> (String, String) {
 fn go(to: String) {
     if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
         let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&to));
+    }
+}
+
+/// Opens an address of this site in a new browser tab.
+fn open_tab(to: String) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.open_with_url_and_target(&to, "_blank");
     }
 }
 

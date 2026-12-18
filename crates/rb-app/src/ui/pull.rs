@@ -3,8 +3,6 @@
 //! and `/pull/7` shows one: its conversation, its commits and its files
 //! changed. The Code tab goes back to the editor.
 
-use std::collections::BTreeSet;
-
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -271,7 +269,13 @@ fn header(state: &State, row: Option<&ReviewRow>, count: usize, send: &Send) -> 
                     "editor-icon",
                     "Open in editor",
                     "code",
-                    send(Action::ShowView(View::Editor)),
+                    send(if row.is_some() && state.view != View::Pulls {
+                        // As `.` on a pull request: the editor in pull
+                        // request mode.
+                        Action::OpenPullMode(false)
+                    } else {
+                        Action::ShowView(View::Editor)
+                    }),
                 ))
                 .child(
                     div()
@@ -814,7 +818,7 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                             "code-button",
                             "Code",
                             Some("code"),
-                            send(Action::ShowView(View::Editor)),
+                            send(Action::OpenPullMode(false)),
                         )),
                 ),
         )

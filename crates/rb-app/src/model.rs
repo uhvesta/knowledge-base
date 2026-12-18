@@ -3,10 +3,11 @@
 //! tca-rust's TestStore.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use tca::{Effect, Reducer};
 
-use crate::api::{Api, ContextItem, Detail, Reviews, Side, Verdict, Write};
+use crate::api::{Api, ContextItem, Detail, Reviews, Side, Symbols, Verdict, Write};
 
 /// Which of rb web's two looks shows: the editor, or the pull request
 /// view, drawn like GitHub's, with its own pages.
@@ -58,7 +59,8 @@ pub struct Route {
 
 impl Route {
     /// Reads an address's path and the part after `#`: `/pulls`,
-    /// `/pull/7`, `/pull/7/files` with `#src/sync.rs:9`. Anything else is
+    /// `/pull/7`, `/pull/7/files` with `#src/sync.rs:9`, and
+    /// `/pull/7/code`, the editor in pull request mode. Anything else is
     /// the editor.
     pub fn parse(path: &str, hash: &str) -> Route {
         let parts: Vec<&str> = path.trim_matches('/').split('/').filter(|p| !p.is_empty()).collect();
@@ -77,6 +79,7 @@ impl Route {
             ["pull", n, ..] if n.parse::<u64>().is_ok() => Route {
                 view: match parts.get(2).copied() {
                     Some("files") => View::Files,
+                    Some("code") => View::Editor,
                     Some("commits") => View::Commits,
                     _ => View::Conversation,
                 },
@@ -92,13 +95,15 @@ impl Route {
     pub fn address(&self) -> String {
         let n = self.number.unwrap_or(0);
         let mut address = match self.view {
+            View::Editor if self.number.is_some() => format!("/pull/{n}/code"),
             View::Editor => "/".to_string(),
             View::Pulls => "/pulls".to_string(),
             View::Conversation => format!("/pull/{n}"),
             View::Commits => format!("/pull/{n}/commits"),
             View::Files => format!("/pull/{n}/files"),
         };
-        if self.view == View::Files
+        if matches!(self.view, View::Files | View::Editor)
+            && self.number.is_some()
             && let Some(file) = &self.file
         {
             address.push('#');
@@ -354,6 +359,88 @@ pub struct State {
     pub session_card: Option<String>,
     /// The conversation shows only what this agent session did.
     pub session_filter: Option<String>,
+    /// What the editor's side bar shows: its folders, or the pull
+    /// request's changes, as VS Code's GitHub Pull Requests.
+    pub panel: Panel,
+    /// How the editor shows a file's changes.
+    pub diff: DiffOptions,
+    /// Folders closed in the pull request's tree of changes.
+    pub pull_closed: BTreeSet<String>,
+    /// The pull request's changes as a flat list, not a tree.
+    pub pull_list: bool,
+    /// An address to open in a new browser tab.
+    pub new_tab: Option<String>,
+    /// Where things are defined in the checkout, and who calls them.
+    pub symbols: Option<Known>,
+    pub symbols_loading: bool,
+    /// The word clicked in the editor: its other places light up, and F12
+    /// goes to its definition.
+    pub highlight: Option<Word>,
+    /// A list of places open under a line of the editor, as VS Code's
+    /// peek: a name's definitions, or who calls it.
+    pub peek: Option<Peek>,
+    /// A line for the focused editor to scroll to, with the jump it's for.
+    pub goto: Option<(String, u32, u64)>,
+}
+
+/// The checkout's [`Symbols`], shared, and equal only to themselves, so
+/// comparing states doesn't compare thousands of them.
+#[derive(Debug, Clone)]
+pub struct Known(pub Arc<Symbols>);
+
+impl PartialEq for Known {
+    fn eq(&self, other: &Known) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Known {}
+
+/// A word of a file, at a line as the file is now (1-based).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Word {
+    pub path: String,
+    pub line: u32,
+    pub word: String,
+}
+
+/// Places listed under a line of the editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peek {
+    pub path: String,
+    pub line: u32,
+    pub title: String,
+    pub places: Vec<Place>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The definition's or the caller's name.
+    pub name: String,
+    pub path: String,
+    pub line: u32,
+}
+
+/// What the editor's side bar shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Panel {
+    /// The review's folders and files.
+    #[default]
+    Explorer,
+    /// The pull request: its description, its changed files with a Viewed
+    /// box each, and going back to the GitHub view.
+    Pull,
+}
+
+/// How the editor shows a file's changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DiffOptions {
+    /// Old and new side by side, not one above the other.
+    pub split: bool,
+    /// Only the changes and a few lines around them, not the whole file.
+    pub changes_only: bool,
+    /// Lines that differ only in spaces and tabs count as the same.
+    pub hide_whitespace: bool,
 }
 
 impl State {
@@ -387,6 +474,12 @@ impl State {
             .and_then(|n| self.review_row(n))
             .map(|r| r.number);
         match self.view {
+            View::Editor if self.panel == Panel::Pull && number.is_some_and(|n| n > 0) => Route {
+                view: View::Editor,
+                number,
+                file: self.shown_path().map(String::from),
+                line: None,
+            },
             View::Editor | View::Pulls => Route {
                 view: self.view,
                 ..Route::default()
@@ -641,6 +734,35 @@ pub enum Action {
     JumpTo(String, Option<u32>),
     /// Go back to the editor, on a file.
     OpenInEditor(String),
+    /// The editor in pull request mode, as pressing `.` on GitHub: the
+    /// pull request's changes in the side bar and the file at hand open.
+    /// In a new browser tab with `true`, as `>`.
+    OpenPullMode(bool),
+    /// The browser opened the new tab.
+    TabOpened,
+    /// Show this in the side bar; the one already shown hides it.
+    ShowPanel(Panel),
+    /// How the editor shows changes.
+    SetDiff(DiffOptions),
+    /// Open or close a folder in the pull request's tree of changes.
+    TogglePullFolder(String),
+    /// Close every folder there, or open them all again.
+    CollapsePullFolders,
+    /// The pull request's changes as a flat list, or as a tree.
+    SetPullList(bool),
+    /// rb web's answer to where things are defined.
+    SymbolsLoaded(String, Result<Symbols, String>),
+    /// A word was clicked in the editor, or the click was elsewhere.
+    HighlightWord(Option<Word>),
+    /// Go to where a word is defined, as F12 and ⌘-click.
+    GoToDefinition(Word),
+    /// List who calls what a word names, as Shift-F12.
+    ShowCallers(Word),
+    /// Go to a line of a file, from a peek's list.
+    GoToLine(String, u32),
+    ClosePeek,
+    /// Say something in the status bar.
+    Notice(String),
     /// Fold a file away in Files changed, or open it again.
     FoldFile(String),
     /// Show or hide Files changed's tree of files.
@@ -944,10 +1066,70 @@ impl Reducer for Editor {
     type Action = Action;
 
     fn reduce(&self, state: &mut State, action: Action) -> Effect<Action> {
+        let effect = self.step(state, action);
+        // The editor asks where things are defined once it shows.
+        let symbols = self.load_symbols(state);
+        effect.and(symbols)
+    }
+}
+
+impl Editor {
+    fn load_symbols(&self, state: &mut State) -> Effect<Action> {
+        if state.view != View::Editor || state.symbols.is_some() || state.symbols_loading || state.detail().is_none() {
+            return Effect::none();
+        }
+        let Some(name) = state.review.clone() else {
+            return Effect::none();
+        };
+        state.symbols_loading = true;
+        let api = self.api.clone();
+        Effect::future(async move {
+            let symbols = api.symbols(&name).await;
+            Action::SymbolsLoaded(name, symbols)
+        })
+        .cancellable("symbols", true)
+    }
+
+    /// Opens a file in the focused editor and scrolls it to a line.
+    fn go_to(&self, state: &mut State, path: String, line: u32) -> Effect<Action> {
+        state.peek = None;
+        state.jumps += 1;
+        state.goto = Some((path.clone(), line, state.jumps));
+        self.open(state, Tab::File(path))
+    }
+
+    /// The definitions a word names, leaving out the one it's on when
+    /// others are found.
+    fn definitions(symbols: &Symbols, word: &Word) -> Vec<Place> {
+        let all: Vec<Place> = symbols
+            .named(&word.word, &word.path)
+            .into_iter()
+            .map(|s| Place {
+                name: if s.qualified.is_empty() {
+                    s.name.clone()
+                } else {
+                    s.qualified.clone()
+                },
+                path: s.file.clone(),
+                line: s.line,
+            })
+            .collect();
+        let elsewhere: Vec<Place> = all
+            .iter()
+            .filter(|p| !(p.path == word.path && p.line == word.line))
+            .cloned()
+            .collect();
+        if elsewhere.is_empty() { all } else { elsewhere }
+    }
+
+    fn step(&self, state: &mut State, action: Action) -> Effect<Action> {
         match action {
             Action::Navigate(route) => {
                 state.overlay = None;
                 let Some(number) = route.number else {
+                    if route.view == View::Editor {
+                        state.panel = Panel::Explorer;
+                    }
                     state.view = route.view;
                     state.wanted = None;
                     return Effect::none();
@@ -959,7 +1141,14 @@ impl Reducer for Editor {
                 };
                 state.wanted = None;
                 state.view = route.view;
-                state.at_file = route.file.clone().map(|f| (f, route.line));
+                if route.view == View::Editor {
+                    // `/pull/7/code`: the editor in pull request mode.
+                    state.panel = Panel::Pull;
+                    state.sidebar = true;
+                    state.at_file = None;
+                } else {
+                    state.at_file = route.file.clone().map(|f| (f, route.line));
+                }
                 let mut effect = self.reduce(state, Action::OpenReview(name));
                 if route.view == View::Editor
                     && let Some(file) = route.file
@@ -1010,6 +1199,97 @@ impl Reducer for Editor {
                 state.view = View::Editor;
                 state.at_file = None;
                 self.reduce(state, Action::OpenFile(path))
+            }
+            Action::OpenPullMode(new_tab) => {
+                state.overlay = None;
+                state.menu = None;
+                let number = state
+                    .review
+                    .as_deref()
+                    .and_then(|n| state.review_row(n))
+                    .map(|r| r.number)
+                    .filter(|n| *n > 0);
+                // The file at hand: where Files changed is, the one shown,
+                // or the first change not seen yet.
+                let file = state
+                    .at_file
+                    .as_ref()
+                    .map(|(f, _)| f.clone())
+                    .or_else(|| state.shown_path().map(String::from))
+                    .or_else(|| {
+                        state
+                            .detail()
+                            .and_then(|d| d.files.iter().find(|c| !c.seen).or(d.files.first()))
+                            .map(|c| c.path.clone())
+                    });
+                if new_tab {
+                    if let Some(number) = number {
+                        state.new_tab = Some(
+                            Route {
+                                view: View::Editor,
+                                number: Some(number),
+                                file,
+                                line: None,
+                            }
+                            .address(),
+                        );
+                    }
+                    return Effect::none();
+                }
+                state.view = View::Editor;
+                state.panel = Panel::Pull;
+                state.sidebar = true;
+                state.at_file = None;
+                match file {
+                    Some(file) => self.reduce(state, Action::OpenFile(file)),
+                    None => self.read_shown(state),
+                }
+            }
+            Action::TabOpened => {
+                state.new_tab = None;
+                Effect::none()
+            }
+            Action::ShowPanel(panel) => {
+                if state.sidebar && state.panel == panel {
+                    state.sidebar = false;
+                } else {
+                    state.sidebar = true;
+                    state.panel = panel;
+                }
+                Effect::none()
+            }
+            Action::SetDiff(options) => {
+                state.diff = options;
+                Effect::none()
+            }
+            Action::TogglePullFolder(path) => {
+                if !state.pull_closed.remove(&path) {
+                    state.pull_closed.insert(path);
+                }
+                Effect::none()
+            }
+            Action::CollapsePullFolders => {
+                let folders: BTreeSet<String> = state
+                    .detail()
+                    .map(|d| {
+                        let paths: Vec<String> = d.files.iter().map(|c| c.path.clone()).collect();
+                        pull_rows(&paths, &BTreeSet::new(), false)
+                            .into_iter()
+                            .filter(|r| r.folder)
+                            .map(|r| r.path)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if state.pull_closed.is_superset(&folders) {
+                    state.pull_closed.clear();
+                } else {
+                    state.pull_closed = folders;
+                }
+                Effect::none()
+            }
+            Action::SetPullList(list) => {
+                state.pull_list = list;
+                Effect::none()
             }
             Action::FoldFile(path) => {
                 if !state.folded.remove(&path) {
@@ -1104,6 +1384,9 @@ impl Reducer for Editor {
             Action::Changed(name) => {
                 let mut effect = self.load_reviews();
                 if state.review.as_deref() == Some(name.as_str()) {
+                    // Asked again once the review is read again.
+                    state.symbols = None;
+                    state.symbols_loading = false;
                     effect = effect.and(self.load_detail(name));
                 }
                 effect
@@ -1123,6 +1406,12 @@ impl Reducer for Editor {
                 state.recent.clear();
                 state.composer = None;
                 state.open_folders.clear();
+                state.pull_closed.clear();
+                state.symbols = None;
+                state.symbols_loading = false;
+                state.highlight = None;
+                state.peek = None;
+                state.goto = None;
                 self.load_detail(name)
             }
             Action::DetailLoaded(name, detail) => {
@@ -1179,6 +1468,112 @@ impl Reducer for Editor {
                 Effect::none()
             }
             Action::OpenFile(path) => self.open(state, Tab::File(path)),
+            Action::SymbolsLoaded(name, symbols) => {
+                if state.review.as_deref() != Some(name.as_str()) {
+                    return Effect::none();
+                }
+                state.symbols_loading = false;
+                // A failure counts as nothing found, so it isn't asked again
+                // until the review changes.
+                state.symbols = Some(Known(Arc::new(symbols.unwrap_or_default())));
+                Effect::none()
+            }
+            Action::HighlightWord(word) => {
+                state.highlight = word;
+                Effect::none()
+            }
+            Action::GoToDefinition(word) => {
+                let Some(Known(symbols)) = state.symbols.clone() else {
+                    state.notice = Some("Still finding where things are defined. Try again in a moment.".into());
+                    return Effect::none();
+                };
+                state.highlight = Some(word.clone());
+                let mut found = Self::definitions(&symbols, &word);
+                match found.len() {
+                    0 => {
+                        state.notice = Some(format!("No definition found for {}.", word.word));
+                        Effect::none()
+                    }
+                    1 => {
+                        let place = found.remove(0);
+                        self.go_to(state, place.path, place.line)
+                    }
+                    n => {
+                        state.peek = Some(Peek {
+                            path: word.path,
+                            line: word.line,
+                            title: format!("{n} definitions of {}", word.word),
+                            places: found,
+                        });
+                        Effect::none()
+                    }
+                }
+            }
+            Action::ShowCallers(word) => {
+                let Some(Known(symbols)) = state.symbols.clone() else {
+                    state.notice = Some("Still finding where things are defined. Try again in a moment.".into());
+                    return Effect::none();
+                };
+                state.highlight = Some(word.clone());
+                if !symbols.has_calls() {
+                    state.notice = Some("Callers come from uh. Install it where rb web runs to see them.".into());
+                    return Effect::none();
+                }
+                // The definition the word is on, or every one it names.
+                let named: Vec<usize> = {
+                    let here = symbols.defined_at(&word.path, word.line);
+                    let here: Vec<usize> = here
+                        .into_iter()
+                        .filter(|&i| symbols.symbols[i].name == word.word)
+                        .collect();
+                    if here.is_empty() {
+                        symbols.named_at(&word.word, &word.path)
+                    } else {
+                        here
+                    }
+                };
+                let mut places: Vec<Place> = Vec::new();
+                for i in named {
+                    for (caller, lines) in symbols.callers(i) {
+                        let lines: Vec<u32> = if lines.is_empty() {
+                            vec![caller.line]
+                        } else {
+                            lines.to_vec()
+                        };
+                        for line in lines {
+                            let place = Place {
+                                name: caller.name.clone(),
+                                path: caller.file.clone(),
+                                line,
+                            };
+                            if !places.contains(&place) {
+                                places.push(place);
+                            }
+                        }
+                    }
+                }
+                let count = places.len();
+                state.peek = Some(Peek {
+                    path: word.path,
+                    line: word.line,
+                    title: match count {
+                        0 => format!("Nothing calls {}", word.word),
+                        1 => format!("1 call of {}", word.word),
+                        n => format!("{n} calls of {}", word.word),
+                    },
+                    places,
+                });
+                Effect::none()
+            }
+            Action::GoToLine(path, line) => self.go_to(state, path, line),
+            Action::ClosePeek => {
+                state.peek = None;
+                Effect::none()
+            }
+            Action::Notice(text) => {
+                state.notice = Some(text);
+                Effect::none()
+            }
             Action::ShowAbout => self.open(state, Tab::Context),
             Action::ShowTab { pane, index } => {
                 if let Some(p) = state.panes.get_mut(pane)
@@ -1376,6 +1771,8 @@ impl Reducer for Editor {
                     && state.overlay.take().is_none()
                     && state.composer.take().is_none()
                     && state.find.take().is_none()
+                    && state.peek.take().is_none()
+                    && state.highlight.take().is_none()
                 {
                     state.notice = None;
                 }
@@ -1636,6 +2033,86 @@ pub struct TreeRow {
     pub depth: usize,
     pub folder: bool,
     pub open: bool,
+}
+
+/// The pull request's changed files as rows, as VS Code's GitHub Pull
+/// Requests shows them: a tree with every folder open but those in
+/// `closed`, and a folder with nothing in it but one folder shown with it
+/// on one row, as `docs/guide`. Or with `list`, every file on its own row,
+/// by path.
+pub fn pull_rows(paths: &[String], closed: &BTreeSet<String>, list: bool) -> Vec<TreeRow> {
+    if list {
+        let mut paths: Vec<&String> = paths.iter().collect();
+        paths.sort();
+        return paths
+            .into_iter()
+            .map(|p| TreeRow {
+                path: p.clone(),
+                name: p.clone(),
+                depth: 0,
+                folder: false,
+                open: false,
+            })
+            .collect();
+    }
+    #[derive(Default)]
+    struct Node {
+        folders: std::collections::BTreeMap<String, Node>,
+        files: BTreeSet<String>,
+    }
+    let mut root = Node::default();
+    for path in paths {
+        let mut node = &mut root;
+        let parts: Vec<&str> = path.split('/').collect();
+        for part in &parts[..parts.len() - 1] {
+            node = node.folders.entry((*part).to_string()).or_default();
+        }
+        node.files.insert(parts[parts.len() - 1].to_string());
+    }
+    fn join(prefix: &str, name: &str) -> String {
+        if prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{prefix}/{name}")
+        }
+    }
+    fn walk(node: &Node, prefix: &str, depth: usize, closed: &BTreeSet<String>, rows: &mut Vec<TreeRow>) {
+        for (name, child) in &node.folders {
+            let mut name = name.clone();
+            let mut path = join(prefix, &name);
+            let mut child = child;
+            // A folder holding only one folder goes on one row with it.
+            while child.files.is_empty() && child.folders.len() == 1 {
+                let (next, inner) = child.folders.iter().next().expect("one folder");
+                name = format!("{name}/{next}");
+                path = join(&path, next);
+                child = inner;
+            }
+            let open = !closed.contains(&path);
+            rows.push(TreeRow {
+                path: path.clone(),
+                name,
+                depth,
+                folder: true,
+                open,
+            });
+            if open {
+                walk(child, &path, depth + 1, closed, rows);
+            }
+        }
+        for name in &node.files {
+            rows.push(TreeRow {
+                path: join(prefix, name),
+                name: name.clone(),
+                depth,
+                folder: false,
+                open: false,
+            });
+        }
+    }
+    let mut rows = Vec::new();
+    walk(&root, "", 0, closed, &mut rows);
+    rows
 }
 
 pub fn tree_rows(paths: &[String], open: &BTreeSet<String>) -> Vec<TreeRow> {

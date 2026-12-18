@@ -202,6 +202,7 @@ pub fn run(options: Options) -> Result<(), Error> {
         writing: Mutex::new(()),
         prints: Mutex::new(HashMap::new()),
         snapshots: Mutex::new(HashMap::new()),
+        symbols: Mutex::new(HashMap::new()),
         blobs: Mutex::new(Blobs::default()),
         next: options.next,
         terminal: options.terminal,
@@ -220,6 +221,9 @@ pub fn run(options: Options) -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// Something worked out once, with the key it's good for.
+type Keyed<T> = (String, T);
 
 struct Shared {
     home: PathBuf,
@@ -240,6 +244,9 @@ struct Shared {
     /// for: a page asks for them often, and asking git takes a while in a
     /// big checkout.
     snapshots: Mutex<HashMap<String, (String, Snapshot)>>,
+    /// Each review's definitions and calls, from uh or a scan, and the
+    /// files they're good for.
+    symbols: Mutex<HashMap<String, Keyed<Arc<Vec<u8>>>>>,
     /// Files as they are in a base commit, which never change.
     blobs: Mutex<Blobs>,
     /// Serve the new editor instead of the page.
@@ -865,6 +872,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
             ("GET", "/api/prompt") => prompt(shared, param(request, "r")?),
             ("GET", "/api/self-review") => self_review(shared, param(request, "r")?),
             ("GET", "/api/file") => file(shared, request),
+            ("GET", "/api/symbols") => symbols(shared, param(request, "r")?),
             ("GET", "/api/settings") => Ok(Response::json(&json!({ "terminal": shared.terminal }))),
             ("GET", "/api/plugins") => Ok(Response::json(&json!({ "plugins": plugins(shared) }))),
             ("POST", "/api/clear") => change(shared, &body, |state, i| {
@@ -1150,6 +1158,41 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
         "comments": comments::list(review, true),
         "context": crate::context::list(review),
     })))
+}
+
+/// Where things are defined in the review's checkout and who calls them,
+/// for the editor's go to definition. Asks uh, or scans, once for each
+/// state of the files.
+fn symbols(shared: &Shared, name: &str) -> Result<Response, Error> {
+    let state = shared.store().load()?;
+    let review = &state.reviews[index(&state, name)?];
+    let snapshot = snapshot(shared, review)?;
+    let mut key = format!("{}\0{}", review.path.display(), snapshot.base);
+    for change in snapshot.changes.iter() {
+        key.push('\0');
+        key.push_str(&change.path);
+        key.push(':');
+        key.push_str(&change.hash);
+    }
+    let cached = lock(&shared.symbols)
+        .get(&review.name)
+        .filter(|(k, _)| *k == key)
+        .map(|(_, body)| body.clone());
+    let body = match cached {
+        Some(body) => body,
+        None => {
+            let found = crate::symbols::find(&review.path, &snapshot.tree);
+            let body = Arc::new(serde_json::to_vec(&found).map_err(|e| Error::new(e.to_string()))?);
+            lock(&shared.symbols).insert(review.name.clone(), (key, body.clone()));
+            body
+        }
+    };
+    Ok(Response {
+        status: 200,
+        kind: "application/json",
+        headers: vec![("Cache-Control", "no-store".into())],
+        body: body.as_ref().clone(),
+    })
 }
 
 /// The open comments as a prompt for an agent, as `rb pull` prints them.

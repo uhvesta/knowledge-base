@@ -529,6 +529,159 @@ fn screens() {
     screen.act(|window, cx| window.click("menu-file-filter", cx));
     assert_eq!(screen.state(|s| s.menu), None);
 
+    // `.` opens the editor in pull request mode, on the file Files changed
+    // was at, with the pull request's changes as a tree. In one group of
+    // editors, the second closed.
+    while screen.state(|s| s.panes.len()) > 1 {
+        screen.send(Action::CloseTab { pane: 1, index: 0 });
+    }
+    screen.act(|window, cx| window.press(".", cx));
+    screen.until("pull request mode", |window, _| window.try_find("pull-panel").is_some());
+    assert_eq!(screen.state(|s| s.route().address()), "/pull/7/code#src/lib.rs");
+    screen.until("the file", |window, _| window.try_find("code-0").is_some());
+    screen.shoot(&mut snapshots, "pull-mode");
+    // Split, and only the changes.
+    screen.act(|window, cx| window.click("diff-split", cx));
+    screen.act(|window, cx| window.click("diff-changes-only", cx));
+    assert!(screen.state(|s| s.diff.split && s.diff.changes_only));
+    screen.act(|window, cx| window.click("pull-tree-src/sync.rs", cx));
+    screen.until("sync.rs", |window, _| window.try_find("code-0").is_some());
+    screen.shoot(&mut snapshots, "pull-mode-split");
+    screen.act(|window, cx| window.click("diff-unified", cx));
+    screen.act(|window, cx| window.click("diff-full-file", cx));
+    // Navigation from uh: who calls `retry`, under the line that calls it,
+    // then the card over the name with ⌘ down, then its definition.
+    for _ in 0..500 {
+        if screen.state(|s| s.symbols.is_some()) {
+            break;
+        }
+        screen.settle();
+    }
+    assert!(
+        screen.state(|s| s.symbols.is_some()),
+        "the editor asked where things are defined"
+    );
+    let retry = rb_app::model::Word {
+        path: "src/sync.rs".into(),
+        line: 9,
+        word: "retry".into(),
+    };
+    while screen.state(|s| s.composer.is_some()) {
+        screen.send(Action::Dismiss);
+    }
+    screen.send(Action::GoToLine("src/sync.rs".into(), 9));
+    screen.settle();
+    screen.send(Action::HighlightWord(Some(retry.clone())));
+    screen.send(Action::ShowCallers(retry.clone()));
+    screen.until("the callers", |window, _| window.try_find("peek").is_some());
+    let (peek, code) = {
+        let mut found = None;
+        screen.act(|window, _| found = Some((window.find("peek").bounds(), window.find("code-0").bounds())));
+        found.unwrap()
+    };
+    // Line 9 sits just above the peek, past the peek's margin.
+    let workbench_entity = screen.workbench.clone();
+    let mut on_word = false;
+    for (y, x) in [27., 22., 32.]
+        .into_iter()
+        .flat_map(|dy| (0..200).map(move |i| (peek.top() - px(dy), code.left() + px(100. + 3. * i as f32))))
+    {
+        if on_word {
+            break;
+        }
+        screen.act(|window, cx| {
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position: gpui_kit::point(x, y),
+                    pressed_button: None,
+                    modifiers: gpui_kit::Modifiers {
+                        platform: true,
+                        control: true,
+                        ..Default::default()
+                    },
+                }),
+                cx,
+            );
+        });
+        screen.cx.run_until_parked();
+        on_word = screen
+            .cx
+            .update(|cx| workbench_entity.read(cx).hovered_word().map(|(w, _)| w == "retry"))
+            .unwrap_or(false);
+    }
+    assert!(on_word, "the pointer found `retry` on line 9");
+    let workbench_entity = screen.workbench.clone();
+    let mut card = false;
+    for _ in 0..200 {
+        screen.settle();
+        screen.cx.advance_clock(Duration::from_millis(50));
+        card = screen
+            .cx
+            .update(|cx| workbench_entity.read(cx).hovered_word().is_some_and(|(_, c)| c));
+        if card {
+            break;
+        }
+    }
+    assert!(card, "the card shows once the pointer rests");
+    screen.until("the card", |window, _| window.try_find("hover-card").is_some());
+    screen.shoot(&mut snapshots, "pull-mode-navigation");
+    screen.send(Action::GoToDefinition(retry));
+    screen.until("retry.rs", |window, _| window.try_find("code-0").is_some());
+    assert_eq!(
+        screen.state(|s| s.shown_path().map(String::from)),
+        Some("src/retry.rs".into())
+    );
+    assert_eq!(screen.state(|s| s.goto.as_ref().map(|g| g.1)), Some(4));
+    screen.act(|window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: gpui_kit::point(px(5.), px(5.)),
+                pressed_button: None,
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+    });
+    screen.shoot(&mut snapshots, "pull-mode-definition");
+    screen.send(Action::Dismiss);
+    screen.send(Action::Dismiss);
+    screen.act(|window, cx| window.click("pull-tree-src/sync.rs", cx));
+    // Viewed boxes are on files only; ticking one marks it seen.
+    let mut folder_box = true;
+    screen.act(|window, _| folder_box = window.try_find("pull-viewed-src").is_some());
+    assert!(!folder_box, "folders have no Viewed box");
+    screen.act(|window, cx| window.click("pull-viewed-src/retry.rs", cx));
+    let retry_seen = |s: &State| {
+        s.detail()
+            .and_then(|d| d.change("src/retry.rs"))
+            .is_some_and(|c| c.seen)
+    };
+    for _ in 0..200 {
+        if screen.state(retry_seen) {
+            break;
+        }
+        screen.settle();
+    }
+    assert!(screen.state(retry_seen), "the tree's Viewed box marks the file as seen");
+    // Folders close, and the list shows every path.
+    screen.act(|window, cx| window.click("pull-tree-src", cx));
+    assert!(screen.state(|s| s.pull_closed.contains("src")));
+    screen.act(|window, cx| window.click("pull-tree-src", cx));
+    screen.act(|window, cx| window.click("pull-as-list", cx));
+    assert!(screen.state(|s| s.pull_list));
+    screen.act(|window, cx| window.click("pull-as-tree", cx));
+    // And back to the GitHub view.
+    screen.act(|window, cx| window.click("pull-back", cx));
+    assert_eq!(screen.state(|s| s.view), rb_app::model::View::Files);
+    screen.settle();
+    screen.cx.update(|cx| {
+        workbench
+            .read(cx)
+            .files_list()
+            .scroll_to(gpui_kit::ListOffset::default())
+    });
+    screen.settle();
+
     // The commits.
     screen.act(|window, cx| window.click("tab-commits", cx));
     screen.shoot(&mut snapshots, "pull-commits");

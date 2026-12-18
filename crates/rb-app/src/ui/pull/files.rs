@@ -942,18 +942,9 @@ fn tree(workbench: &Workbench, state: &State, detail: &Detail, top: f32, send: &
     let at = state.at_file.as_ref().map(|(f, _)| f.as_str());
     let shown = state.shown_files(detail);
     let paths: Vec<String> = shown.iter().map(|c| c.path.clone()).collect();
-    let mut folders: BTreeSet<String> = BTreeSet::new();
-    for path in &paths {
-        let mut dir = String::new();
-        for part in path.split('/').collect::<Vec<_>>().iter().rev().skip(1).rev() {
-            if !dir.is_empty() {
-                dir.push('/');
-            }
-            dir.push_str(part);
-            folders.insert(dir.clone());
-        }
-    }
-    let rows = crate::model::tree_rows(&paths, &folders);
+    // A tree as GitHub's: every folder open until you close it, and a
+    // folder holding only one folder on one row with it.
+    let rows = crate::model::pull_rows(&paths, &state.pull_closed, false);
     let mut talk: HashMap<&str, (usize, bool)> = HashMap::new();
     for c in detail.comments.iter().filter(|c| !c.resolved) {
         let t = talk.entry(c.path.as_str()).or_default();
@@ -1026,7 +1017,12 @@ fn tree(workbench: &Workbench, state: &State, detail: &Detail, top: f32, send: &
                         .when(r.folder, |d| d.text_color(ink(FG_MUTED)))
                         .cursor_pointer()
                         .hover(|s| s.bg(ink(CONTROL_HOVER)))
-                        .when(!r.folder, |d| d.on_click(send(Action::JumpTo(r.path.clone(), None))))
+                        .on_click(send(if r.folder {
+                            Action::TogglePullFolder(r.path.clone())
+                        } else {
+                            Action::JumpTo(r.path.clone(), None)
+                        }))
+                        .when(r.folder, |d| d.aria_expanded(r.open))
                         .when(selected, |d| {
                             d.child(
                                 div()
@@ -1039,8 +1035,15 @@ fn tree(workbench: &Workbench, state: &State, detail: &Detail, top: f32, send: &
                                     .bg(ink(ACCENT)),
                             )
                         })
+                        .when(r.folder, |d| {
+                            d.child(octicon(if r.open { "chevron-down" } else { "chevron-right" }, FG_MUTED))
+                        })
                         .child(octicon(
-                            if r.folder { "file-directory-open-fill" } else { "file" },
+                            match (r.folder, r.open) {
+                                (true, true) => "file-directory-open-fill",
+                                (true, false) => "file-directory-fill",
+                                _ => "file",
+                            },
                             if r.folder { 0x7D8590 } else { FG_MUTED },
                         ))
                         .child(

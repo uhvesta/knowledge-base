@@ -491,6 +491,126 @@ impl Write {
     }
 }
 
+/// One definition in the checkout.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Symbol {
+    pub name: String,
+    pub qualified: String,
+    pub kind: String,
+    pub file: String,
+    /// 1-based.
+    pub line: u32,
+    pub end: u32,
+}
+
+/// A caller calling a callee, by their places in [`Symbols::symbols`], at
+/// these lines of the caller's file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Call {
+    pub from: usize,
+    pub to: usize,
+    pub lines: Vec<u32>,
+}
+
+/// The checkout's definitions and calls, as `/api/symbols` gives them,
+/// with each name's definitions at hand.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Symbols {
+    /// "uh", "scan", or "none".
+    pub source: String,
+    pub symbols: Vec<Symbol>,
+    pub calls: Vec<Call>,
+    #[serde(skip)]
+    by_name: std::collections::HashMap<String, Vec<usize>>,
+    /// Each file's definitions, by their places, in line order.
+    #[serde(skip)]
+    by_file: std::collections::HashMap<String, Vec<usize>>,
+}
+
+impl Symbols {
+    pub fn new(source: &str, symbols: Vec<Symbol>, calls: Vec<Call>) -> Symbols {
+        Symbols {
+            source: source.into(),
+            symbols,
+            calls,
+            ..Symbols::default()
+        }
+        .indexed()
+    }
+
+    fn indexed(mut self) -> Symbols {
+        self.calls
+            .retain(|c| c.from < self.symbols.len() && c.to < self.symbols.len());
+        for (i, symbol) in self.symbols.iter().enumerate() {
+            self.by_name.entry(symbol.name.clone()).or_default().push(i);
+            self.by_file.entry(symbol.file.clone()).or_default().push(i);
+        }
+        for places in self.by_file.values_mut() {
+            places.sort_by_key(|&i| self.symbols[i].line);
+        }
+        self
+    }
+
+    /// Whether uh's calls came with these.
+    pub fn has_calls(&self) -> bool {
+        self.source == "uh"
+    }
+
+    /// The definitions of a name, the ones in `file` first.
+    pub fn named(&self, name: &str, file: &str) -> Vec<&Symbol> {
+        self.named_at(name, file)
+            .into_iter()
+            .map(|i| &self.symbols[i])
+            .collect()
+    }
+
+    /// [`Self::named`], as places in [`Self::symbols`].
+    pub fn named_at(&self, name: &str, file: &str) -> Vec<usize> {
+        let mut found: Vec<usize> = self.by_name.get(name).cloned().unwrap_or_default();
+        found.sort_by_key(|&i| {
+            let s = &self.symbols[i];
+            (s.file != file, s.file.clone(), s.line)
+        });
+        found
+    }
+
+    /// The definition a line of a file sits in, the innermost one.
+    pub fn around(&self, file: &str, line: u32) -> Option<usize> {
+        self.by_file
+            .get(file)?
+            .iter()
+            .copied()
+            .filter(|&i| self.symbols[i].line <= line && line <= self.symbols[i].end.max(self.symbols[i].line))
+            .min_by_key(|&i| self.symbols[i].end.saturating_sub(self.symbols[i].line))
+    }
+
+    /// The definitions a line of a file starts.
+    pub fn defined_at(&self, file: &str, line: u32) -> Vec<usize> {
+        self.by_file
+            .get(file)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&i| self.symbols[i].line == line)
+            .collect()
+    }
+
+    /// Who calls a definition, and at which lines.
+    pub fn callers(&self, of: usize) -> Vec<(&Symbol, &[u32])> {
+        let mut found: Vec<_> = self
+            .calls
+            .iter()
+            .filter(|c| c.to == of)
+            .map(|c| (&self.symbols[c.from], c.lines.as_slice()))
+            .collect();
+        found.sort_by_key(|(s, lines)| (s.file.clone(), lines.first().copied().unwrap_or(s.line)));
+        found
+    }
+}
+
 /// `rb web`'s API, over whatever carries the requests.
 #[derive(Clone)]
 pub struct Api {
@@ -532,6 +652,13 @@ impl Api {
             }
             String::from_utf8(response.body).map_err(|_| "This file isn't text.".to_string())
         })
+    }
+
+    /// Where things are defined in the review's checkout, and who calls
+    /// them: from uh when rb web has it, from a scan when not.
+    pub fn symbols(&self, review: &str) -> Reply<Symbols> {
+        let reply = self.get::<Symbols>(format!("/api/symbols?r={}", encode(review)));
+        Box::pin(async move { reply.await.map(Symbols::indexed) })
     }
 
     pub fn prompt(&self, review: &str) -> Reply<String> {

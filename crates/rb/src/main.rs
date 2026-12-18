@@ -16,6 +16,7 @@ mod remote;
 mod review;
 mod sessions;
 mod store;
+mod symbols;
 mod terminal;
 mod web;
 
