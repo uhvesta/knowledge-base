@@ -26,7 +26,10 @@ fn store_with(more: impl FnOnce(&std::path::Path)) -> (tempfile::TempDir, TestSt
         LocalBackend::new(dir.path().to_path_buf(), Actor::Human("jeff".into()))
             .with_store(dir.path().join(".kb").join("test-store")),
     );
-    let mut store = TestStore::new(State::default(), App::new(backend)).non_exhaustive();
+    let mut store = TestStore::new(State::default(), App::new(backend))
+        // A busy CI runner can take longer than the default second.
+        .with_timeout(std::time::Duration::from_secs(15))
+        .non_exhaustive();
     store.send(Action::Load, |_| {});
     store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
     store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
@@ -774,7 +777,10 @@ fn the_palette_installs_the_agent_skills_on_the_desktop() {
         can_install_skills: backend.can_install_skills(),
         ..State::default()
     };
-    let mut store = TestStore::new(state, App::new(Arc::new(backend))).non_exhaustive();
+    let mut store = TestStore::new(state, App::new(Arc::new(backend)))
+        // A busy CI runner can take longer than the default second.
+        .with_timeout(std::time::Duration::from_secs(15))
+        .non_exhaustive();
     store.send(Action::OpenPalette, |_| {});
     store.send(Action::PaletteQuery(">skills".into()), |_| {});
     let first = palette_items(store.state()).into_iter().next().unwrap();

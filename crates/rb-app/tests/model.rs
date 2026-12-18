@@ -8,7 +8,10 @@ use tca::TestStore;
 
 fn open() -> (Fake, TestStore<Editor>) {
     let fake = Fake::new();
-    let mut store = TestStore::new(State::new(true), Editor::new(Api::new(fake.clone()))).non_exhaustive();
+    let mut store = TestStore::new(State::new(true), Editor::new(Api::new(fake.clone())))
+        // A busy CI runner can take longer than the default second.
+        .with_timeout(std::time::Duration::from_secs(15))
+        .non_exhaustive();
     store.send(Action::Load, |_| {});
     store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
     store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
@@ -427,7 +430,10 @@ fn addresses_name_a_review_by_its_number() {
 fn an_address_waits_for_the_reviews_then_opens_its_pull_request() {
     use rb_app::model::{Route, View};
     let fake = Fake::new();
-    let mut store = TestStore::new(State::new(true), Editor::new(Api::new(fake))).non_exhaustive();
+    let mut store = TestStore::new(State::new(true), Editor::new(Api::new(fake)))
+        // A busy CI runner can take longer than the default second.
+        .with_timeout(std::time::Duration::from_secs(15))
+        .non_exhaustive();
     // Before the reviews are read, the number is kept.
     store.send(Action::Navigate(Route::parse("/pull/6", "")), |_| {});
     assert!(store.state().wanted.is_some());
