@@ -692,11 +692,11 @@ impl State {
     }
 
     /// Whether go to definition comes from uh: as the editor set it, else
-    /// as rb web last answered, else on.
+    /// as rb web last answered, else off, as rb web starts.
     pub fn uh_on(&self) -> bool {
         self.uh
             .or_else(|| self.symbols.as_ref().map(|k| k.0.uh))
-            .unwrap_or(true)
+            .unwrap_or(false)
     }
 
     fn remember(&mut self) {

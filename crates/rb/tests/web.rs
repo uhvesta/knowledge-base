@@ -502,15 +502,15 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
         .map(|p| p.as_str().unwrap())
         .collect();
     assert_eq!(tree, ["README.md", "src/gone.rs", "src/lib.rs", "src/new.rs"]);
-    // Where things are defined, for go to definition, from uh, which rb
-    // builds in.
-    let symbols = server.get("/api/symbols?r=widgets");
-    assert_eq!(symbols["source"], "uh");
-    assert_eq!(symbols["uh"], true);
-    // The editor can turn uh off, and then rb only scans.
-    let scanned = server.get("/api/symbols?r=widgets&uh=0");
+    // Where things are defined, for go to definition. uh is off unless
+    // asked for, and then rb only scans.
+    let scanned = server.get("/api/symbols?r=widgets");
     assert_eq!(scanned["source"], "scan");
     assert_eq!(scanned["uh"], false);
+    // The editor can turn uh, which rb builds in, on.
+    let symbols = server.get("/api/symbols?r=widgets&uh=1");
+    assert_eq!(symbols["source"], "uh");
+    assert_eq!(symbols["uh"], true);
     let found: Vec<(&str, &str, u64)> = symbols["symbols"]
         .as_array()
         .unwrap()

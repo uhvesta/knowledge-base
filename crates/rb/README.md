@@ -141,10 +141,10 @@ tab). Clicking a name lights up everywhere it shows, and F12 or ⌘-click
 [uh](https://github.com/uhvesta/uh) as a library, so nothing else needs
 installing: uh parses the checkout and works out which definition each name
 means, so `self.copy()` goes to the `copy` it really calls. Files in
-languages uh doesn't read get a quick scan for their definitions. uh can be
-turned off: click "uh: on" in the editor's status bar (or run "Turn uh On
-or Off" from the command palette), or start `rb web --no-uh` to have it off
-from the start. With uh off, go to definition guesses by name.
+languages uh doesn't read get a quick scan for their definitions. uh is off
+unless you turn it on: click "uh: off" in the editor's status bar (or run
+"Turn uh On or Off" from the command palette), or start `rb web --uh` to have
+it on from the start. With uh off, go to definition guesses by name.
 
 `rb submit` opens a pull request in rb, not on GitHub: it reviews the branch
 you're on against its base, as `rb local` does, with a title, a Markdown

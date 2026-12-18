@@ -679,30 +679,34 @@ fn go_to_definition_opens_the_file_at_the_line() {
 }
 
 #[test]
-fn uh_turns_off_and_on() {
+fn uh_is_off_until_turned_on() {
     let (fake, mut store) = open();
     symbols_read(&mut store);
-    assert!(store.state().uh_on());
-    store.send(Action::Run(rb_app::model::Command::ToggleUh), |s| {
-        assert_eq!(s.uh, Some(false));
-        assert!(!s.uh_on());
-    });
-    symbols_read(&mut store);
-    let symbols = store.state().symbols.clone().expect("asked again").0;
+    // Off as rb web starts: definitions by name, none resolved.
+    assert!(!store.state().uh_on());
+    let symbols = store.state().symbols.clone().expect("asked").0;
     assert!(!symbols.uh);
     assert!(symbols.refs.is_empty());
-    assert!(
-        fake.calls()
-            .iter()
-            .any(|c| c.starts_with("GET /api/symbols") && c.contains("uh=0"))
-    );
     // By name only, `retry` still has its one definition.
     store.send(Action::GoToDefinition(word("src/sync.rs", 9, "retry")), |s| {
         assert_eq!(s.goto.as_ref().map(|g| (g.0.as_str(), g.1)), Some(("src/retry.rs", 4)));
     });
-    store.send(Action::SetUh(true), |s| assert!(s.uh_on()));
+    store.send(Action::Run(rb_app::model::Command::ToggleUh), |s| {
+        assert_eq!(s.uh, Some(true));
+        assert!(s.uh_on());
+    });
     symbols_read(&mut store);
-    assert!(store.state().symbols.clone().expect("asked again").0.uh);
+    let symbols = store.state().symbols.clone().expect("asked again").0;
+    assert!(symbols.uh);
+    assert!(!symbols.refs.is_empty());
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with("GET /api/symbols") && c.contains("uh=1"))
+    );
+    store.send(Action::SetUh(false), |s| assert!(!s.uh_on()));
+    symbols_read(&mut store);
+    assert!(!store.state().symbols.clone().expect("asked again").0.uh);
 }
 
 #[test]

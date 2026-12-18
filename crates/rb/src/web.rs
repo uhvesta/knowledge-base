@@ -80,7 +80,7 @@ pub struct Options {
     /// Let the new editor open a shell in a review's folder.
     pub terminal: bool,
     /// Ask uh where things are defined, unless the editor says not to.
-    /// Off with --no-uh.
+    /// On with --uh.
     pub uh: bool,
 }
 
@@ -1600,7 +1600,7 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
         } else {
             ""
         },
-        if options.uh { "" } else { " --no-uh" }
+        if options.uh { " --uh" } else { "" }
     );
     let keepalive = ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
     let local = options.port;

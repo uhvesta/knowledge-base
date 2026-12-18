@@ -574,8 +574,10 @@ fn screens() {
     screen.shoot(&mut snapshots, "pull-mode-split");
     screen.act(|window, cx| window.click("diff-unified", cx));
     screen.act(|window, cx| window.click("diff-full-file", cx));
-    // Navigation from uh: the card over `retry` with ⌘ down, where uh
-    // says it's defined, then its definition.
+    // Navigation from uh, turned on from the status bar: the card over
+    // `retry` with ⌘ down, where uh says it's defined, then its definition.
+    screen.act(|window, cx| window.click("status-uh", cx));
+    assert!(screen.state(|s| s.uh_on()), "the status bar turns uh on");
     for _ in 0..500 {
         if screen.state(|s| s.symbols.is_some()) {
             break;

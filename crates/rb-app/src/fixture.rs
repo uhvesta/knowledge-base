@@ -233,8 +233,9 @@ impl Fake {
             }
             ("GET", "/api/symbols") => {
                 let mut found = symbols(&review.head);
-                // uh off: the same definitions, from a scan, none resolved.
-                if param("uh").as_deref() == Some("0") {
+                // uh off unless asked for, as rb web starts: the same
+                // definitions, from a scan, none resolved.
+                if param("uh").as_deref() != Some("1") {
                     found["source"] = json!("scan");
                     found["uh"] = json!(false);
                     found["refs"] = json!([]);
