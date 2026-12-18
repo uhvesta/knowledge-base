@@ -339,21 +339,26 @@ pub fn add_skill(name: &str, text: &str) -> Vec<Step> {
 
 /// Takes the skill out of every agent's skills folder.
 pub fn remove_skill(name: &str) -> Vec<Step> {
+    remove_skill_unless(name, None)
+}
+
+/// Takes the skill out of every agent's skills folder, except where its
+/// folder holds `keep`: a file another tool that shares the skill leaves
+/// there, so uninstalling one tool doesn't take the skill from the other.
+pub fn remove_skill_unless(name: &str, keep: Option<&str>) -> Vec<Step> {
     skill_dirs()
         .into_iter()
         .filter_map(|(agent, dir)| {
             let folder = dir.join(name);
-            folder
-                .join("SKILL.md")
-                .exists()
-                .then(|| match std::fs::remove_dir_all(&folder) {
-                    Ok(()) => step(agent, Outcome::Done, format!("Took the {name} skill out of {agent}.")),
-                    Err(e) => step(
-                        agent,
-                        Outcome::Failed,
-                        format!("Couldn't remove {}: {e}", folder.display()),
-                    ),
-                })
+            let kept = keep.is_some_and(|keep| folder.join(keep).exists());
+            (folder.join("SKILL.md").exists() && !kept).then(|| match std::fs::remove_dir_all(&folder) {
+                Ok(()) => step(agent, Outcome::Done, format!("Took the {name} skill out of {agent}.")),
+                Err(e) => step(
+                    agent,
+                    Outcome::Failed,
+                    format!("Couldn't remove {}: {e}", folder.display()),
+                ),
+            })
         })
         .collect()
 }

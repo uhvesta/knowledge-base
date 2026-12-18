@@ -24,7 +24,8 @@
     "./skills/kb-capture",
     "./skills/kb-child",
     "./skills/kb-handoff",
-    "./skills/kb-compact"
+    "./skills/kb-compact",
+    "./skills/remote-setup"
   ],
   "mcpServers": {
     "kb": {

@@ -40,12 +40,24 @@ and takes the MCP server out, `--mode mcp` does the reverse, and
 from rb's own release, so after `brew upgrade uhvesta/tap/rb`, run
 `rb install` again. `rb uninstall` takes it all out.
 
-Without Homebrew, on macOS or Linux, this installs rb in `~/.local/bin`,
-checked against the release's checksums, then runs `rb install`:
+Without Homebrew, on macOS or Linux, this installs rb (and kb) in
+`~/.local/bin`, checked against the release's checksums, then runs
+`rb install`; `| sh -s -- rb` installs only rb:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/uhvesta/knowledge-base/main/scripts/install-rb.sh | sh
+curl -fsSL https://raw.githubusercontent.com/uhvesta/knowledge-base/main/scripts/install.sh | sh
 ```
+
+## Remote mode
+
+Agents on another computer can submit to, and pull from, the reviews on your
+main one. On the main computer, `rb ssh devbox --detach` puts rb on `devbox`,
+points it here and forwards rb web's port over SSH in the background. Then
+`rb submit` there pushes the branch and the review shows here; `rb pull`
+there brings your comments back. By hand: `rb remote token` here, and
+`rb remote set http://127.0.0.1:7420 --token -` there, with the port
+forwarded. The runbook is [docs/remote.md](../../docs/remote.md), and the
+`remote-setup` skill walks an agent through it with you.
 
 Over SSH, install rb on the remote computer, since that's where it works. For
 VS Code's Remote SSH, run `rb install vscode` in VS Code's terminal on that

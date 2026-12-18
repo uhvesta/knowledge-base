@@ -38,6 +38,7 @@ pub const SKILLS: &[(&str, &str)] = &[
     ("kb-child", include_str!("../../../skills/kb-child/SKILL.md")),
     ("kb-handoff", include_str!("../../../skills/kb-handoff/SKILL.md")),
     ("kb-compact", include_str!("../../../skills/kb-compact/SKILL.md")),
+    ("remote-setup", include_str!("../../../skills/remote-setup/SKILL.md")),
 ];
 
 /// The plugin's name in every agent, and in Claude Code its marketplace's.

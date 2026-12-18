@@ -234,6 +234,10 @@ fn rb_install_reaches_copilot_and_antigravity_and_switches_between_mcp_and_skill
         let text = std::fs::read_to_string(machine.root.join(file)).unwrap();
         assert!(text.starts_with("---\nname: rb\n"), "{file}");
     }
+    // With the step-by-step guide to remote mode beside it.
+    let guide = "home/.claude/skills/remote-setup/SKILL.md";
+    let text = std::fs::read_to_string(machine.root.join(guide)).unwrap();
+    assert!(text.starts_with("---\nname: remote-setup\n"), "{text}");
     assert!(machine.json(copilot)["mcpServers"]["rb"].is_null());
     assert_eq!(machine.json(copilot)["mcpServers"]["other"]["command"], "x");
     assert!(machine.json(antigravity)["mcpServers"]["rb"].is_null());
@@ -258,6 +262,7 @@ fn rb_install_reaches_copilot_and_antigravity_and_switches_between_mcp_and_skill
     let (ok, out) = machine.rb(&["uninstall"]);
     assert!(ok, "{out}");
     assert!(skills.iter().all(|f| !machine.root.join(f).exists()));
+    assert!(!machine.root.join(guide).exists());
     assert!(machine.json(copilot)["mcpServers"]["rb"].is_null());
     assert!(machine.json(antigravity)["mcpServers"]["rb"].is_null());
     let (ok, out) = machine.rb(&["install", "--mode", "nope"]);

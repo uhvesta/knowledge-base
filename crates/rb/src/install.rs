@@ -61,6 +61,10 @@ pub struct Options {
 
 /// The skill agents get in skills mode.
 const SKILL: &str = include_str!("../skill/SKILL.md");
+/// The step-by-step guide to remote mode, which kb installs too.
+const REMOTE_SKILL: &str = include_str!("../../../skills/remote-setup/SKILL.md");
+/// The file kb leaves in a skill folder it installed.
+const KB_STAMP: &str = ".kb-installed";
 
 /// What agents get when nobody has picked: the MCP server, as before modes.
 const DEFAULT_MODE: agent_setup::Mode = agent_setup::Mode::Mcp;
@@ -159,7 +163,14 @@ fn agents(part: Part, steps: Vec<agent_setup::Step>) -> Vec<Step> {
 fn take_out(part: Part) -> Vec<Step> {
     match part {
         Part::Mcp => agents(part, agent_setup::remove_mcp("rb")),
-        Part::Skills => agents(part, agent_setup::remove_skill("rb")),
+        Part::Skills => {
+            let mut steps = agents(part, agent_setup::remove_skill("rb"));
+            steps.extend(agents(
+                part,
+                agent_setup::remove_skill_unless("remote-setup", Some(KB_STAMP)),
+            ));
+            steps
+        }
         Part::Vscode | Part::Nvim => Vec::new(),
     }
 }
@@ -377,6 +388,10 @@ fn mcp(all: bool) -> Vec<Step> {
 
 fn skills(all: bool) -> Vec<Step> {
     let mut steps = agents(Part::Skills, agent_setup::add_skill("rb", SKILL));
+    steps.extend(agents(
+        Part::Skills,
+        agent_setup::add_skill("remote-setup", REMOTE_SKILL),
+    ));
     if steps.is_empty() && all {
         steps.push(Step {
             part: Part::Skills,

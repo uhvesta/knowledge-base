@@ -28,6 +28,7 @@ rust_binary(
     # page `rb web` serves, built by crates/rb/web/build.mjs.
     compile_data = [
         "skill/SKILL.md",
+        "//:embedded",
         "//editors/nvim:plugin",
     ] + glob(["web/dist/**"]) + NEXT,
     proc_macro_deps = all_crate_deps(proc_macro = True),
@@ -57,6 +58,7 @@ rust_test_suite(
     aliases = aliases(),
     compile_data = [
         "skill/SKILL.md",
+        "//:embedded",
         "tests/fixtures/fake-ssh",
         "//editors/nvim:plugin",
     ],

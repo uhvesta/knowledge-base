@@ -149,4 +149,12 @@ far. Then, for each one:
   no longer applies. It shows as the thread's last message. Leave questions,
   disagreements and anything you're unsure of open for the user.
 
+## On a remote computer
+
+If `rb remote` says this computer uses a host, every review command runs on
+the host's reviews: `rb submit` pushes the branch first, and `rb pull`,
+`rb reply` and `rb resolve` work on the host's review of the current branch.
+Commit before you submit, since only pushed commits reach the host. To set a
+computer up for this, follow the `remote-setup` skill.
+
 `rb --help` and `rb <command> --help` list every command and flag.

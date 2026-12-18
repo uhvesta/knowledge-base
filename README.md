@@ -40,11 +40,13 @@ rb install        # the VS Code extension, the Neovim plugin and rb's MCP server
 
 Both installers reach the agents they find: Claude Code, Codex, Copilot (the CLI, and Copilot's chat in VS Code through VS Code's `mcp.json`) and Antigravity (`~/.gemini/config/mcp_config.json`, which its editor and CLI share).
 
-Without Homebrew, this installs `rb` in `~/.local/bin` (checked against the release's checksums) and runs `rb install`. It works on a remote computer over SSH too:
+Without Homebrew, this installs `rb` and `kb` in `~/.local/bin` (checked against the release's checksums) and sets them up for your agents, on Linux or macOS. It works on a remote computer over SSH too; `| sh -s -- rb` installs only rb:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/uhvesta/knowledge-base/main/scripts/install-rb.sh | sh
+curl -fsSL https://raw.githubusercontent.com/uhvesta/knowledge-base/main/scripts/install.sh | sh
 ```
+
+Remote mode lets agents on other computers use your main computer's reviews and vault over an SSH port forward: `rb ssh devbox --detach` and `kb ssh devbox --detach` set one up from here. [docs/remote.md](docs/remote.md) is the runbook, and the `remote-setup` skill walks you through it one step at a time.
 
 Only the VS Code extension, with no `rb` yet:
 
