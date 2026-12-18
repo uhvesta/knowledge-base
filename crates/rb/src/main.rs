@@ -12,13 +12,13 @@ mod git;
 mod github;
 mod install;
 mod mcp;
+mod remote;
 mod review;
 mod sessions;
 mod store;
 mod terminal;
 mod web;
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -436,6 +436,21 @@ enum Command {
         #[arg(long, value_name = "MODE")]
         mode: Option<agent_setup::Mode>,
     },
+    /// Use rb from another computer against the reviews on your main one:
+    /// `rb remote set URL --token -` points this computer at the host, whose
+    /// `rb web` keeps the reviews. Then rb's review commands and its MCP
+    /// server run there: `rb submit` pushes your branch and the host shows
+    /// it. `rb remote token` on the host prints its token; `rb ssh HOST`
+    /// on the host sets a computer up in one go.
+    Remote {
+        #[command(subcommand)]
+        action: Option<remote::Action>,
+    },
+    /// Set another computer up to use this one's reviews: put rb there,
+    /// point it here, and forward rb web's port over SSH. Then rb on that
+    /// computer, and its agents, submit and pull here. Opens a shell there,
+    /// runs one rb command there, or with --detach stays in the background.
+    Ssh(remote::SshArgs),
     /// Take out what `rb install` set up.
     Uninstall {
         #[arg(value_enum)]
@@ -458,7 +473,14 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Error> {
     match &cli.command {
-        Command::Mcp => return mcp::serve(),
+        Command::Mcp => {
+            return match remote::client()? {
+                Some(client) => remote::mcp(client),
+                None => mcp::serve(),
+            };
+        }
+        Command::Remote { action } => return remote::command(action.as_ref(), cli.json),
+        Command::Ssh(args) => return remote::ssh(args, cli.json),
         Command::Web {
             port,
             full,
@@ -514,16 +536,60 @@ fn run(cli: Cli) -> Result<(), Error> {
         _ => {}
     }
     let meta = store::Meta::from_cli(&cli.meta)?;
-    let store = Store::open()?;
-    let mut state = store.load()?;
+    if remote::routed(&cli.command)
+        && let Some(client) = remote::client()?
+    {
+        return remote::run(&client, &cli, meta);
+    }
     let here = std::env::current_dir().map_err(|e| Error::new(e.to_string()))?;
     let mut out = std::io::stdout().lock();
+    let mut err = std::io::stderr().lock();
+    exec(
+        cli.command,
+        cli.json,
+        meta,
+        Io {
+            out: &mut out,
+            err: &mut err,
+            here,
+            stdin: None,
+            branch: None,
+        },
+    )
+}
+
+/// Where a command's output goes and what it reads: this terminal, or, on
+/// the host, a remote computer's command.
+pub(crate) struct Io<'a> {
+    pub out: &'a mut dyn std::io::Write,
+    pub err: &'a mut dyn std::io::Write,
+    /// The folder the command runs in. On the host, the review's folder for
+    /// the remote computer's branch.
+    pub here: PathBuf,
+    /// What `-` reads, sent along by a remote computer; stdin otherwise.
+    pub stdin: Option<String>,
+    /// For `rb submit` from a remote computer: the branch it pushed.
+    pub branch: Option<review::Branch>,
+}
+
+/// Runs a review command, writing what it says to `io`.
+pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: Io<'_>) -> Result<(), Error> {
+    let Io {
+        out,
+        err,
+        here,
+        stdin,
+        branch,
+    } = io;
+    let store = Store::open()?;
+    let mut state = store.load()?;
     let mut say = |text: String| {
         let _ = writeln!(out, "{text}");
     };
+    let words = |text: Vec<String>| words(text, stdin.as_deref());
     // Accept and dismiss differ only in the call they make.
-    let accepting = matches!(cli.command, Command::Accept { .. });
-    match cli.command {
+    let accepting = matches!(command, Command::Accept { .. });
+    match command {
         Command::Pr {
             pr,
             repo,
@@ -547,12 +613,12 @@ fn run(cli: Cli) -> Result<(), Error> {
             if code {
                 open_in_code(&review.path);
             }
-            if cli.json {
+            if json {
                 let changes = review::changes(review)?;
                 say(pretty(&review::status_json(review, &changes, false)));
             } else {
                 if let Some(title) = &review.title {
-                    eprintln!("rb: {}: {title}", review.name);
+                    let _ = writeln!(err, "rb: {}: {title}", review.name);
                 }
                 say(review.path.display().to_string());
             }
@@ -567,7 +633,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             store.save(&state)?;
             let review = &state.reviews[i];
             let changes = review::changes(review)?;
-            if cli.json {
+            if json {
                 say(pretty(&review::status_json(review, &changes, false)));
             } else {
                 say(format!(
@@ -585,8 +651,11 @@ fn run(cli: Cli) -> Result<(), Error> {
             base,
             author,
         } => {
-            let dir = path.unwrap_or_else(|| here.clone());
-            let i = review::local(&mut state, &dir, base, false)?;
+            let i = match branch {
+                // From a remote computer: the branch it pushed.
+                Some(branch) => review::branch(&store, &mut state, branch)?,
+                None => review::local(&mut state, &path.unwrap_or_else(|| here.clone()), base, false)?,
+            };
             let body = match body {
                 Some(text) => Some(words(vec![text])?),
                 None => None,
@@ -612,7 +681,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             store.save(&state)?;
             let review = &state.reviews[i];
             let link = review::link(review.number, None);
-            if cli.json {
+            if json {
                 let mut about = review::about(review);
                 about["link"] = json!(link);
                 about["meta"] = json!(meta);
@@ -629,10 +698,13 @@ fn run(cli: Cli) -> Result<(), Error> {
                         sessions::short(id),
                         review.number
                     )),
-                    None => eprintln!(
-                        "rb: tip: set {} to your agent session id, so the person can trace this back and resume it.",
-                        sessions::SESSION_VAR
-                    ),
+                    None => {
+                        let _ = writeln!(
+                            err,
+                            "rb: tip: set {} to your agent session id, so the person can trace this back and resume it.",
+                            sessions::SESSION_VAR
+                        );
+                    }
                 }
             }
         }
@@ -644,7 +716,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             let r = &state.reviews[i];
             let file = file.map(|f| review::relative(&r.path, &here.join(&f).to_string_lossy()).unwrap_or(f));
             let link = review::link(r.number, file.as_deref().map(|f| (f, line)));
-            if cli.json {
+            if json {
                 say(pretty(&json!({ "review": r.name, "number": r.number, "link": link })));
             } else {
                 say(link);
@@ -653,7 +725,7 @@ fn run(cli: Cli) -> Result<(), Error> {
         Command::Status { path, all } => {
             let dir = path.unwrap_or_else(|| here.clone());
             let Some(i) = state.containing(&dir) else {
-                if cli.json {
+                if json {
                     say(pretty(&json!({ "review": null, "files": [], "seen": 0 })));
                     return Ok(());
                 }
@@ -664,7 +736,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             };
             let review = &state.reviews[i];
             let changes = review::changes(review)?;
-            if cli.json {
+            if json {
                 say(pretty(&review::status_json(review, &changes, all)));
             } else {
                 let seen = changes.iter().filter(|c| c.seen).count();
@@ -688,7 +760,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             let i = pick(&state, r#in.as_deref(), &here)?;
             let count = review::clear(&mut state, i, &paths, undo)?;
             store.save(&state)?;
-            if cli.json {
+            if json {
                 say(pretty(&json!({ "cleared": count, "undo": undo })));
             } else if undo {
                 say(format!("{} marked as not seen.", files(count)));
@@ -700,8 +772,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             let i = pick(&state, r#in.as_deref(), &here)?;
             let bytes = review::base_file(&state.reviews[i], &file)?;
             drop(say);
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(&bytes).map_err(|e| Error::new(e.to_string()))?;
+            out.write_all(&bytes).map_err(|e| Error::new(e.to_string()))?;
         }
         Command::Comment {
             at,
@@ -745,7 +816,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                 },
             )?;
             store.save(&state)?;
-            if cli.json {
+            if json {
                 say(pretty(&json!({ "id": id })));
             } else {
                 say(format!("Comment {id} added."));
@@ -756,7 +827,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             match action {
                 None => {
                     let list = context::list(&state.reviews[i]);
-                    if cli.json {
+                    if json {
                         say(pretty(&json!({ "review": state.reviews[i].name, "context": list })));
                     } else if list.is_empty() {
                         say(format!(
@@ -811,7 +882,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                         },
                     )?;
                     store.save(&state)?;
-                    if cli.json {
+                    if json {
                         say(pretty(&json!({ "id": id })));
                     } else {
                         say(format!("Attached as {id} to {}.", state.reviews[i].name));
@@ -820,7 +891,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                 Some(ContextAction::Rm { id }) => {
                     context::remove(&mut state, i, id)?;
                     store.save(&state)?;
-                    if cli.json {
+                    if json {
                         say(pretty(&json!({ "removed": id })));
                     } else {
                         say(format!("Took {id} off {}.", state.reviews[i].name));
@@ -833,7 +904,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             let author = author.unwrap_or_else(|| comments::default_author(&state.reviews[i]));
             comments::reply(&mut state, i, id, author, words(text)?, meta.clone())?;
             store.save(&state)?;
-            if cli.json {
+            if json {
                 say(pretty(&json!({ "id": id })));
             } else {
                 say(format!("Replied to comment {id}."));
@@ -843,7 +914,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             let i = pick(&state, r#in.as_deref(), &here)?;
             let review = &state.reviews[i];
             let text = comments::prompt(review);
-            if cli.json {
+            if json {
                 say(pretty(&json!({
                     "review": review.name,
                     "folder": review.path,
@@ -857,7 +928,7 @@ fn run(cli: Cli) -> Result<(), Error> {
         Command::Comments { all, r#in, .. } => {
             let i = pick(&state, r#in.as_deref(), &here)?;
             let list = comments::list(&state.reviews[i], all);
-            if cli.json {
+            if json {
                 say(pretty(&json!({ "review": state.reviews[i].name, "comments": list })));
             } else if list.is_empty() {
                 say(format!("{} has no open comments.", state.reviews[i].name));
@@ -910,7 +981,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             let i = pick(&state, r#in.as_deref(), &here)?;
             let review = &state.reviews[i];
             let text = comments::self_review_prompt(review);
-            if cli.json {
+            if json {
                 say(pretty(
                     &json!({ "review": review.name, "folder": review.path, "prompt": text }),
                 ));
@@ -927,7 +998,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             };
             let count = comments::judge(&mut state, i, &ids, verdict)?;
             store.save(&state)?;
-            if cli.json {
+            if json {
                 say(pretty(&json!({ "verdict": verdict, "count": count })));
             } else {
                 let what = plural_comments(count);
@@ -942,7 +1013,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             let i = pick(&state, r#in.as_deref(), &here)?;
             let count = comments::ack(&mut state, i, &ids, undo)?;
             store.save(&state)?;
-            if cli.json {
+            if json {
                 say(pretty(&json!({ "acked": !undo, "count": count })));
             } else if undo {
                 say(format!("Marked {} as new again.", plural_comments(count)));
@@ -975,7 +1046,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             };
             let count = comments::resolve(&mut state, i, &ids, !undo, reason)?;
             store.save(&state)?;
-            if cli.json {
+            if json {
                 say(pretty(&json!({ "resolved": !undo, "count": count })));
             } else if undo {
                 say(format!("Opened {} again.", plural_comments(count)));
@@ -990,7 +1061,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             };
             let r = &state.reviews[i];
             let list = sessions::list(r);
-            if cli.json {
+            if json {
                 say(pretty(
                     &json!({ "review": r.name, "number": r.number, "sessions": list }),
                 ));
@@ -1032,7 +1103,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             let i = state.find(&review)?;
             let count = sessions::untag(&mut state.reviews[i], session.as_deref());
             store.save(&state)?;
-            if cli.json {
+            if json {
                 say(pretty(&json!({ "untagged": count })));
             } else {
                 say(format!(
@@ -1054,7 +1125,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                     .ok();
                 rows.push((review, open));
             }
-            if cli.json {
+            if json {
                 let list: Vec<_> = rows
                     .iter()
                     .map(|(review, open)| {
@@ -1100,7 +1171,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                     store.save(&state)?;
                 }
             }
-            if cli.json {
+            if json {
                 say(pretty(&json!({ "removed": names })));
             } else {
                 say(format!(
@@ -1113,7 +1184,12 @@ fn run(cli: Cli) -> Result<(), Error> {
                 ));
             }
         }
-        Command::Mcp | Command::Web { .. } | Command::Install { .. } | Command::Uninstall { .. } => {
+        Command::Mcp
+        | Command::Web { .. }
+        | Command::Install { .. }
+        | Command::Uninstall { .. }
+        | Command::Remote { .. }
+        | Command::Ssh(_) => {
             unreachable!("handled above")
         }
     }
@@ -1193,8 +1269,11 @@ fn open_in_code(path: &std::path::Path) {
 
 /// A comment's text from the command line: its words, or stdin when it's
 /// `-`, so Markdown with line breaks and code blocks comes through whole.
-fn words(text: Vec<String>) -> Result<String, Error> {
+fn words(text: Vec<String>, given: Option<&str>) -> Result<String, Error> {
     if text.len() == 1 && text[0] == "-" {
+        if let Some(given) = given {
+            return Ok(given.to_string());
+        }
         let mut read = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut read)
             .map_err(|e| Error::new(format!("Couldn't read stdin: {e}")))?;

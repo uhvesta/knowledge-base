@@ -644,6 +644,10 @@ fn handle(stream: &mut TcpStream, shared: &Shared, request: &Request) -> std::io
     if cross && !navigating {
         return refuse(stream, Response::error(403, "rb web doesn't answer other sites."));
     }
+    // Another computer's rb, over an SSH forward, with the host's token.
+    if request.path.starts_with("/api/remote/") {
+        return send(stream, remote(shared, request));
+    }
     let Some(token) = &shared.token else {
         return answer(stream, shared, request, host);
     };
@@ -703,6 +707,49 @@ fn handle(stream: &mut TcpStream, shared: &Shared, request: &Request) -> std::io
         );
     }
     answer(stream, shared, request, host)
+}
+
+/// A remote computer's rb: its commands and its MCP tools, run here.
+fn remote(shared: &Shared, request: &Request) -> Response {
+    if !crate::remote::allowed(&shared.home, request.header("authorization")) {
+        return Response::error(
+            401,
+            "That isn't this rb web's token. `rb remote token` on the host prints it.",
+        );
+    }
+    let read = |what: &str| -> Result<Value, Response> {
+        serde_json::from_slice(&request.body).map_err(|e| Response::error(400, &format!("That isn't {what}: {e}")))
+    };
+    match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/api/remote/ping") => {
+            let reviews = shared.store().load().map(|s| s.reviews.len()).unwrap_or(0);
+            Response::json(&json!({ "rb": true, "version": env!("CARGO_PKG_VERSION"), "reviews": reviews }))
+        }
+        ("POST", "/api/remote/cli") => {
+            let body = match read("a command").and_then(|v| {
+                serde_json::from_value::<host_link::protocol::CliRequest>(v)
+                    .map_err(|e| Response::error(400, &format!("That isn't a command: {e}")))
+            }) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let _held = shared.writing.lock().unwrap_or_else(|e| e.into_inner());
+            let reply = crate::remote::answer_cli(body);
+            Response::json(&serde_json::to_value(reply).unwrap_or_default())
+        }
+        ("POST", "/api/remote/mcp") => {
+            let call = match read("a tool call").and_then(|v| {
+                serde_json::from_value::<crate::remote::ToolCall>(v)
+                    .map_err(|e| Response::error(400, &format!("That isn't a tool call: {e}")))
+            }) {
+                Ok(call) => call,
+                Err(response) => return response,
+            };
+            let _held = shared.writing.lock().unwrap_or_else(|e| e.into_inner());
+            Response::json(&crate::remote::answer_tool(call))
+        }
+        _ => Response::error(404, "rb web doesn't know that remote call."),
+    }
 }
 
 /// A request that's been let in: checks a change came from the page, then
@@ -1346,7 +1393,7 @@ fn review_link(store: &Store, path: Option<&std::path::Path>) -> Result<String, 
 }
 
 /// Whether an rb web answers on this port already.
-fn serving(port: u16) -> bool {
+pub(crate) fn serving(port: u16) -> bool {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_secs(1)) else {
         return false;

@@ -36,6 +36,7 @@ rust_binary(
     deps = all_crate_deps(normal = True) + [
         ":build_script",
         "//crates/agent-setup",
+        "//crates/host-link",
     ],
 )
 

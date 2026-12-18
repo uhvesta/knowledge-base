@@ -213,6 +213,193 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
     Ok(i)
 }
 
+/// A branch a remote computer pushed and sent with `rb submit`: where its
+/// repository is, the branch, the commit and what it merges into.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Branch {
+    /// The repository's address, as the remote computer's origin has it.
+    pub url: String,
+    pub branch: String,
+    pub sha: String,
+    /// The branch it merges into; the repository's default when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+/// `owner/name` for a repository's address, for any host: the last two
+/// parts of its path, or `local/name` with one.
+pub fn repo_name(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let path = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path),
+        // git@host:owner/name
+        None => url.rsplit_once(':').map_or(url, |(_, path)| path),
+    };
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != "." && *p != "..")
+        .collect();
+    let clean = |p: &str| -> String {
+        p.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "-_.".contains(c) {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect()
+    };
+    match parts.as_slice() {
+        [] => "local/repository".into(),
+        [name] => format!("local/{}", clean(name)),
+        [.., owner, name] => format!("{}/{}", clean(owner), clean(name)),
+    }
+}
+
+/// The review's name for a branch from a remote computer.
+pub fn branch_name(url: &str, branch: &str) -> String {
+    format!("{}:{branch}", repo_name(url))
+}
+
+/// Checks out a branch a remote computer pushed, at the commit it sent,
+/// from rb's partial clone of the repository, and returns its index in the
+/// state. The review is named `owner/name:branch`, and a later submit of
+/// the same branch updates it.
+pub fn branch(store: &Store, state: &mut State, wanted: Branch) -> Result<usize, Error> {
+    let Branch { url, branch, sha, base } = wanted;
+    let refname = |name: &str| git::ok(&store.home, &["check-ref-format", "--branch", name]);
+    if !refname(&branch) || branch.starts_with('-') {
+        return Err(Error::new(format!("{branch} isn't a branch name.")));
+    }
+    if sha.len() < 7 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::new(format!("{sha} isn't a commit id.")));
+    }
+    if url.starts_with('-') || url.trim().is_empty() {
+        return Err(Error::new(format!("{url} isn't a repository's address.")));
+    }
+    let repo = repo_name(&url);
+    let mirror = store.mirror(&repo);
+    if !mirror.exists() {
+        std::fs::create_dir_all(mirror.parent().expect("a mirror has a parent"))
+            .map_err(|e| Error::new(format!("Couldn't make {}: {e}", mirror.display())))?;
+        let to = mirror.to_string_lossy().to_string();
+        git::run(
+            &store.home,
+            &["clone", "--bare", "--filter=blob:none", "--no-tags", "--", &url, &to],
+        )
+        .map_err(|e| Error::new(format!("The host couldn't clone {url}: {e}")))?;
+    } else {
+        git::run(&mirror, &["remote", "set-url", "origin", &url])?;
+    }
+    let base_branch = match base.filter(|b| !b.trim().is_empty()) {
+        Some(base) if refname(&base) && !base.starts_with('-') => base,
+        Some(base) => return Err(Error::new(format!("{base} isn't a branch name."))),
+        None => default_branch(&mirror).unwrap_or_else(|| "main".into()),
+    };
+    let branch_ref = format!("refs/rb/branch/{branch}");
+    let base_ref = format!("refs/rb/base/{base_branch}");
+    git::run(
+        &mirror,
+        &[
+            "fetch",
+            "--no-tags",
+            "--force",
+            "origin",
+            &format!("+refs/heads/{branch}:{branch_ref}"),
+            &format!("+refs/heads/{base_branch}:{base_ref}"),
+        ],
+    )
+    .map_err(|e| {
+        Error::new(format!(
+            "The host couldn't fetch {branch} and {base_branch} from {url}. Was the branch pushed? {e}"
+        ))
+    })?;
+    let commit = format!("{sha}^{{commit}}");
+    if !git::ok(&mirror, &["cat-file", "-e", &commit]) {
+        // Pushed again since: fetch the very commit.
+        let _ = git::run(&mirror, &["fetch", "--no-tags", "origin", &sha]);
+        if !git::ok(&mirror, &["cat-file", "-e", &commit]) {
+            return Err(Error::new(format!(
+                "The host fetched {branch} from {url}, but {sha} isn't on it. Push it, then submit again."
+            )));
+        }
+    }
+    let name = format!("{repo}:{branch}");
+    let path = store
+        .home
+        .join("checkouts")
+        .join(repo.replace('/', "-"))
+        .join(format!("branch-{}", branch.replace(['/', '\\'], "-")));
+    let existing = state.reviews.iter().position(|r| r.name == name);
+    match existing {
+        Some(i) if path.exists() => {
+            let review = state.reviews[i].clone();
+            drop_ghosts(state, i, &review.ghosts.clone())?;
+            git::run(&path, &["checkout", "--detach", &sha]).map_err(|e| {
+                Error::new(format!(
+                    "{name} has changes of its own on the host, so rb left it as it was. {e}"
+                ))
+            })?;
+        }
+        _ => {
+            if path.exists() {
+                git::run(&mirror, &["worktree", "prune"])?;
+            }
+            std::fs::create_dir_all(path.parent().expect("a checkout has a parent"))
+                .map_err(|e| Error::new(e.to_string()))?;
+            let to = path.to_string_lossy().to_string();
+            git::run(&mirror, &["worktree", "add", "--detach", &to, &sha])?;
+        }
+    }
+    let review = Review {
+        name: name.clone(),
+        number: 0,
+        opened_by: None,
+        opened_at: 0,
+        path: canonical(&path),
+        repo: Some(repo),
+        pr: None,
+        title: None,
+        url: None,
+        base: base_ref,
+        branch: Some(branch),
+        kb: None,
+        seen: Default::default(),
+        ghosts: Vec::new(),
+        show_deleted: true,
+        local: false,
+        comments: Vec::new(),
+        context: Vec::new(),
+        opened_meta: None,
+        pushes: Vec::new(),
+    };
+    let i = match existing {
+        Some(i) => {
+            let old = std::mem::replace(&mut state.reviews[i], review);
+            let r = &mut state.reviews[i];
+            r.number = old.number;
+            r.opened_by = old.opened_by;
+            r.opened_at = old.opened_at;
+            r.title = old.title;
+            r.kb = old.kb;
+            r.seen = old.seen;
+            r.comments = old.comments;
+            r.context = old.context;
+            r.opened_meta = old.opened_meta;
+            r.pushes = old.pushes;
+            i
+        }
+        None => {
+            state.reviews.push(review);
+            state.reviews.len() - 1
+        }
+    };
+    state.number();
+    write_ghosts(state, i)?;
+    Ok(i)
+}
+
 /// Starts a review of a repository the person already has, against a
 /// branch: what HEAD and the working tree changed since they left it.
 pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: bool) -> Result<usize, Error> {

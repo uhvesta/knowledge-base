@@ -49,7 +49,15 @@ fn client_name(params: &Value) -> Option<String> {
     )
 }
 
-fn author() -> String {
+thread_local! {
+    /// On the host, the remote agent's name, for its tool call.
+    static AS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn author() -> String {
+    if let Some(name) = AS.with(|a| a.borrow().clone()) {
+        return name;
+    }
     CLIENT
         .lock()
         .ok()
@@ -58,6 +66,12 @@ fn author() -> String {
 }
 
 pub fn serve() -> Result<(), Error> {
+    serve_with(&call)
+}
+
+/// Serves MCP on stdin and stdout, with `call` running each tool: rb's own
+/// tools, or on a remote computer, the host's.
+pub fn serve_with(call: &dyn Fn(&Value) -> Value) -> Result<(), Error> {
     git::NO_PROMPT.store(true, Ordering::Relaxed);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
@@ -66,7 +80,7 @@ pub fn serve() -> Result<(), Error> {
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(answer) = handle(&line) {
+        if let Some(answer) = handle(&line, call) {
             let text = serde_json::to_string(&answer).unwrap_or_default();
             if writeln!(stdout, "{text}").and_then(|()| stdout.flush()).is_err() {
                 break;
@@ -76,19 +90,19 @@ pub fn serve() -> Result<(), Error> {
     Ok(())
 }
 
-fn handle(line: &str) -> Option<Value> {
+fn handle(line: &str, call: &dyn Fn(&Value) -> Value) -> Option<Value> {
     let message: Value = match serde_json::from_str(line) {
         Ok(message) => message,
         Err(err) => return Some(failure(Value::Null, -32700, &format!("That isn't JSON: {err}"))),
     };
     if let Value::Array(batch) = message {
-        let answers: Vec<Value> = batch.into_iter().filter_map(one).collect();
+        let answers: Vec<Value> = batch.into_iter().filter_map(|m| one(m, call)).collect();
         return (!answers.is_empty()).then_some(Value::Array(answers));
     }
-    one(message)
+    one(message, call)
 }
 
-fn one(message: Value) -> Option<Value> {
+fn one(message: Value, call: &dyn Fn(&Value) -> Value) -> Option<Value> {
     let id = message.get("id").cloned()?;
     let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -129,7 +143,12 @@ fn failure(id: Value, code: i64, message: &str) -> Value {
 fn call(params: &Value) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-    match run_tool(name, &args) {
+    answer(run_tool(name, &args))
+}
+
+/// A tool's result as MCP sends it.
+pub(crate) fn answer(result: Result<Value, Error>) -> Value {
+    match result {
         Ok(value) => json!({
             "content": [{ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() }],
             "structuredContent": value,
@@ -148,6 +167,14 @@ fn text(args: &Value, key: &str) -> Option<String> {
 
 fn need(args: &Value, key: &str) -> Result<String, Error> {
     text(args, key).ok_or_else(|| Error::new(format!("Give {key}.")))
+}
+
+/// Runs a tool for a remote computer's agent, as `author`.
+pub(crate) fn run_tool_as(name: &str, args: &Value, author: Option<String>) -> Result<Value, Error> {
+    AS.with(|a| *a.borrow_mut() = author);
+    let result = run_tool(name, args);
+    AS.with(|a| *a.borrow_mut() = None);
+    result
 }
 
 fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
@@ -176,8 +203,18 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             Ok(review::status_json(&state.reviews[i], &changes, false))
         }
         "submit_pull_request" => {
-            let path = need(args, "path")?;
-            let i = review::local(&mut state, std::path::Path::new(&path), text(args, "base"), false)?;
+            let i = match args.get("branch").filter(|b| b.is_object()) {
+                // From a remote computer: the branch it pushed.
+                Some(branch) => {
+                    let branch = serde_json::from_value(branch.clone())
+                        .map_err(|e| Error::new(format!("branch isn't readable: {e}")))?;
+                    review::branch(&store, &mut state, branch)?
+                }
+                None => {
+                    let path = need(args, "path")?;
+                    review::local(&mut state, std::path::Path::new(&path), text(args, "base"), false)?
+                }
+            };
             let review = &mut state.reviews[i];
             if let Some(title) = text(args, "title") {
                 review.title = Some(title);

@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 agent-setup.workspace = true
+host-link.workspace = true
 base64.workspace = true
 clap.workspace = true
 getrandom.workspace = true

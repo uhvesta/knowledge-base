@@ -183,14 +183,22 @@ try {
   await page.waitForSelector(".rb-compose textarea");
   await page.waitForFunction(() => document.activeElement?.matches(".rb-compose textarea"));
   await page.keyboard.type("Should this be public?");
-  // The new card can still be settling into the editor's view zone.
-  const go = await page.waitForSelector(".rb-compose button.go", { visible: true });
-  await go.evaluate((b) => b.scrollIntoView({ block: "center" }));
-  await page.waitForFunction((b) => {
-    const r = b.getBoundingClientRect();
-    return r.width > 0 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest("button.go") === b;
-  }, {}, go);
-  await go.click();
+  // The new card can still be settling into the editor's view zone, and
+  // the editor may draw it again meanwhile: then take the new one.
+  for (let tries = 0; ; tries++) {
+    try {
+      const go = await page.waitForSelector(".rb-compose button.go", { visible: true });
+      await go.evaluate((b) => b.scrollIntoView({ block: "center" }));
+      await page.waitForFunction((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest("button.go") === b;
+      }, { timeout: 5000 }, go);
+      await go.click();
+      break;
+    } catch (err) {
+      if (tries >= 5 || !/detached|Timeout|timeout/.test(String(err))) throw err;
+    }
+  }
   await page.waitForFunction(() => document.querySelectorAll(".rb-card:not(.rb-compose)").length === 2 && !document.querySelector(".rb-compose"));
   const mine = JSON.parse(run("comments", "--json")).comments.find((c) => c.body === "Should this be public?");
   assert.equal(mine.author, "Ada");
@@ -208,7 +216,7 @@ try {
   await page.waitForFunction(() => document.querySelector("#toast").textContent.startsWith("Copied 3 comments as a prompt"));
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(copied.trimEnd(), run("pull").trimEnd());
-  assert.match(copied, /Don't resolve any comment/);
+  assert.match(copied, /resolve it with a short reason/);
   await shot("comments-copied-as-a-prompt");
 
   await page.click('[data-mode="split"]');
