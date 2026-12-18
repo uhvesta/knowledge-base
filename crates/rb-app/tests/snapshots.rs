@@ -402,5 +402,84 @@ fn screens() {
     screen.settle();
     assert!(!screen.state(|s| s.terminal), "ctrl-` closes the terminal");
 
+    // The pull request view. The editor's button opens the review as a
+    // pull request, at its conversation.
+    screen.act(|window, cx| window.click("tab-0-0", cx));
+    screen.act(|window, cx| window.click("open-as-pull-request", cx));
+    screen.until("the conversation", |window, _| window.try_find("merge-box").is_some());
+    assert_eq!(screen.state(|s| s.route().address()), "/pull/7");
+    let threads = |s: &State| {
+        s.detail().is_some_and(|d| {
+            d.comments.iter().all(|c| {
+                s.texts
+                    .get(&c.path)
+                    .is_some_and(|t| t.head.is_some() && t.base.is_some())
+            })
+        })
+    };
+    while !screen.state(threads) {
+        screen.settle();
+    }
+    screen.shoot(&mut snapshots, "pull-conversation");
+    let workbench = screen.workbench.clone();
+    screen
+        .cx
+        .update(|cx| workbench.read(cx).pull_scroll().scroll_to_bottom());
+    screen.shoot(&mut snapshots, "pull-merge-box");
+    screen.cx.update(|cx| {
+        workbench
+            .read(cx)
+            .pull_scroll()
+            .set_offset(gpui_kit::point(px(0.), px(0.)))
+    });
+    screen.settle();
+
+    // Files changed: every file's diff, with its threads on their lines.
+    screen.act(|window, cx| window.click("tab-files", cx));
+    let files = |s: &State| {
+        s.detail().is_some_and(|d| {
+            d.files.iter().all(|c| {
+                s.texts
+                    .get(&c.path)
+                    .is_some_and(|t| t.head.is_some() && t.base.is_some())
+            })
+        })
+    };
+    while !screen.state(files) {
+        screen.settle();
+    }
+    screen.shoot(&mut snapshots, "pull-files");
+    // A thread's file name goes to its file there.
+    screen.act(|window, cx| window.click("file-tree-src/sync.rs", cx));
+    assert_eq!(screen.state(|s| s.route().address()), "/pull/7/files#src/sync.rs");
+    screen.shoot(&mut snapshots, "pull-files-sync");
+    // Viewed is Mark as Seen.
+    screen.act(|window, cx| window.click("viewed-src/sync.rs", cx));
+    let seen = |s: &State| s.detail().and_then(|d| d.change("src/sync.rs")).is_some_and(|c| c.seen);
+    for _ in 0..200 {
+        if screen.state(seen) {
+            break;
+        }
+        screen.settle();
+    }
+    assert!(screen.state(seen), "Viewed marks the file as seen");
+
+    // The commits.
+    screen.act(|window, cx| window.click("tab-commits", cx));
+    screen.shoot(&mut snapshots, "pull-commits");
+
+    // Every review, as GitHub lists pull requests.
+    screen.act(|window, cx| window.click("tab-pulls", cx));
+    screen.until("the list", |window, _| window.try_find("pull-row-1").is_some());
+    assert_eq!(screen.state(|s| s.route().address()), "/pulls");
+    screen.shoot(&mut snapshots, "pull-list");
+
+    // Code goes back to the editor.
+    screen.act(|window, cx| window.click("pull-row-0", cx));
+    screen.until("the conversation", |window, _| window.try_find("merge-box").is_some());
+    screen.act(|window, cx| window.click("tab-code", cx));
+    screen.until("the editor", |window, _| window.try_find("pane-0").is_some());
+    assert_eq!(screen.state(|s| s.view), rb_app::model::View::Editor);
+
     snapshots.finish();
 }

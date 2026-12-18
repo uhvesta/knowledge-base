@@ -132,10 +132,12 @@ impl Fake {
             ("GET", "/api/reviews") => {
                 let reviews: Vec<Value> = [
                     json!({ "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync", "pr": 42,
+                      "number": 7, "link": "http://localhost:7420/pull/7", "opened_by": "Claude", "opened_at": AT,
                       "title": "Retry failed copies", "branch": "retry", "base": "main", "open": 4,
                       "comments": review.comments.iter().filter(|c| c["resolved"] != true).count(),
                       "new": review.comments.iter().filter(|c| fresh(c)).count() }),
                     json!({ "name": "sync-41", "path": "/home/jeff/rb/sync-41", "repo": "acme/sync", "pr": 41,
+                      "number": 6, "link": "http://localhost:7420/pull/6", "opened_by": "Ada", "opened_at": AT - 2 * 86_400,
                       "title": "Faster scans", "branch": "scan", "base": "main", "open": 0, "comments": 0 }),
                 ]
                 .into_iter()
@@ -159,15 +161,30 @@ impl Fake {
                     .iter()
                     .filter_map(|p| {
                         let s = status(p)?;
+                        let (added, removed) = counts(
+                            review.base.get(p).map_or("", |t| t.as_str()),
+                            review.head.get(p).map_or("", |t| t.as_str()),
+                        );
                         Some(json!({
                             "path": p, "status": s, "seen": review.seen.contains(p),
+                            "added": added, "removed": removed,
                             "hash": format!("{}", review.head.get(p).map_or(0, |t| t.len())),
                         }))
                     })
                     .collect();
                 ok(json!({
                     "review": { "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync",
-                                "pr": 42, "title": "Retry failed copies", "branch": "retry", "base": "main" },
+                                "pr": 42, "title": "Retry failed copies", "branch": "retry", "base": "main",
+                                "number": 7, "link": "http://localhost:7420/pull/7", "opened_by": "Claude",
+                                "opened_at": AT },
+                    "commits": [
+                        { "sha": "4f1c2e9a7b3d5e8f0a1b2c3d4e5f60718293a4b5", "author": "Claude", "at": AT + 30,
+                          "subject": "Add a retry helper" },
+                        { "sha": "9b8a7c6d5e4f30211f2e3d4c5b6a798867564534", "author": "Claude", "at": AT + 90,
+                          "subject": "Retry each copy in sync" },
+                        { "sha": "c0ffee1234567890abcdef1234567890abcdef12", "author": "Claude", "at": AT + 150,
+                          "subject": "Remove the old module" },
+                    ],
                     "files": files, "tree": tree, "context": review.context,
                     "comments": review.comments.iter().map(|c| {
                         let mut c = c.clone();
@@ -380,4 +397,14 @@ impl crate::terminal::Shell for FakeShell {
         });
         crate::terminal::Connection { to, from }
     }
+}
+
+/// Lines added and removed between two texts, as git counts them.
+fn counts(base: &str, head: &str) -> (u64, u64) {
+    let diff = similar::TextDiff::from_lines(base, head);
+    diff.iter_all_changes().fold((0, 0), |(a, r), c| match c.tag() {
+        similar::ChangeTag::Insert => (a + 1, r),
+        similar::ChangeTag::Delete => (a, r + 1),
+        similar::ChangeTag::Equal => (a, r),
+    })
 }

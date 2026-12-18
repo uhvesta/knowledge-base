@@ -377,7 +377,7 @@ fn removing_a_review_asks_first_then_opens_the_next() {
         })
     });
     let rows = store.state().rows();
-    assert_eq!(rows[0].label, "Remove #42 Retry failed copies");
+    assert_eq!(rows[0].label, "Remove #7 Retry failed copies");
     assert_eq!(rows[0].detail, "Deletes its folder, with any changes you made in it");
     // Enter alone keeps it.
     store.send(Action::Choose, |s| s.overlay = None);
@@ -390,11 +390,114 @@ fn removing_a_review_asks_first_then_opens_the_next() {
         "Removed",
         |a| matches!(a, Action::Removed(_, Ok(()))),
         |s| {
-            s.notice = Some("Removed #42 Retry failed copies.".into());
+            s.notice = Some("Removed #7 Retry failed copies.".into());
         },
     );
     assert!(fake.calls().contains(&"POST /api/remove".to_string()));
     assert_eq!(store.state().review, None);
     store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
     assert_eq!(store.state().review.as_deref(), Some("sync-41"));
+}
+
+#[test]
+fn addresses_name_a_review_by_its_number() {
+    use rb_app::model::{Route, View};
+    let files = Route::parse("/pull/7/files", "#src/sync%20old.rs:9");
+    assert_eq!(files.view, View::Files);
+    assert_eq!(files.number, Some(7));
+    assert_eq!(files.file.as_deref(), Some("src/sync old.rs"));
+    assert_eq!(files.line, Some(9));
+    assert_eq!(Route::parse("/pull/7", "").view, View::Conversation);
+    assert_eq!(Route::parse("/pull/7/commits", "").view, View::Commits);
+    assert_eq!(Route::parse("/pulls", "").view, View::Pulls);
+    assert_eq!(Route::parse("/", ""), Route::default());
+    for address in [
+        "/",
+        "/pulls",
+        "/pull/7",
+        "/pull/7/commits",
+        "/pull/7/files#src/sync.rs:9",
+    ] {
+        let (path, hash) = address.split_at(address.find('#').unwrap_or(address.len()));
+        assert_eq!(Route::parse(path, hash).address(), address);
+    }
+}
+
+#[test]
+fn an_address_waits_for_the_reviews_then_opens_its_pull_request() {
+    use rb_app::model::{Route, View};
+    let fake = Fake::new();
+    let mut store = TestStore::new(State::new(true), Editor::new(Api::new(fake))).non_exhaustive();
+    // Before the reviews are read, the number is kept.
+    store.send(Action::Navigate(Route::parse("/pull/6", "")), |_| {});
+    assert!(store.state().wanted.is_some());
+    store.send(Action::Load, |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    let state = store.state();
+    assert_eq!(state.review.as_deref(), Some("sync-41"));
+    assert_eq!(state.view, View::Conversation);
+    assert!(state.wanted.is_none());
+    assert_eq!(state.route().address(), "/pull/6");
+}
+
+#[test]
+fn a_number_nobody_has_shows_the_list_and_says_so() {
+    use rb_app::model::{Route, View};
+    let (_, mut store) = open();
+    store.send(Action::Navigate(Route::parse("/pull/99", "")), |_| {});
+    store.send(Action::Load, |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    let state = store.state();
+    assert_eq!(state.view, View::Pulls);
+    assert!(state.notice.as_deref().is_some_and(|n| n.contains("99")));
+}
+
+#[test]
+fn files_changed_reads_every_file_and_code_goes_back_to_the_one_it_was_at() {
+    use rb_app::model::View;
+    let (_, mut store) = open();
+    store.send(Action::Run(Command::OpenAsPullRequest), |s| {
+        assert_eq!(s.view, View::Conversation);
+    });
+    assert_eq!(store.state().route().address(), "/pull/7");
+    store.send(Action::JumpTo("src/sync.rs".into(), Some(9)), |s| {
+        assert_eq!(s.view, View::Files);
+    });
+    // The conversation read the files its threads are on, sync.rs's two
+    // sides and retry.rs's one; Files changed reads old.rs's too.
+    texts(&mut store, 4);
+    let state = store.state();
+    assert!(state.detail().unwrap().files.iter().all(|c| {
+        state
+            .texts
+            .get(&c.path)
+            .is_some_and(|t| t.head.is_some() && t.base.is_some())
+    }));
+    assert_eq!(state.route().address(), "/pull/7/files#src/sync.rs:9");
+    store.send(Action::ShowView(View::Editor), |s| {
+        assert_eq!(s.view, View::Editor);
+        assert_eq!(s.shown_path(), Some("src/sync.rs"));
+    });
+}
+
+#[test]
+fn the_switcher_finds_a_review_by_its_number() {
+    let (_, mut store) = open();
+    store.send(Action::ShowReviews, |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    store.send(Action::Query("6".into()), |_| {});
+    let rows = store.state().rows();
+    assert_eq!(rows.first().map(|r| r.label.as_str()), Some("#6 Faster scans"));
+}
+
+#[test]
+fn copy_link_puts_the_pull_requests_link_on_the_clipboard() {
+    let (_, mut store) = open();
+    store.send(Action::Run(Command::CopyLink), |s| {
+        assert_eq!(s.prompt.as_deref(), Some("http://localhost:7420/pull/7"));
+    });
+    store.send(Action::Copied, |s| {
+        assert!(s.prompt.is_none());
+        assert_eq!(s.notice.as_deref(), Some("Copied http://localhost:7420/pull/7."));
+    });
 }

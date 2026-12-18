@@ -8,6 +8,7 @@ mod code;
 pub mod icons;
 pub mod markdown;
 mod overlay;
+mod pull;
 mod seti;
 pub mod terminal;
 mod tree;
@@ -21,7 +22,7 @@ use gpui_kit::*;
 use tca::{Effect, LocalStore, Reducer};
 use tokio::sync::Notify;
 
-use crate::model::{Action, Command, Editor, Overlay, Pane, State, Tab};
+use crate::model::{Action, Command, Editor, Overlay, Pane, State, Tab, View};
 use crate::terminal::Shell;
 use crate::theme::*;
 use terminal::TerminalView;
@@ -185,6 +186,9 @@ struct ComposerField {
 /// A find: the pane, its file, what's looked for, and which match.
 type Found = (usize, String, String, i64);
 
+/// Puts an address in the browser's bar.
+pub type Go = Arc<dyn Fn(String)>;
+
 pub struct Workbench {
     store: LocalStore<Watched>,
     focus: FocusHandle,
@@ -204,10 +208,17 @@ pub struct Workbench {
     /// Each pane's open file, by pane and path.
     diffs: HashMap<(usize, String), Shown>,
     tree_scroll: UniformListScrollHandle,
+    /// The pull request view's page.
+    pull_scroll: ScrollHandle,
+    /// Files changed's files, and the file it last scrolled to.
+    files_scroll: ScrollHandle,
+    files_at: Option<String>,
     /// Whatever tells the window the review changed, kept while it's open.
     watch: Option<Box<dyn std::any::Any>>,
     /// The browser's clipboard, where GPUI's can't reach.
     clipboard: Option<Arc<dyn Fn(String)>>,
+    /// Puts an address in the browser's bar, and the address it shows.
+    router: Option<(Go, String)>,
     /// Opens the terminal's shells, when rb web allows it.
     shell: Option<Arc<dyn Shell>>,
     /// Each review's terminal, kept while the window is open.
@@ -283,8 +294,12 @@ impl Workbench {
             composer: None,
             diffs: HashMap::new(),
             tree_scroll: UniformListScrollHandle::new(),
+            pull_scroll: ScrollHandle::new(),
+            files_scroll: ScrollHandle::new(),
+            files_at: None,
             watch: None,
             clipboard: None,
+            router: None,
             shell: None,
             terminals: HashMap::new(),
             terminal_shown: false,
@@ -321,6 +336,24 @@ impl Workbench {
                 }
             }
         }));
+    }
+
+    /// The pull request view's page, for tests to scroll.
+    pub fn pull_scroll(&self) -> &ScrollHandle {
+        &self.pull_scroll
+    }
+
+    /// Keeps the browser's address in step with the view, starting from
+    /// the address it shows.
+    pub fn use_router(&mut self, go: Go, at: String) {
+        self.router = Some((go, at));
+    }
+
+    /// The browser went back or forward to an address.
+    pub fn arrived(&mut self, at: String) {
+        if let Some((_, shown)) = &mut self.router {
+            *shown = at;
+        }
     }
 
     pub fn use_clipboard(&mut self, write: Arc<dyn Fn(String)>) {
@@ -411,6 +444,35 @@ impl Workbench {
             }
             _ => {}
         }
+        // Files changed: to the file it's at, as that changes.
+        let at = self.read(|s| {
+            (s.view == crate::model::View::Files)
+                .then(|| {
+                    let (path, _) = s.at_file.as_ref()?;
+                    let index = s.detail()?.files.iter().position(|c| &c.path == path)?;
+                    Some((path.clone(), index))
+                })
+                .flatten()
+        });
+        if at.as_ref().map(|(p, _)| p) != self.files_at.as_ref() {
+            self.files_at = at.as_ref().map(|(p, _)| p.clone());
+            if let Some((_, index)) = at {
+                self.files_scroll.scroll_to_top_of_item(index);
+            }
+        }
+        // The browser's address, as the view changes. Not while an address
+        // waits for the reviews to be read, which would lose it.
+        if let Some((go, shown)) = &mut self.router {
+            let at = self
+                .store
+                .with_state(|s| s.wanted.is_none().then(|| s.route().address()));
+            if let Some(at) = at
+                && at != *shown
+            {
+                *shown = at.clone();
+                go(at);
+            }
+        }
         // The prompt, onto the clipboard.
         if let Some(prompt) = self.read(|s| s.prompt.clone()) {
             match &self.clipboard {
@@ -497,20 +559,11 @@ impl Render for Workbench {
 
 impl Workbench {
     fn draw(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let count = state.panes.len();
-        let editors = card()
-            .id("editors")
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .bg(color(EDITOR))
-            .children(
-                state
-                    .panes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, pane)| self.pane(state, i, count, pane, window, cx)),
-            );
+        let page: Vec<AnyElement> = if state.view == View::Editor {
+            self.editor_page(state, window, cx)
+        } else {
+            vec![pull::view(self, state, cx)]
+        };
         div()
             .id("workbench")
             .key_context(WORKBENCH)
@@ -551,41 +604,62 @@ impl Workbench {
             .text_size(px(13.))
             .line_height(relative(1.4))
             .text_color(color(TEXT))
-            .child(self.titlebar(state, cx))
-            .child(
-                // Each part a card, as VS Code's Modern layout: the activity
-                // bar and the explorer, the editors, and the terminal.
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .gap(px(4.))
-                    .px(px(4.))
-                    .pb(px(4.))
-                    .child(
-                        card()
-                            .flex_none()
-                            .flex()
-                            .bg(color(SIDEBAR))
-                            .child(self.activitybar(state, cx))
-                            .when(state.sidebar, |d| {
-                                d.child(div().w(px(1.)).h_full().bg(color(CARD_BORDER)))
-                                    .child(tree::view(self, state, cx))
-                            }),
-                    )
-                    .child(editors)
-                    .when_some(self.shown_terminal(cx), |d, (review, view)| {
-                        let me = cx.entity().downgrade();
-                        d.child(terminal::panel(&view, &review, move |_, cx| {
-                            if let Some(me) = me.upgrade() {
-                                me.update(cx, |this, cx| this.send(Action::ToggleTerminal, cx));
-                            }
-                        }))
-                    }),
-            )
-            .child(self.statusbar(state, cx))
+            .children(page)
             .when(state.overlay.is_some(), |d| d.child(overlay::view(self, state, cx)))
             .into_any_element()
+    }
+
+    /// The editor: the title bar, the folders, the editors and the status
+    /// bar.
+    fn editor_page(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let count = state.panes.len();
+        let editors = card()
+            .id("editors")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .bg(color(EDITOR))
+            .children(
+                state
+                    .panes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pane)| self.pane(state, i, count, pane, window, cx)),
+            );
+        vec![
+            self.titlebar(state, cx).into_any_element(),
+            // Each part a card, as VS Code's Modern layout: the activity
+            // bar and the explorer, the editors, and the terminal.
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .gap(px(4.))
+                .px(px(4.))
+                .pb(px(4.))
+                .child(
+                    card()
+                        .flex_none()
+                        .flex()
+                        .bg(color(SIDEBAR))
+                        .child(self.activitybar(state, cx))
+                        .when(state.sidebar, |d| {
+                            d.child(div().w(px(1.)).h_full().bg(color(CARD_BORDER)))
+                                .child(tree::view(self, state, cx))
+                        }),
+                )
+                .child(editors)
+                .when_some(self.shown_terminal(cx), |d, (review, view)| {
+                    let me = cx.entity().downgrade();
+                    d.child(terminal::panel(&view, &review, move |_, cx| {
+                        if let Some(me) = me.upgrade() {
+                            me.update(cx, |this, cx| this.send(Action::ToggleTerminal, cx));
+                        }
+                    }))
+                })
+                .into_any_element(),
+            self.statusbar(state, cx).into_any_element(),
+        ]
     }
 
     fn titlebar(&self, state: &State, cx: &mut Context<Self>) -> impl IntoElement {
@@ -937,6 +1011,44 @@ impl Workbench {
                     .items_center()
                     .gap(px(2.))
                     .px(px(6.))
+                    .when(index == 0 && state.review.is_some(), |d| {
+                        d.child(
+                            div()
+                                .id("open-as-pull-request")
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Open as Pull Request")
+                                .h(px(24.))
+                                .px(px(6.))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .text_color(color(TEXT))
+                                .hover(|s| s.bg(alpha(0xFFFFFF, 0.1)))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.send(Action::ShowView(View::Conversation), cx)
+                                }))
+                                .child(
+                                    svg()
+                                        .flex_none()
+                                        .path("kb/octicon/git-pull-request.svg")
+                                        .size(px(14.))
+                                        .text_color(color(ICON)),
+                                )
+                                .child(
+                                    state
+                                        .review
+                                        .as_deref()
+                                        .and_then(|n| state.review_row(n))
+                                        .filter(|r| r.number > 0)
+                                        .map(|r| format!("#{}", r.number))
+                                        .unwrap_or_else(|| "Pull request".into()),
+                                ),
+                        )
+                    })
                     .child(tool(
                         "split-right",
                         "Split Editor Right",

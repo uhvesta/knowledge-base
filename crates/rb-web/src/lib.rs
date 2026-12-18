@@ -14,7 +14,7 @@ use kb_app::assets::Assets;
 use kb_app::backend::Reply;
 use kb_app::remote::{Response, Transport};
 use rb_app::api::Api;
-use rb_app::model::{Action, Editor, State};
+use rb_app::model::{Action, Editor, Route, State};
 use rb_app::terminal::{Connection, FromShell, Shell, ToShell};
 use rb_app::ui::{self, Workbench};
 use wasm_bindgen::JsCast;
@@ -33,6 +33,9 @@ pub fn start() {
         .search()
         .ok()
         .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok());
+    // And the pull request view's: `/pull/7/files#src/lib.rs:9`.
+    let here = address(&window);
+    let route = Route::parse(&here.0, &here.1);
     let review = query.as_ref().and_then(|q| q.get("r")).filter(|r| !r.is_empty());
     let file = query.as_ref().and_then(|q| q.get("f")).filter(|f| !f.is_empty());
 
@@ -61,6 +64,10 @@ pub fn start() {
                     }
                     workbench.use_clipboard(Arc::new(copy));
                     workbench.use_shell(Arc::new(WebShell));
+                    workbench.use_router(Arc::new(go), format!("{}{}", here.0, here.1));
+                    if route != Route::default() {
+                        workbench.send(Action::Navigate(route), cx);
+                    }
                     if let Some(review) = review {
                         workbench.send(Action::OpenReview(review), cx);
                     }
@@ -69,6 +76,19 @@ pub fn start() {
                     }
                     workbench
                 });
+                // Back and forward go where the address says.
+                if let Some(mut popped) = popstate() {
+                    let router = workbench.clone();
+                    cx.spawn(async move |cx| {
+                        while let Some((path, hash)) = popped.recv().await {
+                            router.update(cx, |w, cx| {
+                                w.arrived(format!("{path}{hash}"));
+                                w.send(Action::Navigate(Route::parse(&path, &hash)), cx)
+                            });
+                        }
+                    })
+                    .detach();
+                }
                 // rb web says whether it was started with --terminal.
                 let settings = workbench.clone();
                 cx.spawn(async move |cx| {
@@ -87,6 +107,39 @@ pub fn start() {
             })
             .detach_and_log_err(cx);
         });
+}
+
+/// The address's path and its `#…`.
+fn address(window: &web_sys::Window) -> (String, String) {
+    let location = window.location();
+    (
+        location.pathname().unwrap_or_else(|_| "/".into()),
+        location.hash().unwrap_or_default(),
+    )
+}
+
+/// Puts an address in the browser's bar and its history.
+fn go(to: String) {
+    if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
+        let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&to));
+    }
+}
+
+/// The addresses the browser goes back or forward to.
+fn popstate() -> Option<tokio::sync::mpsc::UnboundedReceiver<(String, String)>> {
+    let window = web_sys::window()?;
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let on_pop = Closure::<dyn FnMut(web_sys::PopStateEvent)>::new(move |_| {
+        if let Some(window) = web_sys::window() {
+            let _ = sender.send(address(&window));
+        }
+    });
+    window
+        .add_event_listener_with_callback("popstate", on_pop.as_ref().unchecked_ref())
+        .ok()?;
+    // The page lives as long as the window, and the listener with it.
+    on_pop.forget();
+    Some(receiver)
 }
 
 fn on_a_mac(window: &web_sys::Window) -> bool {

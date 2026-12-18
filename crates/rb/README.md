@@ -160,6 +160,28 @@ It's read-only apart from comments and marking files seen; edit in your
 editor. It picks up new commits and comments, an agent's included, as they
 happen.
 
+### The pull request view
+
+Every review also reads like a pull request on a code host, with its number
+in the title. **Open as pull request** (the #N button in the editor's tab
+bar, or **Open as Pull Request** in ⇧⌘P) switches to it, and the Code tab
+goes back to the editor at the file you were on.
+
+- `/pulls` lists every review with its number, who opened it
+  and how many new comments it has.
+- `/pull/7` is review 7's Conversation: its description, commits and comment
+  threads in order, where you reply, accept, dismiss, ack and resolve, and a
+  box at the bottom that says what's waiting on you, with **Copy for agent**.
+- `/pull/7/files` is Files changed: a file tree and every changed file as a
+  diff, with its threads inline. Ticking **Viewed** is the same as marking
+  the file seen, so viewed files fold away. `/pull/7/files#src/sync.rs:42`
+  opens at that line.
+- `/pull/7/commits` lists the review's commits.
+
+The address follows you as you move, so the browser's back and forward
+buttons work, and **Copy link** copies the review's link. In ⌘R, typing a
+number finds that review.
+
 `rb web --terminal` adds a terminal on the right (⌃`) with a shell in the
 review's folder, where rb web runs. Since that shell runs as you, it also
 turns `--token` on, so only the browser rb opens gets in.

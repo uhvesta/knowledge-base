@@ -8,6 +8,106 @@ use tca::{Effect, Reducer};
 
 use crate::api::{Api, ContextItem, Detail, Reviews, Side, Verdict, Write};
 
+/// Which of rb web's two looks shows: the editor, or the pull request
+/// view, drawn like GitHub's, with its own pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum View {
+    /// The editor, at `/`.
+    #[default]
+    Editor,
+    /// Every review, as pull requests, at `/pulls`.
+    Pulls,
+    /// One review's conversation, at `/pull/7`.
+    Conversation,
+    /// Its commits, at `/pull/7/commits`.
+    Commits,
+    /// Its files changed, at `/pull/7/files`.
+    Files,
+}
+
+/// Where the browser's address says to be: a view, the review it shows by
+/// rb's number, and a file and line in it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Route {
+    pub view: View,
+    pub number: Option<u64>,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+}
+
+impl Route {
+    /// Reads an address's path and the part after `#`: `/pulls`,
+    /// `/pull/7`, `/pull/7/files` with `#src/sync.rs:9`. Anything else is
+    /// the editor.
+    pub fn parse(path: &str, hash: &str) -> Route {
+        let parts: Vec<&str> = path.trim_matches('/').split('/').filter(|p| !p.is_empty()).collect();
+        let hash = hash.trim_start_matches('#');
+        let hash = percent_decode(hash);
+        let (file, line) = match hash.rsplit_once(':') {
+            Some((file, line)) if line.parse::<u32>().is_ok() => (Some(file.to_string()), line.parse().ok()),
+            _ if !hash.is_empty() => (Some(hash.clone()), None),
+            _ => (None, None),
+        };
+        match parts[..] {
+            ["pulls"] => Route {
+                view: View::Pulls,
+                ..Route::default()
+            },
+            ["pull", n, ..] if n.parse::<u64>().is_ok() => Route {
+                view: match parts.get(2).copied() {
+                    Some("files") => View::Files,
+                    Some("commits") => View::Commits,
+                    _ => View::Conversation,
+                },
+                number: n.parse().ok(),
+                file,
+                line,
+            },
+            _ => Route::default(),
+        }
+    }
+
+    /// The address for this route, as the browser shows it.
+    pub fn address(&self) -> String {
+        let n = self.number.unwrap_or(0);
+        let mut address = match self.view {
+            View::Editor => "/".to_string(),
+            View::Pulls => "/pulls".to_string(),
+            View::Conversation => format!("/pull/{n}"),
+            View::Commits => format!("/pull/{n}/commits"),
+            View::Files => format!("/pull/{n}/files"),
+        };
+        if self.view == View::Files
+            && let Some(file) = &self.file
+        {
+            address.push('#');
+            address.push_str(file);
+            if let Some(line) = self.line {
+                address.push_str(&format!(":{line}"));
+            }
+        }
+        address
+    }
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(byte) = text.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// What a tab shows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -92,9 +192,13 @@ pub enum Command {
     MarkAllSeen,
     CopyPrompt,
     CopySelfReview,
+    CopyLink,
     Refresh,
     Find,
     RemoveReview,
+    OpenAsPullRequest,
+    ShowPullRequests,
+    BackToCode,
 }
 
 impl Command {
@@ -111,9 +215,13 @@ impl Command {
         Command::MarkAllSeen,
         Command::CopyPrompt,
         Command::CopySelfReview,
+        Command::CopyLink,
         Command::Refresh,
         Command::Find,
         Command::RemoveReview,
+        Command::OpenAsPullRequest,
+        Command::ShowPullRequests,
+        Command::BackToCode,
     ];
 
     pub fn label(self) -> &'static str {
@@ -130,9 +238,13 @@ impl Command {
             Command::MarkAllSeen => "Mark All Files as Seen",
             Command::CopyPrompt => "Copy Comments as Prompt",
             Command::CopySelfReview => "Copy Self-Review Prompt",
+            Command::CopyLink => "Copy Link to Pull Request",
             Command::Refresh => "Refresh",
             Command::Find => "Find in File",
             Command::RemoveReview => "Remove This Review…",
+            Command::OpenAsPullRequest => "Open as Pull Request",
+            Command::ShowPullRequests => "Show Pull Requests",
+            Command::BackToCode => "Open in Editor",
         }
     }
 
@@ -194,6 +306,18 @@ pub struct State {
     /// What the find bar looks for in the focused editor's file.
     pub find: Option<Find>,
     pub mac: bool,
+    /// The editor, or a page of the pull request view.
+    pub view: View,
+    /// An address to go to once the reviews are read, to find its number.
+    pub wanted: Option<Route>,
+    /// The file and line Files changed is at.
+    pub at_file: Option<(String, Option<u32>)>,
+    /// Files folded away in Files changed.
+    pub folded: BTreeSet<String>,
+    /// Whether Files changed shows its tree of files.
+    pub file_tree: bool,
+    /// What to say once the text being copied is on the clipboard.
+    pub copied: Option<String>,
 }
 
 impl State {
@@ -201,8 +325,41 @@ impl State {
         State {
             panes: vec![Pane::default()],
             sidebar: true,
+            file_tree: true,
             mac,
             ..State::default()
+        }
+    }
+
+    /// Where the browser's address should say the window is.
+    pub fn route(&self) -> Route {
+        let number = self
+            .review
+            .as_deref()
+            .and_then(|n| self.review_row(n))
+            .map(|r| r.number);
+        match self.view {
+            View::Editor | View::Pulls => Route {
+                view: self.view,
+                ..Route::default()
+            },
+            view => match number.filter(|n| *n > 0) {
+                Some(number) => Route {
+                    view,
+                    number: Some(number),
+                    file: self.at_file.as_ref().map(|(f, _)| f.clone()),
+                    line: self.at_file.as_ref().and_then(|(_, l)| *l),
+                },
+                None => Route::default(),
+            },
+        }
+    }
+
+    /// The review with rb's number `n`.
+    pub fn numbered(&self, n: u64) -> Option<&crate::api::ReviewRow> {
+        match &self.reviews {
+            Some(Ok(r)) => r.reviews.iter().find(|r| r.number == n),
+            _ => None,
         }
     }
 
@@ -276,14 +433,21 @@ impl State {
                 let Some(Ok(reviews)) = &self.reviews else {
                     return Vec::new();
                 };
-                reviews
+                // A number typed is that review, ahead of the rest.
+                let number: Option<u64> = query.trim().trim_start_matches('#').parse().ok();
+                let mut list: Vec<&crate::api::ReviewRow> = reviews
                     .reviews
                     .iter()
-                    .filter(|r| score(query, &format!("{} {}", r.label(), r.name)).is_some())
+                    .filter(|r| {
+                        Some(r.number) == number || score(query, &format!("{} {}", r.label(), r.name)).is_some()
+                    })
+                    .collect();
+                list.sort_by_key(|r| Some(r.number) != number);
+                list.into_iter()
                     .map(|r| Row {
                         label: r.label(),
                         detail: {
-                            let mut bits = vec![r.name.clone()];
+                            let mut bits = vec![r.github().unwrap_or_else(|| r.name.clone())];
                             if let Some(open) = r.open.filter(|n| *n > 0) {
                                 bits.push(format!("{open} to look at"));
                             }
@@ -417,6 +581,25 @@ pub enum Pick {
 // A review's detail rides in an action once, as it arrives; boxing it buys nothing.
 #[allow(clippy::large_enum_variant)]
 pub enum Action {
+    /// Go where an address says: at start, and when the browser goes back
+    /// or forward.
+    Navigate(Route),
+    /// Show the editor or a page of the pull request view, for the open
+    /// review.
+    ShowView(View),
+    /// Open a review in the pull request view, from the list.
+    OpenPull(String),
+    /// Go to a file in Files changed, at a line.
+    JumpTo(String, Option<u32>),
+    /// Go back to the editor, on a file.
+    OpenInEditor(String),
+    /// Fold a file away in Files changed, or open it again.
+    FoldFile(String),
+    /// Show or hide Files changed's tree of files.
+    ToggleFileTree,
+    /// Start a comment on the whole pull request, at the foot of its
+    /// conversation.
+    StartPullComment,
     Load,
     Loaded(Result<Reviews, String>),
     /// rb web says a review changed.
@@ -490,6 +673,11 @@ pub enum Action {
     AttachLink(String),
     Detach(u64),
     PromptLoaded(Result<String, String>),
+    /// Puts text on the clipboard, and says so.
+    Copy {
+        text: String,
+        notice: String,
+    },
     /// The window copied the prompt.
     Copied,
     /// Opens the find bar, or focuses it again.
@@ -531,7 +719,7 @@ impl Editor {
         let Some(detail) = state.detail().cloned() else {
             return Effect::none();
         };
-        let shown: BTreeSet<String> = state
+        let mut shown: BTreeSet<String> = state
             .panes
             .iter()
             .filter_map(|p| match p.shown()? {
@@ -539,6 +727,13 @@ impl Editor {
                 Tab::Context => None,
             })
             .collect();
+        // Files changed shows every file's diff, and the conversation the
+        // lines each thread is on.
+        match state.view {
+            View::Files => shown.extend(detail.files.iter().map(|c| c.path.clone())),
+            View::Conversation => shown.extend(detail.comments.iter().map(|c| c.path.clone())),
+            _ => {}
+        }
         let mut effects = Vec::new();
         for path in shown {
             let change = detail.change(&path);
@@ -659,12 +854,28 @@ impl Editor {
                 let api = self.api.clone();
                 Effect::future(async move { Action::PromptLoaded(api.self_review(&review).await) })
             }
+            Command::CopyLink => {
+                let row = state.review.as_deref().and_then(|n| state.review_row(n));
+                match row.and_then(|r| r.link.clone()) {
+                    Some(link) => self.reduce(
+                        state,
+                        Action::Copy {
+                            text: link.clone(),
+                            notice: format!("Copied {link}."),
+                        },
+                    ),
+                    None => Effect::none(),
+                }
+            }
             Command::Refresh => self.reduce(state, Action::Load),
             Command::Find => self.reduce(state, Action::ShowFind),
             Command::RemoveReview => match state.review.clone() {
                 Some(name) => self.reduce(state, Action::AskRemove(name)),
                 None => Effect::none(),
             },
+            Command::OpenAsPullRequest => self.reduce(state, Action::ShowView(View::Conversation)),
+            Command::ShowPullRequests => self.reduce(state, Action::ShowView(View::Pulls)),
+            Command::BackToCode => self.reduce(state, Action::ShowView(View::Editor)),
         }
     }
 }
@@ -675,6 +886,91 @@ impl Reducer for Editor {
 
     fn reduce(&self, state: &mut State, action: Action) -> Effect<Action> {
         match action {
+            Action::Navigate(route) => {
+                state.overlay = None;
+                let Some(number) = route.number else {
+                    state.view = route.view;
+                    state.wanted = None;
+                    return Effect::none();
+                };
+                // The number is found once the list of reviews is read.
+                let Some(name) = state.numbered(number).map(|r| r.name.clone()) else {
+                    state.wanted = Some(route);
+                    return Effect::none();
+                };
+                state.wanted = None;
+                state.view = route.view;
+                state.at_file = route.file.clone().map(|f| (f, route.line));
+                let mut effect = self.reduce(state, Action::OpenReview(name));
+                if route.view == View::Editor
+                    && let Some(file) = route.file
+                {
+                    effect = effect.and(self.reduce(state, Action::OpenFile(file)));
+                }
+                effect
+            }
+            Action::ShowView(view) => {
+                state.overlay = None;
+                if state.view == View::Files
+                    && view == View::Editor
+                    && let Some((file, _)) = state.at_file.clone()
+                {
+                    // Code goes back to the editor on the file it was at.
+                    state.view = view;
+                    return self.reduce(state, Action::OpenFile(file));
+                }
+                if view == View::Files && state.view != View::Files {
+                    state.at_file = state.shown_path().map(|p| (p.to_string(), None));
+                }
+                if view != View::Files {
+                    state.at_file = None;
+                }
+                state.view = view;
+                if view == View::Pulls {
+                    self.load_reviews()
+                } else {
+                    self.read_shown(state)
+                }
+            }
+            Action::OpenPull(name) => {
+                state.view = View::Conversation;
+                state.at_file = None;
+                self.reduce(state, Action::OpenReview(name))
+            }
+            Action::JumpTo(path, line) => {
+                state.view = View::Files;
+                state.folded.remove(&path);
+                state.at_file = Some((path, line));
+                self.read_shown(state)
+            }
+            Action::OpenInEditor(path) => {
+                state.overlay = None;
+                state.view = View::Editor;
+                state.at_file = None;
+                self.reduce(state, Action::OpenFile(path))
+            }
+            Action::FoldFile(path) => {
+                if !state.folded.remove(&path) {
+                    state.folded.insert(path);
+                }
+                Effect::none()
+            }
+            Action::ToggleFileTree => {
+                state.file_tree = !state.file_tree;
+                Effect::none()
+            }
+            Action::StartPullComment => {
+                state.composer = Some(Composer {
+                    path: String::new(),
+                    side: Side::Head,
+                    from: 0,
+                    line: 0,
+                    reply_to: None,
+                    text: String::new(),
+                    sending: false,
+                });
+                Effect::none()
+            }
             Action::Load => {
                 let mut effect = self.load_reviews();
                 if let Some(name) = state.review.clone() {
@@ -693,6 +989,14 @@ impl Reducer for Editor {
                     _ => false,
                 };
                 state.reviews = Some(reviews);
+                if let Some(route) = state.wanted.take() {
+                    if state.numbered(route.number.unwrap_or(0)).is_some() {
+                        return self.reduce(state, Action::Navigate(route));
+                    }
+                    let n = route.number.unwrap_or(0);
+                    state.notice = Some(format!("No review is number {n}. Pull requests lists them."));
+                    state.view = View::Pulls;
+                }
                 if state.review.is_none() || gone {
                     if let Some(name) = first {
                         return self.reduce(state, Action::OpenReview(name));
@@ -1044,6 +1348,13 @@ impl Reducer for Editor {
                 composer.sending = true;
                 let write = match composer.reply_to {
                     Some(id) => Write::Reply { id, body },
+                    // On the whole pull request: a note in its conversation.
+                    None if composer.path.is_empty() => Write::AddContext {
+                        kind: "note".into(),
+                        target: None,
+                        title: None,
+                        body: Some(body),
+                    },
                     None => Write::Comment {
                         path: composer.path.clone(),
                         from: composer.from,
@@ -1139,8 +1450,16 @@ impl Reducer for Editor {
                 }
                 Effect::none()
             }
+            Action::Copy { text, notice } => {
+                state.prompt = Some(text);
+                state.copied = Some(notice);
+                Effect::none()
+            }
             Action::Copied => {
-                if state.prompt.is_some() && state.self_review {
+                if let Some(notice) = state.copied.take() {
+                    state.prompt = None;
+                    state.notice = Some(notice);
+                } else if state.prompt.is_some() && state.self_review {
                     state.prompt = None;
                     state.notice = Some("Copied the self-review prompt. Paste it into your agent.".into());
                 } else if state.prompt.take().is_some() {

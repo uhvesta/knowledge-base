@@ -37,8 +37,12 @@ const ICONS: &[(&str, &[u8])] = icons![
 /// VS Code's own icons, for rb's editor, which looks like VS Code.
 const VSCODE_ICONS: &[(&str, &[u8])] = include!("vscode_icons.rs");
 
+/// GitHub's Octicons, for rb web's pull request view, which looks like
+/// GitHub's.
+const OCTICONS: &[(&str, &[u8])] = include!("octicons.rs");
+
 fn ours() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
-    ICONS.iter().chain(VSCODE_ICONS)
+    ICONS.iter().chain(VSCODE_ICONS).chain(OCTICONS)
 }
 
 pub struct Assets;

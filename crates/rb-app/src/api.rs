@@ -14,6 +14,13 @@ use serde_json::{Value, json};
 #[serde(default)]
 pub struct ReviewRow {
     pub name: String,
+    /// rb's own number for it, as in `/pull/7`.
+    pub number: u64,
+    /// Its link in rb web.
+    pub link: Option<String>,
+    /// Who opened it, when anyone said.
+    pub opened_by: Option<String>,
+    pub opened_at: u64,
     pub path: String,
     pub repo: Option<String>,
     pub pr: Option<u64>,
@@ -32,12 +39,31 @@ pub struct ReviewRow {
 }
 
 impl ReviewRow {
-    /// What the switcher and the title bar call it.
+    /// What the switcher and the title bar call it: rb's number and the
+    /// title.
     pub fn label(&self) -> String {
-        match (&self.title, self.pr) {
-            (Some(title), Some(pr)) => format!("#{pr} {title}"),
-            (Some(title), None) => title.clone(),
-            (None, _) => self.name.clone(),
+        let title = self.title.clone().unwrap_or_else(|| self.name.clone());
+        if self.number > 0 {
+            format!("#{} {title}", self.number)
+        } else {
+            match self.pr {
+                Some(pr) => format!("#{pr} {title}"),
+                None => title,
+            }
+        }
+    }
+
+    /// The pull request on GitHub this reviews, as `acme/sync#42`.
+    pub fn github(&self) -> Option<String> {
+        Some(format!("{}#{}", self.repo.as_ref()?, self.pr?))
+    }
+
+    /// The repository, as `owner / name` in the pull request view's bar:
+    /// the GitHub repository, or the folder's name for one of your own.
+    pub fn repository(&self) -> String {
+        match &self.repo {
+            Some(repo) => repo.clone(),
+            None => self.path.rsplit('/').next().unwrap_or(&self.name).to_string(),
         }
     }
 }
@@ -84,6 +110,9 @@ pub struct Change {
     /// Marked as seen, and unchanged since.
     pub seen: bool,
     pub hash: String,
+    /// Lines added and removed, when git could count them.
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
@@ -201,6 +230,16 @@ impl ContextItem {
     }
 }
 
+/// A commit on the review's branch.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Commit {
+    pub sha: String,
+    pub author: String,
+    pub at: u64,
+    pub subject: String,
+}
+
 /// Everything about the open review.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
@@ -211,9 +250,18 @@ pub struct Detail {
     pub tree: Vec<String>,
     pub comments: Vec<Comment>,
     pub context: Vec<ContextItem>,
+    /// The branch's commits since the base, oldest first.
+    pub commits: Vec<Commit>,
 }
 
 impl Detail {
+    /// Lines added and removed across the review.
+    pub fn lines(&self) -> (u64, u64) {
+        self.files.iter().fold((0, 0), |(a, r), c| {
+            (a + c.added.unwrap_or(0), r + c.removed.unwrap_or(0))
+        })
+    }
+
     pub fn change(&self, path: &str) -> Option<&Change> {
         self.files.iter().find(|c| c.path == path)
     }

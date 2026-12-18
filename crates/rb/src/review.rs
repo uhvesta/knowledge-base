@@ -440,7 +440,13 @@ pub fn commits(review: &Review, merge_base: &str) -> Vec<Commit> {
     let range = format!("{merge_base}..HEAD");
     let Ok(text) = git::run(
         &review.path,
-        &["log", "--reverse", "--max-count=250", "--format=%H%x1f%an%x1f%at%x1f%s", &range],
+        &[
+            "log",
+            "--reverse",
+            "--max-count=250",
+            "--format=%H%x1f%an%x1f%at%x1f%s",
+            &range,
+        ],
     ) else {
         return Vec::new();
     };
