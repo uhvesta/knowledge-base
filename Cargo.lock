@@ -3555,6 +3555,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "host-link"
+version = "0.2.1"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4237,16 +4252,13 @@ name = "knowledge-base"
 version = "0.2.1"
 dependencies = [
  "agent-setup",
- "base64 0.22.1",
  "clap",
- "flate2",
  "getrandom 0.3.4",
+ "host-link",
  "knowledge-base-core",
  "knowledge-base-server",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4304,8 +4316,8 @@ name = "knowledge-base-server"
 version = "0.2.1"
 dependencies = [
  "axum",
- "base64 0.22.1",
  "flate2",
+ "host-link",
  "http-body-util",
  "knowledge-base-core",
  "lz4_flex",

@@ -13,6 +13,7 @@ rust_binary(
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True) + [
         "//crates/agent-setup",
+        "//crates/host-link",
         "//crates/kb-core",
         "//crates/kb-server",
     ],

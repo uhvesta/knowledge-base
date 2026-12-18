@@ -60,6 +60,7 @@ impl Client {
             json: cli.json,
             dry_run: cli.dry_run,
             files,
+            extra: Default::default(),
         };
         let reply: CliReply = self.post("/api/cli", &request)?;
         match out {

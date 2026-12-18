@@ -1,0 +1,24 @@
+[package]
+name = "host-link"
+description = "Remote mode shared by kb and rb: CLIs and MCP servers on other computers talking to one host over SSH"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+name = "host_link"
+
+[dependencies]
+base64.workspace = true
+flate2.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
