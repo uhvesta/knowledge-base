@@ -244,8 +244,8 @@ struct Shared {
     /// for: a page asks for them often, and asking git takes a while in a
     /// big checkout.
     snapshots: Mutex<HashMap<String, (String, Snapshot)>>,
-    /// Each review's definitions and calls, from uh or a scan, and the
-    /// files they're good for.
+    /// Each review's definitions and resolved names, from uh or a scan,
+    /// and the files they're good for.
     symbols: Mutex<HashMap<String, Keyed<Arc<Vec<u8>>>>>,
     /// Files as they are in a base commit, which never change.
     blobs: Mutex<Blobs>,
@@ -1160,9 +1160,9 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
     })))
 }
 
-/// Where things are defined in the review's checkout and who calls them,
-/// for the editor's go to definition. Asks uh, or scans, once for each
-/// state of the files.
+/// Where things are defined in the review's checkout, and what each name
+/// on each line means, for the editor's go to definition. Asks uh, or
+/// scans, once for each state of the files.
 fn symbols(shared: &Shared, name: &str) -> Result<Response, Error> {
     let state = shared.store().load()?;
     let review = &state.reviews[index(&state, name)?];

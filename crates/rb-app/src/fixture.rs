@@ -439,8 +439,8 @@ fn counts(base: &str, head: &str) -> (u64, u64) {
     })
 }
 
-/// What uh would say of the fixture's files: each `fn`, and where each is
-/// called.
+/// What uh would say of the fixture's files: each `fn`, and the calls of
+/// each resolved to it.
 fn symbols(files: &BTreeMap<String, String>) -> Value {
     let mut symbols: Vec<(String, String, u32, u32)> = Vec::new();
     for (path, text) in files.iter().filter(|(p, _)| p.ends_with(".rs")) {
@@ -459,19 +459,15 @@ fn symbols(files: &BTreeMap<String, String>) -> Value {
             symbols.push((name, path.clone(), i as u32 + 1, end as u32));
         }
     }
-    let mut calls = Vec::new();
-    for (to, (name, ..)) in symbols.iter().enumerate() {
-        for (from, (_, path, start, end)) in symbols.iter().enumerate() {
-            let text = &files[path];
-            let lines: Vec<u32> = text
-                .lines()
-                .enumerate()
-                .map(|(i, l)| (i as u32 + 1, l))
-                .filter(|(n, l)| *n > *start && *n <= *end && l.contains(&format!("{name}(")))
-                .map(|(n, _)| n)
-                .collect();
-            if !lines.is_empty() && from != to {
-                calls.push(json!({ "from": from, "to": to, "lines": lines }));
+    // Each call of a known name, resolved to its definition.
+    let mut refs = Vec::new();
+    for (path, text) in files.iter().filter(|(p, _)| p.ends_with(".rs")) {
+        for (i, line) in text.lines().enumerate() {
+            for (to, (name, file, start, _)) in symbols.iter().enumerate() {
+                let at = i as u32 + 1;
+                if line.contains(&format!("{name}(")) && !(file == path && *start == at) {
+                    refs.push(json!({ "file": path, "line": at, "name": name, "to": [to] }));
+                }
             }
         }
     }
@@ -479,8 +475,8 @@ fn symbols(files: &BTreeMap<String, String>) -> Value {
         "source": "uh",
         "symbols": symbols.iter().map(|(name, file, line, end)| json!({
             "name": name, "qualified": format!("{}::{name}", file.trim_end_matches(".rs").replace('/', "::")),
-            "kind": "callable", "file": file, "line": line, "end": end,
+            "kind": "function", "file": file, "line": line, "end": end,
         })).collect::<Vec<_>>(),
-        "calls": calls,
+        "refs": refs,
     })
 }

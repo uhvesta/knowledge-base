@@ -679,27 +679,45 @@ fn go_to_definition_opens_the_file_at_the_line() {
 }
 
 #[test]
-fn callers_list_where_a_function_is_called_and_go_there() {
+fn go_to_definition_goes_where_uh_resolved_the_name() {
+    use rb_app::api::{Ref, Symbol, Symbols};
     let (_, mut store) = open();
     symbols_read(&mut store);
-    store.send(Action::ShowCallers(word("src/retry.rs", 4, "retry")), |s| {
-        let peek = s.peek.as_ref().expect("a peek");
-        assert_eq!(peek.title, "1 call of retry");
-        assert_eq!((peek.path.as_str(), peek.line), ("src/retry.rs", 4));
-        let places: Vec<_> = peek
-            .places
-            .iter()
-            .map(|p| (p.name.as_str(), p.path.as_str(), p.line))
-            .collect();
-        assert_eq!(places, [("sync", "src/sync.rs", 9)]);
-    });
-    store.send(Action::GoToLine("src/sync.rs".into(), 9), |s| {
+    let def = |name: &str, file: &str, line: u32| Symbol {
+        name: name.into(),
+        qualified: format!("{file}::{name}"),
+        kind: "function".into(),
+        file: file.into(),
+        line,
+        end: line + 2,
+    };
+    // Two `copy`s: uh says line 9 of sync.rs calls the one in retry.rs,
+    // though the one in sync.rs is nearer.
+    let symbols = Symbols::new(
+        "uh",
+        vec![def("copy", "src/sync.rs", 18), def("copy", "src/retry.rs", 12)],
+        vec![Ref {
+            file: "src/sync.rs".into(),
+            line: 9,
+            name: "copy".into(),
+            to: vec![1],
+        }],
+    );
+    let review = store.state().review.clone().expect("a review");
+    store.send(Action::SymbolsLoaded(review, Ok(symbols)), |_| {});
+    store.send(Action::GoToDefinition(word("src/sync.rs", 9, "copy")), |s| {
         assert!(s.peek.is_none());
-        assert_eq!(s.shown_path(), Some("src/sync.rs"));
-        assert_eq!(s.goto.as_ref().map(|g| g.1), Some(9));
+        assert_eq!(s.goto.as_ref().map(|g| (g.0.as_str(), g.1)), Some(("src/retry.rs", 12)));
     });
-    store.send(Action::ShowCallers(word("src/sync.rs", 6, "sync")), |s| {
-        assert_eq!(s.peek.as_ref().map(|p| p.title.as_str()), Some("Nothing calls sync"));
+    // A use uh didn't resolve lists both, this file's first.
+    store.send(Action::GoToDefinition(word("src/sync.rs", 30, "copy")), |s| {
+        let peek = s.peek.as_ref().expect("a peek");
+        assert_eq!(peek.title, "2 definitions of copy");
+        let places: Vec<_> = peek.places.iter().map(|p| (p.path.as_str(), p.line)).collect();
+        assert_eq!(places, [("src/sync.rs", 18), ("src/retry.rs", 12)]);
     });
-    store.send(Action::ClosePeek, |s| assert!(s.peek.is_none()));
+    store.send(Action::GoToLine("src/retry.rs".into(), 12), |s| {
+        assert!(s.peek.is_none());
+        assert_eq!(s.shown_path(), Some("src/retry.rs"));
+    });
 }

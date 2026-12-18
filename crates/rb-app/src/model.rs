@@ -370,14 +370,14 @@ pub struct State {
     pub pull_list: bool,
     /// An address to open in a new browser tab.
     pub new_tab: Option<String>,
-    /// Where things are defined in the checkout, and who calls them.
+    /// Where things are defined in the checkout, and what each name means.
     pub symbols: Option<Known>,
     pub symbols_loading: bool,
     /// The word clicked in the editor: its other places light up, and F12
     /// goes to its definition.
     pub highlight: Option<Word>,
     /// A list of places open under a line of the editor, as VS Code's
-    /// peek: a name's definitions, or who calls it.
+    /// peek: a name's definitions.
     pub peek: Option<Peek>,
     /// A line for the focused editor to scroll to, with the jump it's for.
     pub goto: Option<(String, u32, u64)>,
@@ -756,8 +756,6 @@ pub enum Action {
     HighlightWord(Option<Word>),
     /// Go to where a word is defined, as F12 and ⌘-click.
     GoToDefinition(Word),
-    /// List who calls what a word names, as Shift-F12.
-    ShowCallers(Word),
     /// Go to a line of a file, from a peek's list.
     GoToLine(String, u32),
     ClosePeek,
@@ -1101,25 +1099,22 @@ impl Editor {
     /// The definitions a word names, leaving out the one it's on when
     /// others are found.
     fn definitions(symbols: &Symbols, word: &Word) -> Vec<Place> {
-        let all: Vec<Place> = symbols
-            .named(&word.word, &word.path)
+        symbols
+            .definition(&word.path, word.line, &word.word)
             .into_iter()
-            .map(|s| Place {
-                name: if s.qualified.is_empty() {
-                    s.name.clone()
-                } else {
-                    s.qualified.clone()
-                },
-                path: s.file.clone(),
-                line: s.line,
+            .map(|i| {
+                let s = &symbols.symbols[i];
+                Place {
+                    name: if s.qualified.is_empty() {
+                        s.name.clone()
+                    } else {
+                        s.qualified.clone()
+                    },
+                    path: s.file.clone(),
+                    line: s.line,
+                }
             })
-            .collect();
-        let elsewhere: Vec<Place> = all
-            .iter()
-            .filter(|p| !(p.path == word.path && p.line == word.line))
-            .cloned()
-            .collect();
-        if elsewhere.is_empty() { all } else { elsewhere }
+            .collect()
     }
 
     fn step(&self, state: &mut State, action: Action) -> Effect<Action> {
@@ -1508,62 +1503,6 @@ impl Editor {
                         Effect::none()
                     }
                 }
-            }
-            Action::ShowCallers(word) => {
-                let Some(Known(symbols)) = state.symbols.clone() else {
-                    state.notice = Some("Still finding where things are defined. Try again in a moment.".into());
-                    return Effect::none();
-                };
-                state.highlight = Some(word.clone());
-                if !symbols.has_calls() {
-                    state.notice = Some("Callers come from uh. Install it where rb web runs to see them.".into());
-                    return Effect::none();
-                }
-                // The definition the word is on, or every one it names.
-                let named: Vec<usize> = {
-                    let here = symbols.defined_at(&word.path, word.line);
-                    let here: Vec<usize> = here
-                        .into_iter()
-                        .filter(|&i| symbols.symbols[i].name == word.word)
-                        .collect();
-                    if here.is_empty() {
-                        symbols.named_at(&word.word, &word.path)
-                    } else {
-                        here
-                    }
-                };
-                let mut places: Vec<Place> = Vec::new();
-                for i in named {
-                    for (caller, lines) in symbols.callers(i) {
-                        let lines: Vec<u32> = if lines.is_empty() {
-                            vec![caller.line]
-                        } else {
-                            lines.to_vec()
-                        };
-                        for line in lines {
-                            let place = Place {
-                                name: caller.name.clone(),
-                                path: caller.file.clone(),
-                                line,
-                            };
-                            if !places.contains(&place) {
-                                places.push(place);
-                            }
-                        }
-                    }
-                }
-                let count = places.len();
-                state.peek = Some(Peek {
-                    path: word.path,
-                    line: word.line,
-                    title: match count {
-                        0 => format!("Nothing calls {}", word.word),
-                        1 => format!("1 call of {}", word.word),
-                        n => format!("{n} calls of {}", word.word),
-                    },
-                    places,
-                });
-                Effect::none()
             }
             Action::GoToLine(path, line) => self.go_to(state, path, line),
             Action::ClosePeek => {

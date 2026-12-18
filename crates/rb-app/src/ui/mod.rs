@@ -49,8 +49,7 @@ actions!(
         Find,
         FindNext,
         FindPrevious,
-        Definition,
-        Callers
+        Definition
     ]
 );
 
@@ -142,7 +141,6 @@ pub fn init(mac: bool, cx: &mut App) {
         KeyBinding::new(p("shift-g"), FindPrevious, Some(WORKBENCH)),
         KeyBinding::new("escape", Dismiss, Some(FIND)),
         KeyBinding::new("f12", Definition, Some(WORKBENCH)),
-        KeyBinding::new("shift-f12", Callers, Some(WORKBENCH)),
     ]);
     // In the terminal, the keys a shell needs go to the shell: Escape, and
     // off a Mac, Ctrl with P, R, B, W and \. ⇧ with them still reaches the
@@ -406,6 +404,11 @@ impl Workbench {
     /// The name under the pointer in an editor, and whether its card shows.
     pub fn hovered_word(&self) -> Option<(&str, bool)> {
         self.hover.as_ref().map(|h| (h.word.as_str(), h.card))
+    }
+
+    /// The line of the name the pointer is on, 1-based.
+    pub fn hovered_line(&self) -> Option<u32> {
+        self.hover.as_ref().map(|h| h.position.line() as u32)
     }
 
     /// Files changed's page, one row at a time.
@@ -719,18 +722,12 @@ impl Workbench {
             .on_action(cx.listener(Self::on_action::<Choose>(Action::Choose)))
             .on_action(cx.listener(Self::on_action::<SendComment>(Action::Send)))
             .on_action(cx.listener(Self::on_action::<CopyPrompt>(Action::Run(Command::CopyPrompt))))
-            // F12 and Shift-F12 act on the name last clicked, as VS Code's
+            // F12 acts on the name last clicked, as VS Code's
             // act on the one the cursor is in.
             .on_action(
                 cx.listener(|this, _: &Definition, _, cx| match this.read(|s| s.highlight.clone()) {
                     Some(word) => this.send(Action::GoToDefinition(word), cx),
                     None => this.send(Action::Notice("Click a name, then press F12.".into()), cx),
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &Callers, _, cx| match this.read(|s| s.highlight.clone()) {
-                    Some(word) => this.send(Action::ShowCallers(word), cx),
-                    None => this.send(Action::Notice("Click a name, then press Shift-F12.".into()), cx),
                 }),
             )
             // `.` on the GitHub view opens the editor in pull request mode,

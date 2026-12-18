@@ -136,11 +136,12 @@ good; set `RB_WEB_URL` when you reach rb web at another address.
 In the pull request view, `.` opens the editor in pull request mode, as on
 GitHub: the changes as a tree with a Viewed box on each file, and Split,
 Unified, Changes only and Full file over the code (`>` opens it in a new
-tab). Clicking a name lights up everywhere it shows; F12 or ⌘-click (Ctrl
-on Linux) goes to its definition, and Shift-F12 lists who calls it. rb web
-asks [uh](https://github.com/uhvesta/uh) where things are defined when `uh`
-is on its PATH (or at `RB_UH`); without it, go to definition still works
-from a scan of the checkout, but callers need uh.
+tab). Clicking a name lights up everywhere it shows, and F12 or ⌘-click
+(Ctrl on Linux) goes to its definition. rb builds in
+[uh](https://github.com/uhvesta/uh) as a library, so nothing else needs
+installing: uh parses the checkout and works out which definition each name
+means, so `self.copy()` goes to the `copy` it really calls. Files in
+languages uh doesn't read get a quick scan for their definitions.
 
 `rb submit` opens a pull request in rb, not on GitHub: it reviews the branch
 you're on against its base, as `rb local` does, with a title, a Markdown

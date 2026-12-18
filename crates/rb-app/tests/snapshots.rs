@@ -100,6 +100,31 @@ impl Snapshots {
     }
 }
 
+/// Moves the pointer to a place with ⌘ (Ctrl) down, and says which name
+/// it's then on, and that name's line.
+fn hover_at(screen: &mut Screen, x: gpui_kit::Pixels, y: gpui_kit::Pixels) -> Option<(String, Option<u32>)> {
+    screen.act(|window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: gpui_kit::point(x, y),
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers {
+                    platform: true,
+                    control: true,
+                    ..Default::default()
+                },
+            }),
+            cx,
+        );
+    });
+    screen.cx.run_until_parked();
+    let workbench = screen.workbench.clone();
+    screen.cx.update(|cx| {
+        let w = workbench.read(cx);
+        w.hovered_word().map(|(word, _)| (word.to_string(), w.hovered_line()))
+    })
+}
+
 struct Screen<'a> {
     cx: &'a mut HeadlessAppContext,
     window: AnyWindowHandle,
@@ -549,8 +574,8 @@ fn screens() {
     screen.shoot(&mut snapshots, "pull-mode-split");
     screen.act(|window, cx| window.click("diff-unified", cx));
     screen.act(|window, cx| window.click("diff-full-file", cx));
-    // Navigation from uh: who calls `retry`, under the line that calls it,
-    // then the card over the name with ⌘ down, then its definition.
+    // Navigation from uh: the card over `retry` with ⌘ down, where uh
+    // says it's defined, then its definition.
     for _ in 0..500 {
         if screen.state(|s| s.symbols.is_some()) {
             break;
@@ -572,42 +597,35 @@ fn screens() {
     screen.send(Action::GoToLine("src/sync.rs".into(), 9));
     screen.settle();
     screen.send(Action::HighlightWord(Some(retry.clone())));
-    screen.send(Action::ShowCallers(retry.clone()));
-    screen.until("the callers", |window, _| window.try_find("peek").is_some());
-    let (peek, code) = {
+    screen.settle();
+    let code = {
         let mut found = None;
-        screen.act(|window, _| found = Some((window.find("peek").bounds(), window.find("code-0").bounds())));
+        screen.act(|window, _| found = Some(window.find("code-0").bounds()));
         found.unwrap()
     };
-    // Line 9 sits just above the peek, past the peek's margin.
-    let workbench_entity = screen.workbench.clone();
-    let mut on_word = false;
-    for (y, x) in [27., 22., 32.]
-        .into_iter()
-        .flat_map(|dy| (0..200).map(move |i| (peek.top() - px(dy), code.left() + px(100. + 3. * i as f32))))
-    {
-        if on_word {
+    // Down the code for line 9, then along it for `retry`.
+    let mut row = None;
+    'rows: for i in 0..400 {
+        let y = code.top() + px(2. * i as f32);
+        if y > code.bottom() {
             break;
         }
-        screen.act(|window, cx| {
-            window.dispatch_event(
-                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
-                    position: gpui_kit::point(x, y),
-                    pressed_button: None,
-                    modifiers: gpui_kit::Modifiers {
-                        platform: true,
-                        control: true,
-                        ..Default::default()
-                    },
-                }),
-                cx,
-            );
-        });
-        screen.cx.run_until_parked();
-        on_word = screen
-            .cx
-            .update(|cx| workbench_entity.read(cx).hovered_word().map(|(w, _)| w == "retry"))
-            .unwrap_or(false);
+        for j in 0..24 {
+            if let Some((_, Some(9))) = hover_at(&mut screen, code.left() + px(40. + 30. * j as f32), y) {
+                row = Some(y);
+                break 'rows;
+            }
+        }
+    }
+    let row = row.expect("line 9 is on screen");
+    let mut on_word = false;
+    for (dy, i) in [0., 3., -3.].into_iter().flat_map(|dy| (0..250).map(move |i| (dy, i))) {
+        if let Some((word, Some(9))) = hover_at(&mut screen, code.left() + px(40. + 3. * i as f32), row + px(dy))
+            && word == "retry"
+        {
+            on_word = true;
+            break;
+        }
     }
     assert!(on_word, "the pointer found `retry` on line 9");
     let workbench_entity = screen.workbench.clone();

@@ -432,12 +432,11 @@ pub fn view(
 fn hover_card(state: &State, hover: &Hover) -> impl IntoElement {
     let symbols = state.symbols.as_ref().map(|k| k.0.clone());
     let mut rows: Vec<AnyElement> = Vec::new();
-    let mut calls = 0;
     if let Some(symbols) = &symbols {
-        let places = symbols.named_at(&hover.word, &hover.path);
+        // What uh resolved this very use to, or every definition of the name.
+        let places = symbols.definition(&hover.path, hover.position.line() as u32, &hover.word);
         for &i in places.iter().take(3) {
             let s = &symbols.symbols[i];
-            calls += symbols.callers(i).iter().map(|(_, l)| l.len().max(1)).sum::<usize>();
             let line = state
                 .texts
                 .get(&s.file)
@@ -477,20 +476,8 @@ fn hover_card(state: &State, hover: &Hover) -> impl IntoElement {
             );
         }
     }
-    let has_calls = symbols.as_ref().is_some_and(|s| s.has_calls());
     let keys = if state.mac { "⌘-click" } else { "Ctrl-click" };
-    let footer = if has_calls {
-        format!(
-            "F12 or {keys}: go to definition · Shift-F12: {}",
-            match calls {
-                0 => "nothing calls it".to_string(),
-                1 => "1 call".to_string(),
-                n => format!("{n} calls"),
-            }
-        )
-    } else {
-        format!("F12 or {keys}: go to definition")
-    };
+    let footer = format!("F12 or {keys}: go to definition");
     deferred(
         anchored()
             .position(hover.at + point(px(0.), px(14.)))
@@ -525,7 +512,7 @@ fn hover_card(state: &State, hover: &Hover) -> impl IntoElement {
     .with_priority(3)
 }
 
-/// A peek under a line: definitions or calls, each with its line, as VS
+/// A peek under a line: a name's definitions, each with its line, as VS
 /// Code's peek.
 fn peek_card(peek: &Peek, texts: &[String], me: WeakEntity<Workbench>) -> impl IntoElement {
     let close = me.clone();

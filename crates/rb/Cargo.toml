@@ -22,6 +22,7 @@ serde_json.workspace = true
 sha1_smol = "1"
 sha2.workspace = true
 ureq.workspace = true
+uhdiff-nav.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

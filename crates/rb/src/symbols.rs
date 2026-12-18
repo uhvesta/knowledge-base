@@ -1,17 +1,16 @@
-//! Where things are defined in a checkout, and who calls them, for the
-//! editor's go to definition, hover and callers.
+//! Where things are defined in a checkout, for the editor's go to
+//! definition, hover and highlighting.
 //!
-//! uh (github.com/uhvesta/uh) answers when it's installed: `uh graph`
-//! gives every function with its file and lines, and the calls between
-//! them. Without it, a quick scan of the checkout's source files finds the
-//! definitions, though not the calls.
+//! uh (github.com/uhvesta/uh), built in as a library, parses the checkout
+//! and resolves its names: every function and type with its file and
+//! lines, and for each call or type use, the definition it really means.
+//! Files in languages uh doesn't read get a quick scan for definitions.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::process::Command;
 
 use serde::Serialize;
-use serde_json::Value;
 
 /// One definition: a function, a type or a constant.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -25,12 +24,14 @@ pub struct Symbol {
     pub end: u32,
 }
 
-/// One caller calling one callee, at these lines of the caller's file.
+/// A name on a line that uh resolved: `name` there means the symbols at
+/// these places in [`Symbols::symbols`].
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct Call {
-    pub from: usize,
-    pub to: usize,
-    pub lines: Vec<u32>,
+pub struct Ref {
+    pub file: String,
+    pub line: u32,
+    pub name: String,
+    pub to: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -38,130 +39,75 @@ pub struct Symbols {
     /// "uh", "scan", or "none" when neither found anything.
     pub source: String,
     pub symbols: Vec<Symbol>,
-    pub calls: Vec<Call>,
+    pub refs: Vec<Ref>,
 }
 
 /// The most definitions kept, so a huge checkout doesn't send the page
 /// megabytes it won't use.
 const MOST: usize = 60_000;
 
-/// Asks uh about the checkout, and scans it for what uh leaves out, or
-/// for everything when uh isn't there or fails.
+/// Asks uh about the checkout, and scans the files uh found nothing in.
 pub fn find(root: &Path, files: &[String]) -> Symbols {
-    let scanned = scan(root, files);
-    if let Some(mut found) = from_uh(root) {
-        // uh knows functions; types and constants come from the scan.
-        let callable = ["fn", "def", "func", "function", "fun", "macro_rules"];
-        found
-            .symbols
-            .extend(scanned.into_iter().filter(|s| !callable.contains(&s.kind.as_str())));
-        found.symbols.truncate(MOST);
-        return found;
+    // A parser bug in uh shouldn't take the server down with it.
+    let index = panic::catch_unwind(AssertUnwindSafe(|| uhdiff_nav::Index::build(root)))
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let mut found = from_index(&index);
+    let covered: HashSet<&str> = found.symbols.iter().map(|s| s.file.as_str()).collect();
+    let rest: Vec<String> = files
+        .iter()
+        .filter(|f| !covered.contains(f.as_str()))
+        .cloned()
+        .collect();
+    let scanned = scan(root, &rest);
+    found.source = if !found.symbols.is_empty() {
+        "uh"
+    } else if !scanned.is_empty() {
+        "scan"
+    } else {
+        "none"
     }
-    let symbols = scanned;
-    Symbols {
-        source: if symbols.is_empty() { "none" } else { "scan" }.into(),
-        symbols,
-        calls: Vec::new(),
-    }
+    .into();
+    found.symbols.extend(scanned);
+    found.symbols.truncate(MOST);
+    found
 }
 
-fn from_uh(root: &Path) -> Option<Symbols> {
-    let out = Command::new(std::env::var_os("RB_UH").unwrap_or_else(|| "uh".into()))
-        .arg("graph")
-        .arg(root)
-        .args(["--json", "--boundaries", "none"])
-        .current_dir(root)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let graph: Value = serde_json::from_slice(&out.stdout).ok()?;
-    Some(read_graph(&graph))
-}
-
-/// Turns `uh graph --json` into [`Symbols`]. A group of functions that call
-/// each other is one node there; here each member is its own symbol.
-pub fn read_graph(graph: &Value) -> Symbols {
-    let mut symbols = Vec::new();
-    // A node's id, or a member's, to its place in `symbols`.
-    let mut at: HashMap<String, usize> = HashMap::new();
-    let text = |v: &Value, key: &str| v[key].as_str().unwrap_or_default().to_string();
-    let number = |v: &Value, key: &str| v[key].as_u64().unwrap_or(0) as u32;
-    for node in graph["nodes"].as_array().into_iter().flatten() {
-        if symbols.len() >= MOST {
-            break;
-        }
-        if node["is_initializer"].as_bool() == Some(true) {
-            continue;
-        }
-        let id = text(node, "id");
-        let members = node["member_spans"].as_array().filter(|m| !m.is_empty());
-        match members {
-            Some(members) => {
-                for member in members {
-                    let qualified = text(member, "id");
-                    at.insert(qualified.clone(), symbols.len());
-                    symbols.push(Symbol {
-                        name: short(&qualified),
-                        qualified,
-                        kind: text(member, "kind"),
-                        file: text(member, "file"),
-                        line: number(member, "start_line"),
-                        end: number(member, "end_line"),
-                    });
-                }
-                // The group's own id stands for its first member.
-                if let Some(first) = members.first() {
-                    let first = at[&text(first, "id")];
-                    at.insert(id, first);
-                }
-            }
-            None => {
-                at.insert(id, symbols.len());
-                symbols.push(Symbol {
-                    name: text(node, "name"),
-                    qualified: text(node, "qualified_name"),
-                    kind: text(node, "kind"),
-                    file: text(node, "file"),
-                    line: number(node, "start_line"),
-                    end: number(node, "end_line"),
-                });
-            }
-        }
-    }
-    let mut calls = Vec::new();
-    for edge in graph["edges"].as_array().into_iter().flatten() {
-        let end = |member: &str, node: &str| {
-            edge[member]
-                .as_str()
-                .and_then(|m| at.get(m))
-                .or_else(|| edge[node].as_str().and_then(|n| at.get(n)))
-                .copied()
-        };
-        let (Some(from), Some(to)) = (end("from_member", "from"), end("to_member", "to")) else {
-            continue;
-        };
-        let lines = edge["call_lines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|l| l.as_u64().map(|l| l as u32))
-            .collect();
-        calls.push(Call { from, to, lines });
-    }
+/// uh's definitions and resolved references, as the page reads them.
+pub fn from_index(index: &uhdiff_nav::Index) -> Symbols {
+    let symbols: Vec<Symbol> = index
+        .definitions()
+        .iter()
+        .take(MOST)
+        .map(|def| Symbol {
+            name: def.name.clone(),
+            qualified: def.qualified_name.clone(),
+            kind: def.kind.as_str().into(),
+            file: def.file.clone(),
+            line: def.start_line,
+            end: def.end_line,
+        })
+        .collect();
+    let kept = symbols.len();
+    let refs = index
+        .references()
+        .iter()
+        .filter_map(|r| {
+            let to: Vec<usize> = r.targets.iter().copied().filter(|&t| t < kept).collect();
+            (!to.is_empty()).then(|| Ref {
+                file: r.file.clone(),
+                line: r.line,
+                name: r.name.clone(),
+                to,
+            })
+        })
+        .collect();
     Symbols {
         source: "uh".into(),
         symbols,
-        calls,
+        refs,
     }
-}
-
-/// `a::b::c` or `a.b.c` to `c`.
-fn short(qualified: &str) -> String {
-    let tail = qualified.rsplit("::").next().unwrap_or(qualified);
-    tail.rsplit('.').next().unwrap_or(tail).to_string()
 }
 
 const LARGEST: u64 = 512 << 10;
@@ -283,40 +229,42 @@ pub fn scan_text(path: &str, text: &str) -> Vec<Symbol> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
-    fn reads_uhs_graph_with_groups_split_into_members() {
-        let graph = json!({
-            "nodes": [
-                {"id": "a::retry", "kind": "callable", "name": "retry", "qualified_name": "a::retry",
-                 "file": "src/lib.rs", "start_line": 3, "end_line": 9, "members": ["a::retry"]},
-                {"id": "scc::a::even", "kind": "recursive_group", "name": "even", "qualified_name": "a::even",
-                 "file": "src/n.rs", "start_line": 1, "end_line": 4, "members": ["a::even", "a::odd"],
-                 "member_spans": [
-                    {"id": "a::even", "kind": "callable", "file": "src/n.rs", "start_line": 1, "end_line": 4},
-                    {"id": "a::odd", "kind": "callable", "file": "src/n.rs", "start_line": 6, "end_line": 9}
-                 ]},
-                {"id": "a::init", "kind": "callable", "name": "init", "qualified_name": "a::init",
-                 "file": "src/n.rs", "start_line": 1, "end_line": 1, "is_initializer": true, "members": []}
-            ],
-            "edges": [
-                {"from": "a::retry", "to": "scc::a::even", "to_member": "a::odd", "dispatch": "direct", "call_lines": [5, 7]},
-                {"from": "a::retry", "to": "ext::std", "dispatch": "direct", "call_lines": [4]}
-            ]
-        });
-        let found = read_graph(&graph);
-        let names: Vec<_> = found.symbols.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["retry", "even", "odd"]);
-        assert_eq!(found.symbols[2].line, 6);
-        assert_eq!(
-            found.calls,
-            [Call {
-                from: 0,
-                to: 2,
-                lines: vec![5, 7]
-            }]
-        );
+    fn uh_resolves_names_and_the_scan_covers_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "mod util;\npub struct Pool;\n\nimpl Pool {\n    pub fn run(&self) {\n        self.copy();\n        util::copy();\n    }\n\n    fn copy(&self) {}\n}\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/util.rs"), "pub fn copy() {}\n").unwrap();
+        std::fs::write(root.join("app.rb"), "class Shop\n  def open\n  end\nend\n").unwrap();
+        let files: Vec<String> = ["src/lib.rs", "src/util.rs", "app.rb"].map(String::from).into();
+        let found = find(root, &files);
+        assert_eq!(found.source, "uh");
+        let at = |file: &str, line: u32| {
+            found
+                .symbols
+                .iter()
+                .position(|s| s.file == file && s.line == line)
+                .unwrap_or_else(|| panic!("nothing at {file}:{line} in {:?}", found.symbols))
+        };
+        assert_eq!(found.symbols[at("src/lib.rs", 2)].kind, "struct");
+        // `self.copy()` is Pool's copy, `util::copy()` the other one.
+        let refs: Vec<(u32, &str, &[usize])> = found
+            .refs
+            .iter()
+            .filter(|r| r.file == "src/lib.rs")
+            .map(|r| (r.line, r.name.as_str(), r.to.as_slice()))
+            .collect();
+        assert!(refs.contains(&(6, "copy", &[at("src/lib.rs", 10)][..])), "{refs:?}");
+        assert!(refs.contains(&(7, "copy", &[at("src/util.rs", 1)][..])), "{refs:?}");
+        // Ruby isn't uh's, so the scan finds its definitions.
+        assert_eq!(found.symbols[at("app.rb", 1)].name, "Shop");
+        assert_eq!(found.symbols[at("app.rb", 2)].name, "open");
     }
 
     #[test]
