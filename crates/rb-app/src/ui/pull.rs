@@ -13,6 +13,7 @@ use similar::{ChangeTag, TextDiff};
 use super::{Workbench, ago, markdown};
 
 pub(super) mod files;
+pub(super) mod sessions;
 use crate::api::{Change, Comment, Detail, ReviewRow, Side, Status, Verdict};
 use crate::model::{Action, Command, Composer, State, Text, View};
 
@@ -80,6 +81,12 @@ fn sender(cx: &mut Context<Workbench>) -> Send {
     })
 }
 
+/// The session card a chip opens, over the editor view too.
+pub(super) fn session_card(state: &State, cx: &mut Context<Workbench>) -> Option<AnyElement> {
+    let send = sender(cx);
+    sessions::card(state, &send)
+}
+
 /// The whole page, for whichever view shows.
 pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -> AnyElement {
     let send = sender(cx);
@@ -92,7 +99,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         && let (Some(detail), Some(row)) = (state.detail(), &row)
     {
         let page = files::page(workbench, state, detail, row, count, &send, cx);
-        return frame(page, state);
+        return frame(page, state, &send);
     }
     let body: AnyElement = match state.view {
         View::Pulls | View::Editor => pulls(state, &send),
@@ -117,11 +124,12 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         .child(header(state, row.as_ref(), count, &send))
         .child(body)
         .into_any_element();
-    frame(page, state)
+    frame(page, state, &send)
 }
 
-/// The page in the view's frame, with a notice over it when there is one.
-fn frame(page: AnyElement, state: &State) -> AnyElement {
+/// The page in the view's frame, with a notice over it when there is one,
+/// and an agent session's card when one is open.
+fn frame(page: AnyElement, state: &State, send: &Send) -> AnyElement {
     div()
         .id("pull-view")
         .test_support()
@@ -152,6 +160,7 @@ fn frame(page: AnyElement, state: &State) -> AnyElement {
                     .child(notice),
             )
         })
+        .children(sessions::card(state, send))
         .into_any_element()
 }
 
@@ -698,7 +707,20 @@ fn pull_row(i: usize, r: &ReviewRow, send: &Send) -> impl IntoElement {
                         .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
                         .when(r.new > 0, |d| d.child(label(format!("{} new", r.new), ACCENT)))
                         .when(r.local, |d| d.child(label("local", 0x8B949E)))
-                        .when(r.github().is_some(), |d| d.child(label("github", DONE))),
+                        .when(r.github().is_some(), |d| d.child(label("github", DONE)))
+                        .children(sessions::chip(
+                            format!("pull-row-chip-{i}"),
+                            r.opened_meta.as_ref(),
+                            send,
+                        ))
+                        .when(r.sessions > 1, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(ink(FG_MUTED))
+                                    .child(format!("+{} more", crate::model::plural(r.sessions - 1, "session"))),
+                            )
+                        }),
                 )
                 .child(div().text_size(px(12.)).text_color(ink(FG_MUTED)).child(meta)),
         )
@@ -831,7 +853,15 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                 .child(branch_name(&branch))
                 .when_some(row.github(), |d, github| {
                     d.child(div().text_color(ink(FG_MUTED)).child(format!("· review of {github}")))
-                }),
+                })
+                .children(
+                    detail
+                        .sessions
+                        .iter()
+                        .take(4)
+                        .enumerate()
+                        .filter_map(|(i, s)| sessions::chip(format!("head-chip-{i}"), Some(&s.meta), send)),
+                ),
         )
         .child(
             div()
@@ -1060,14 +1090,23 @@ fn conversation(
         Thread(&'a Comment),
         Commits,
     }
+    let filter = state.session_filter.as_deref();
     let mut items: Vec<(u64, Item)> = Vec::new();
-    for note in detail.context.iter().filter(|c| c.kind != "description") {
+    for note in detail
+        .context
+        .iter()
+        .filter(|c| c.kind != "description" && filter.is_none())
+    {
         items.push((note.at, Item::Note(note)));
     }
     for comment in &detail.comments {
-        items.push((comment.at, Item::Thread(comment)));
+        let touched = sessions::shown(filter, comment.meta.as_ref())
+            || comment.replies.iter().any(|r| sessions::shown(filter, r.meta.as_ref()));
+        if touched {
+            items.push((comment.at, Item::Thread(comment)));
+        }
     }
-    if !detail.commits.is_empty() {
+    if detail.commits.iter().any(|c| sessions::shown(filter, c.meta.as_ref())) {
         let at = detail.commits.first().map_or(0, |c| c.at);
         items.push((at, Item::Commits));
     }
@@ -1092,6 +1131,7 @@ fn conversation(
             .map(|d| d.text().to_string())
             .filter(|t| !t.trim().is_empty()),
         true,
+        sessions::chip("chip-opened", row.opened_meta.as_ref(), send),
     ));
     for (_, item) in &items {
         timeline = match item {
@@ -1105,8 +1145,9 @@ fn conversation(
                     None => note.text().to_string(),
                 }),
                 note.author == opener,
+                None,
             )),
-            Item::Commits => timeline.child(commits_item(detail, &opener)),
+            Item::Commits => timeline.child(commits_item(detail, &opener, filter, send)),
             Item::Thread(comment) => timeline.child(thread_item(
                 state,
                 detail,
@@ -1122,6 +1163,7 @@ fn conversation(
         .min_w_0()
         .flex()
         .flex_col()
+        .children(sessions::filter_banner(state, send))
         .child(timeline)
         .child(merge_box(state, detail, row, send))
         .child(pull_composer(composer.as_ref(), field, send));
@@ -1144,6 +1186,7 @@ fn comment_box(
     verb: &str,
     body: Option<String>,
     by_opener: bool,
+    chip: Option<AnyElement>,
 ) -> impl IntoElement {
     let agent = is_agent(author);
     div()
@@ -1174,6 +1217,7 @@ fn comment_box(
                             .border_color(ink(BORDER))
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(author.to_string()))
                             .child(div().text_color(ink(FG_MUTED)).child(format!("{verb} {}", ago(at))))
+                            .children(chip)
                             .child(div().flex_1())
                             .when(agent, |d| d.child(role("agent")))
                             .when(by_opener, |d| d.child(role("Author")))
@@ -1224,7 +1268,12 @@ fn badge(icon: &'static str, color: u32, fill: u32) -> impl IntoElement {
         .child(octicon(icon, color))
 }
 
-fn commits_item(detail: &Detail, opener: &str) -> impl IntoElement {
+fn commits_item(detail: &Detail, opener: &str, filter: Option<&str>, send: &Send) -> impl IntoElement {
+    let commits: Vec<&crate::api::Commit> = detail
+        .commits
+        .iter()
+        .filter(|c| sessions::shown(filter, c.meta.as_ref()))
+        .collect();
     div()
         .pl(px(56.))
         .pb(px(16.))
@@ -1241,11 +1290,11 @@ fn commits_item(detail: &Detail, opener: &str) -> impl IntoElement {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(opener.to_string()))
                 .child(div().text_color(ink(FG_MUTED)).child(format!(
                     "added {} {}",
-                    crate::model::plural(detail.commits.len(), "commit"),
-                    ago(detail.commits.last().map_or(0, |c| c.at))
+                    crate::model::plural(commits.len(), "commit"),
+                    ago(commits.last().map_or(0, |c| c.at))
                 ))),
         )
-        .children(detail.commits.iter().take(20).map(|c| {
+        .children(commits.iter().take(20).enumerate().map(|(n, c)| {
             div()
                 .pl(px(40.))
                 .flex()
@@ -1264,6 +1313,7 @@ fn commits_item(detail: &Detail, opener: &str) -> impl IntoElement {
                         .text_color(ink(FG_MUTED))
                         .child(c.subject.clone()),
                 )
+                .children(sessions::chip(format!("commit-chip-{n}"), c.meta.as_ref(), send))
                 .child(
                     div()
                         .font_family(kb_app::theme::mono())
@@ -1344,8 +1394,19 @@ fn thread_box(
     } else {
         Vec::new()
     };
-    let mut messages = vec![(comment.author.clone(), comment.body.clone(), comment.at)];
-    messages.extend(comment.replies.iter().map(|r| (r.author.clone(), r.body.clone(), r.at)));
+    let mut messages = vec![(
+        comment.author.clone(),
+        comment.body.clone(),
+        comment.at,
+        comment.meta.clone(),
+        false,
+    )];
+    messages.extend(
+        comment
+            .replies
+            .iter()
+            .map(|r| (r.author.clone(), r.body.clone(), r.at, r.meta.clone(), r.resolves)),
+    );
     let last = messages.len() - 1;
     div()
         .id(SharedString::from(format!("thread-{id}")))
@@ -1395,54 +1456,61 @@ fn thread_box(
                 )
             })
         })
-        .children(messages.into_iter().enumerate().map(|(n, (author, body, at))| {
-            div()
-                .id(SharedString::from(format!("message-{id}-{n}")))
-                .test_support()
-                .aria_label(format!("{author}: {body}"))
-                .px(px(16.))
-                .pt(px(12.))
-                .pb(px(4.))
-                .flex()
-                .gap(px(8.))
-                .when(n > 0, |d| d.border_t_1().border_color(ink(BORDER_MUTED)))
-                .child(markdown::avatar(&author, 24.))
-                .child(
+        .children(
+            messages
+                .into_iter()
+                .enumerate()
+                .map(|(n, (author, body, at, meta, resolves))| {
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .id(SharedString::from(format!("message-{id}-{n}")))
+                        .test_support()
+                        .aria_label(format!("{author}: {body}"))
+                        .px(px(16.))
+                        .pt(px(12.))
+                        .pb(px(4.))
                         .flex()
-                        .flex_col()
-                        .gap(px(4.))
+                        .gap(px(8.))
+                        .when(n > 0, |d| d.border_t_1().border_color(ink(BORDER_MUTED)))
+                        .child(markdown::avatar(&author, 24.))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(author.clone()))
-                                .child(div().text_size(px(12.)).text_color(ink(FG_MUTED)).child(ago(at)))
-                                .when(is_agent(&author), |d| d.child(role("agent")))
-                                .when(n == last && comment.new, |d| {
-                                    d.child(
-                                        div()
-                                            .id(SharedString::from(format!("new-{id}")))
-                                            .test_support()
-                                            .aria_label("New to you")
-                                            .child(label("New", ACCENT)),
-                                    )
-                                })
-                                .when(n == 0 && comment.suggested, |d| {
-                                    let (text, tone) = match comment.verdict {
-                                        Some(Verdict::Accepted) => ("Accepted", SUCCESS),
-                                        Some(Verdict::Dismissed) => ("Dismissed", 0x8B949E),
-                                        None => ("Self-review", ATTENTION),
-                                    };
-                                    d.child(label(text, tone))
-                                }),
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(div().font_weight(FontWeight::SEMIBOLD).child(author.clone()))
+                                        .child(div().text_size(px(12.)).text_color(ink(FG_MUTED)).child(ago(at)))
+                                        .when(is_agent(&author) || meta.is_some(), |d| d.child(role("agent")))
+                                        .children(sessions::chip(format!("chip-{id}-{n}"), meta.as_ref(), send))
+                                        .when(resolves, |d| d.child(label("Resolved this", SUCCESS)))
+                                        .when(n == last && comment.new, |d| {
+                                            d.child(
+                                                div()
+                                                    .id(SharedString::from(format!("new-{id}")))
+                                                    .test_support()
+                                                    .aria_label("New to you")
+                                                    .child(label("New", ACCENT)),
+                                            )
+                                        })
+                                        .when(n == 0 && comment.suggested, |d| {
+                                            let (text, tone) = match comment.verdict {
+                                                Some(Verdict::Accepted) => ("Accepted", SUCCESS),
+                                                Some(Verdict::Dismissed) => ("Dismissed", 0x8B949E),
+                                                None => ("Self-review", ATTENTION),
+                                            };
+                                            d.child(label(text, tone))
+                                        }),
+                                )
+                                .child(github_markdown(&body)),
                         )
-                        .child(github_markdown(&body)),
-                )
-        }))
+                }),
+        )
         .child(
             div()
                 .px(px(16.))
@@ -2041,6 +2109,7 @@ fn sidebar(detail: &Detail, row: &ReviewRow, send: &Send) -> impl IntoElement {
         .flex()
         .flex_col()
         .child(section("Reviewers", reviewers.into_any_element()))
+        .child(section("Sessions", sessions::sidebar_box(detail, send)))
         .child(section("Labels", labels.into_any_element()))
         .child(section("Development", development.into_any_element()))
         .child(section("Link", link.into_any_element()))

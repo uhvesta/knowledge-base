@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{FIND, Shown, Workbench, ago, icons, markdown};
-use crate::api::{Change, Comment, Side, Status, Verdict};
+use crate::api::{Change, Comment, Meta, Side, Status, Verdict};
 use crate::model::{Action, Composer, State, Tab, Text};
 use crate::theme::*;
 
@@ -535,8 +535,20 @@ fn code(
 }
 
 /// One message of a thread, as a chat bubble.
-fn message_bubble(id: String, author: &str, body: &str, at: u64) -> impl IntoElement {
-    let agent = !author.contains('@') && (author.to_lowercase().contains("claude") || author.ends_with("agent"));
+fn message_bubble(
+    id: String,
+    author: &str,
+    body: &str,
+    at: u64,
+    meta: Option<&Meta>,
+    resolves: bool,
+    workbench: &WeakEntity<Workbench>,
+) -> impl IntoElement {
+    let agent = meta.is_some_and(|m| m.id().is_some())
+        || !author.contains('@') && (author.to_lowercase().contains("claude") || author.ends_with("agent"));
+    let chip = meta
+        .and_then(|m| m.id())
+        .map(|session| session_chip(format!("chip-{id}"), session, workbench));
     div()
         .id(SharedString::from(id))
         .test_support()
@@ -572,6 +584,18 @@ fn message_bubble(id: String, author: &str, body: &str, at: u64) -> impl IntoEle
                                     .child("agent"),
                             )
                         })
+                        .children(chip)
+                        .when(resolves, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.))
+                                    .text_size(px(11.))
+                                    .text_color(color(ADDED))
+                                    .child("✓ Resolved this"),
+                            )
+                        })
                         .child(div().text_size(px(11.)).text_color(color(MUTED)).child(ago(at))),
                 )
                 .child(
@@ -583,6 +607,36 @@ fn message_bubble(id: String, author: &str, body: &str, at: u64) -> impl IntoEle
                         .child(markdown::view(body)),
                 ),
         )
+}
+
+/// A chip naming the agent session that wrote a message. A click opens
+/// the session's card, the same one the pull request view shows.
+fn session_chip(key: String, session: &str, workbench: &WeakEntity<Workbench>) -> impl IntoElement {
+    let hue = super::pull::sessions::hue(session);
+    let workbench = workbench.clone();
+    let session = session.to_string();
+    div()
+        .id(SharedString::from(key))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(format!("Agent session {session}"))
+        .flex_none()
+        .px(px(6.))
+        .rounded_full()
+        .border_1()
+        .border_color(alpha(hue, 0.5))
+        .bg(alpha(hue, 0.14))
+        .text_size(px(10.5))
+        .font_family(kb_app::theme::mono())
+        .text_color(color(BRIGHT))
+        .cursor_pointer()
+        .hover(|s| s.bg(alpha(hue, 0.26)))
+        .child(crate::api::short_id(&session))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            let action = Action::ShowSession(Some(session.clone()));
+            workbench.update(cx, |this, cx| this.send(action, cx)).ok();
+        })
 }
 
 fn card() -> Div {
@@ -670,14 +724,21 @@ fn thread(
             &comment.author,
             &comment.body,
             comment.at,
+            comment.meta.as_ref(),
+            false,
+            &workbench,
         ))
-        .children(
-            comment
-                .replies
-                .iter()
-                .enumerate()
-                .map(|(n, r)| message_bubble(format!("reply-{id}-{n}"), &r.author, &r.body, r.at)),
-        )
+        .children(comment.replies.iter().enumerate().map(|(n, r)| {
+            message_bubble(
+                format!("reply-{id}-{n}"),
+                &r.author,
+                &r.body,
+                r.at,
+                r.meta.as_ref(),
+                r.resolves,
+                &workbench,
+            )
+        }))
         .map(|d| match replying {
             Some((composer, Some(field))) => d.child(composer_card(composer, &field, Some(id), workbench.clone())),
             _ if comment.suggested && comment.verdict.is_none() => d.child(

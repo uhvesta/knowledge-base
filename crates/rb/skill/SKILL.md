@@ -21,6 +21,7 @@ too. Work only through the `rb` CLI, and pass `--json` to read its output.
 ## Commands
 
 ```sh
+export RB_AGENT_SESSION="<your session id>"   # first, once: tags what you do below (strongly encouraged)
 rb --json submit --title "Retry failed copies" --body - --as "<your name>"  # open your branch for review; description from stdin
 rb --json pr 12                         # in a checkout of the repository
 rb --json pr owner/repo#12              # anywhere; or the pull request's address
@@ -45,7 +46,8 @@ rb context                              # what the review is about: PR descripti
 rb context add --text - --title "Summary" --as "<your name>"   # attach a note in Markdown, from stdin
 rb context add --kb "<note>" | --url <url> | --file <path>    # attach a Knowledge Base note, link or file
 rb reply 3 --as "<your name>" Text of the reply
-rb resolve 3
+rb resolve 3 --as "<your name>" --reason "Renamed it to retry_copy as asked."  # only once it's fully handled
+rb --json sessions 7                    # the agent sessions that worked on review 7
 rb review --self                        # how to review your own change, as a prompt
 rb comment path/to/file:42 --self-review --as "<your name>" Text  # a self-review comment
 ```
@@ -54,6 +56,25 @@ Every review has rb's own number, shown by `rb ls`: `7` and `#7` name review
 7 in any command, and `owner/repo#12` names GitHub's pull request 12. When you
 tell the user about a review, a file or a comment, give them its `rb link`, so
 one click opens it in rb web.
+
+## Tag your work (strongly encouraged)
+
+Tagging is optional, but do it every time: the user can then trace each
+review, commit, comment and reply back to the session that made it, copy its
+id and resume that session. Set your session id once, before your first rb
+command:
+
+```sh
+export RB_AGENT_SESSION="<your session id>"
+export RB_AGENT_META="tool=<your tool>,model=<your model>,resume=<the command that resumes this session>"
+```
+
+If your shell doesn't keep variables between commands, pass
+`--meta session=<id>` on each `submit`, `comment`, `reply` and `resolve`
+instead (MCP: the `meta` field of `submit_pull_request`, `add_comment` and
+`resolve_comment`). Add `tool`, `model`, `link`, `resume` or any other
+`key=value` you know. Use your real session id and leave out what you don't
+know rather than guess. It stays with the review, on this computer.
 
 `rb pr` prints the folder: `cd` there to read and run the code. Deleted files
 are written back read-only so they can still be read; git ignores them.
@@ -64,7 +85,7 @@ are written back read-only so they can still be read; git ignores them.
 2. For each file, read it and `rb base <file>` to see what it was. Read
    `rb comments` first, and leave what you find as comments on the lines it
    concerns, under your own name with `--as`; the user sees them in their
-   editor and in `rb web`. Resolve only comments the user asked you to.
+   editor and in `rb web`.
 3. Mark only the files you actually reviewed with `rb clear`. Don't clear
    files the user hasn't asked you to review; they use the marks too.
 
@@ -79,8 +100,11 @@ a pull request in rb, run `rb submit` in the repository with a title, a short
 Markdown description of what changed and why, and `--as` your name (MCP:
 `submit_pull_request`). It reviews your branch against its base, like
 `rb local`, and prints the review's number and link: give the user the link.
-Run it again after more commits to update the title or description; the
-number stays. It doesn't push or open anything on GitHub.
+Run it again after more commits to update the review in place: the number
+stays, the new commits show in it, and you can change the title or
+description. It doesn't push or open anything on GitHub. Tag it with your
+session, as in Tag your work above, and keep the same session when you run it
+again.
 
 ## What the review is about
 
@@ -118,7 +142,11 @@ far. Then, for each one:
   accepted or answered: act on it and on what they said.
 - Reply on the comment with `rb reply <id> --as "<your name>" ...`, so the
   answer shows on its line in their editor and in `rb web`.
-- Don't resolve them. The user resolves comments after reading your replies,
-  unless they ask you to.
+- Once a comment is fully handled, such as a change made exactly as asked,
+  you may resolve it with `rb resolve <id> --as "<your name>" --reason "..."`
+  (MCP: `resolve_comment` with `reason`). The reason is required: one or two
+  sentences, at most 280 characters, saying clearly what you changed or why it
+  no longer applies. It shows as the thread's last message. Leave questions,
+  disagreements and anything you're unsure of open for the user.
 
 `rb --help` and `rb <command> --help` list every command and flag.

@@ -393,7 +393,7 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"review_status","arguments":{"review":"99"}}}),
         json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"add_comment","arguments":{"review":"7","path":"change.txt","line":1,"body":"Changed on purpose?"}}}),
         json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"add_comment","arguments":{"review":"7","reply_to":1,"body":"Yes."}}}),
-        json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"resolve_comment","arguments":{"review":"7","id":1}}}),
+        json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"resolve_comment","arguments":{"review":"7","id":1,"reason":"Answered: the change was on purpose.","meta":{"session":"cc-42","tool":"Claude Code"}}}}),
         json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"list_comments","arguments":{"review":"7","all":true}}}),
     ];
     let mut stdin = child.stdin.take().unwrap();
@@ -409,7 +409,7 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         .collect();
     assert_eq!(answers.len(), 11, "the notification gets no answer");
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "rb");
-    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 18);
     let checked = &answers[2]["result"]["structuredContent"];
     // A pull request checked out gets rb's own number, and a link to it.
     assert_eq!(checked["review"]["number"], 1);
@@ -425,6 +425,10 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
     assert_eq!(comment["body"], "Changed on purpose?");
     assert_eq!(comment["replies"][0]["body"], "Yes.");
     assert_eq!(comment["resolved"], true);
+    // Resolving says why, as the thread's last message, tagged with the session.
+    assert_eq!(comment["replies"][1]["body"], "Answered: the change was on purpose.");
+    assert_eq!(comment["replies"][1]["resolves"], true);
+    assert_eq!(comment["replies"][1]["meta"]["session"], "cc-42");
 }
 
 #[test]
@@ -460,7 +464,7 @@ fn pull_hands_an_agent_the_open_comments_to_answer() {
         &mine,
         &["reply", "1", "Because", "of", "the", "count", "--as", "Claude"],
     );
-    world.rb(&mine, &["resolve", "2"]);
+    world.rb(&mine, &["resolve", "2", "--reviewer"]);
 
     let prompt = world.rb(&mine, &["pull"]);
     assert!(
@@ -469,7 +473,7 @@ fn pull_hands_an_agent_the_open_comments_to_answer() {
     );
     assert!(prompt.contains("If it's a question, answer it."), "{prompt}");
     assert!(prompt.contains("rb reply ID --in 'mine'"), "{prompt}");
-    assert!(prompt.contains("Don't resolve any comment"), "{prompt}");
+    assert!(prompt.contains("you may resolve it with a short reason"), "{prompt}");
     // The comment with the code around its line and its thread so far.
     assert!(
         prompt.contains(
@@ -695,5 +699,100 @@ fn a_comment_covers_several_lines_and_a_review_carries_context() {
         world
             .rb_fails(&mine, &["context", "rm", "9"])
             .contains("nothing attached with id 9")
+    );
+}
+
+#[test]
+fn an_agent_tags_its_work_with_its_session_and_resolves_with_a_reason() {
+    let world = World::new();
+    let mine = world.root.join("mine");
+    std::fs::create_dir_all(&mine).unwrap();
+    world.git(&mine, &["init", "-q", "-b", "main"]);
+    world.write(mine.join("change.txt"), "one\ntwo\n");
+    world.git(&mine, &["add", "-A"]);
+    world.git(&mine, &["commit", "-q", "-m", "main"]);
+    world.git(&mine, &["checkout", "-q", "-b", "fix"]);
+    world.write(mine.join("change.txt"), "one\ntwo\nthree\n");
+    world.git(&mine, &["commit", "-qam", "three"]);
+    world.rb(&mine, &["local"]);
+
+    // Tags from the flag, with the session from the environment's name for it.
+    let tagged = |args: &[&str], session: &str| {
+        let mut command = std::process::Command::new(World::rb_bin());
+        world.env(&mut command);
+        let out = command
+            .current_dir(&mine)
+            .env("RB_AGENT_SESSION", session)
+            .env("RB_AGENT_META", "tool=Claude Code,model=claude-opus")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    world.rb(&mine, &["comment", "change.txt:3", "Why", "three?", "--as", "Jeff"]);
+    tagged(
+        &["reply", "1", "It counts the tries.", "--as", "Claude"],
+        "s-1234567890",
+    );
+    tagged(
+        &[
+            "--meta",
+            "resume=claude --resume s-1234567890",
+            "reply",
+            "1",
+            "See above.",
+            "--as",
+            "Claude",
+        ],
+        "s-1234567890",
+    );
+
+    // Resolving takes a short reason, which ends the thread.
+    assert!(
+        world
+            .rb_fails(&mine, &["resolve", "1", "--as", "Claude"])
+            .contains("--reason")
+    );
+    let long = "x".repeat(300);
+    assert!(!world.rb_fails(&mine, &["resolve", "1", "--reason", &long]).is_empty());
+    tagged(
+        &[
+            "resolve",
+            "1",
+            "--reason",
+            "Explained the count; nothing to change.",
+            "--as",
+            "Claude",
+        ],
+        "s-1234567890",
+    );
+    let all = world.json(&mine, &["comments", "--all"]);
+    let replies = all["comments"][0]["replies"].as_array().unwrap();
+    let last = replies.last().unwrap();
+    assert_eq!(last["body"], "Explained the count; nothing to change.");
+    assert_eq!(last["resolves"], true);
+    assert_eq!(last["meta"]["session"], "s-1234567890");
+    assert_eq!(last["meta"]["tool"], "Claude Code");
+    assert_eq!(replies[1]["meta"]["resume"], "claude --resume s-1234567890");
+
+    // rb sessions lists who worked on it, and ls finds the review by session.
+    let sessions = world.json(&mine, &["sessions"]);
+    let list = sessions["sessions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{sessions}");
+    assert_eq!(list[0]["id"], "s-1234567890");
+    assert_eq!(list[0]["replies"], 2, "{sessions}");
+    assert_eq!(list[0]["resolved"], 1);
+    assert!(world.rb(&mine, &["sessions"]).contains("s-1234567890"));
+    assert!(world.rb(&mine, &["ls", "--session", "s-123"]).contains("mine"));
+    assert!(!world.rb(&mine, &["ls", "--session", "nobody"]).contains("mine"));
+
+    // Untagging takes the session off everything.
+    world.rb(&mine, &["untag", "mine", "--session", "s-1234567890"]);
+    assert!(
+        world.json(&mine, &["sessions"])["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
 }

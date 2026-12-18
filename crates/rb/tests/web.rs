@@ -269,7 +269,14 @@ fn comments_follow_their_line_and_come_back_with_their_replies() {
     assert_eq!(listed["comments"][0]["line"], 4);
     assert!(listed["comments"][0].get("outdated").is_none());
 
-    world.rb(&repo, &["resolve", "1"]);
+    assert!(
+        world.rb_fails(&repo, &["resolve", "1"]).contains("--reason"),
+        "an agent says why it resolves"
+    );
+    world.rb(
+        &repo,
+        &["resolve", "1", "--reason", "Fixed the count.", "--as", "Claude"],
+    );
     assert_eq!(
         world.json(&repo, &["comments"])["comments"].as_array().unwrap().len(),
         1
@@ -294,7 +301,11 @@ fn comments_follow_their_line_and_come_back_with_their_replies() {
             .rb_fails(&repo, &["comment", "src/lib.rs", "x"])
             .contains("file and line")
     );
-    assert!(world.rb_fails(&repo, &["resolve", "9"]).contains("no comment 9"));
+    assert!(
+        world
+            .rb_fails(&repo, &["resolve", "9", "--reviewer"])
+            .contains("no comment 9")
+    );
 
     // A checkout brought up to date keeps its comments.
     world.rb(&repo, &["local", "--base", "main"]);

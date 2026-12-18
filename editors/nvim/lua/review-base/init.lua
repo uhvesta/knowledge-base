@@ -510,7 +510,8 @@ function M.command(opts)
     if #args == 0 then
       return notify("Which comment? :Rb " .. sub .. " 3", vim.log.levels.WARN)
     end
-    local cmd = { "resolve" }
+    -- The reviewer resolving their own thread needn't say why; agents do.
+    local cmd = { "resolve", "--reviewer" }
     if sub == "reopen" then
       table.insert(cmd, "--undo")
     end

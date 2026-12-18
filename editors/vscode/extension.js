@@ -297,7 +297,8 @@ class Extension {
   async resolve(thread, resolved) {
     if (!thread || !thread.rb) return;
     try {
-      await rb(["resolve", String(thread.rb.id), ...(resolved ? [] : ["--undo"]), "--in", thread.rb.review], thread.rb.review);
+      // The reviewer resolving from the editor needn't say why; agents do.
+      await rb(["resolve", String(thread.rb.id), "--reviewer", ...(resolved ? [] : ["--undo"]), "--in", thread.rb.review], thread.rb.review);
     } catch (err) {
       return failed(err);
     }

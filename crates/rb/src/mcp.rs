@@ -9,13 +9,13 @@ use serde_json::{Value, json};
 
 use crate::comments;
 use crate::review::{self, Wanted};
-use crate::store::{Side, Store};
+use crate::store::{Meta, Side, Store};
 use crate::{Error, git};
 
 const PROTOCOL: &str = "2025-06-18";
 const PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
-const INSTRUCTIONS: &str = "review-base checks pull requests out, each in its own folder, and knows which files each one changed against the branch it merges into. `checkout_pr` fetches one and returns its folder and changed files; read the files there with your own tools, and `base_file` for what a file held before. `add_comment` leaves a comment on a line, which the person sees on that line in their editor and in rb web; `list_comments` reads the comments and replies. When the person asks you to pull or address their comments or feedback, call `pull_comments` and reply on each one; some are questions to answer, not changes to make, and resolving is theirs unless they ask. `mark_seen` marks files as reviewed, which takes their colour off in the person's editor, so only mark what you actually reviewed when they asked you to.";
+const INSTRUCTIONS: &str = "review-base checks pull requests out, each in its own folder, and knows which files each one changed against the branch it merges into. `checkout_pr` fetches one and returns its folder and changed files; read the files there with your own tools, and `base_file` for what a file held before. `add_comment` leaves a comment on a line, which the person sees on that line in their editor and in rb web; `list_comments` reads the comments and replies. When the person asks you to pull or address their comments or feedback, call `pull_comments` and reply on each one; some are questions to answer, not changes to make. Resolve a thread with `resolve_comment` only once it's fully handled, with a short reason saying why; leave questions and anything open to the person. On every call that writes (submit_pull_request, add_comment, resolve_comment), pass meta with your session id: it's optional, but strongly encouraged, so the person can trace your work back to your session and resume it. `mark_seen` marks files as reviewed, which takes their colour off in the person's editor, so only mark what you actually reviewed when they asked you to.";
 
 /// Who comments over MCP are from: the agent's own name, from initialize.
 static CLIENT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -185,10 +185,15 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             if review.title.is_none() {
                 review.title = review.branch.clone();
             }
-            review.opened_by = Some(text(args, "author").unwrap_or_else(author));
+            let who = text(args, "author").unwrap_or_else(author);
+            review.opened_by = Some(who.clone());
             if let Some(body) = args.get("body").and_then(Value::as_str) {
                 crate::context::set_description(review, Some(body));
             }
+            let commits: Vec<String> = review::merge_base(review)
+                .map(|b| review::commits(review, &b).into_iter().map(|c| c.sha).collect())
+                .unwrap_or_default();
+            crate::sessions::record_submit(review, &who, meta(args)?, &commits);
             store.save(&state)?;
             let changes = review::changes(&state.reviews[i])?;
             Ok(review::status_json(&state.reviews[i], &changes, false))
@@ -258,7 +263,7 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             let body = need(args, "body")?;
             let id = match args.get("reply_to").and_then(Value::as_u64) {
                 Some(id) => {
-                    comments::reply(&mut state, i, id, author(), body)?;
+                    comments::reply(&mut state, i, id, author(), body, meta(args)?)?;
                     id
                 }
                 None => {
@@ -279,6 +284,7 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                             author: author(),
                             body,
                             suggested: args.get("self_review").and_then(Value::as_bool).unwrap_or(false),
+                            meta: meta(args)?,
                         },
                     )?
                 }
@@ -348,15 +354,55 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                 .and_then(Value::as_u64)
                 .ok_or_else(|| Error::new("Give id."))?;
             let resolved = args.get("resolved").and_then(Value::as_bool).unwrap_or(true);
-            comments::resolve(&mut state, i, &[id], resolved)?;
+            let reason = match (resolved, text(args, "reason")) {
+                (false, _) => None,
+                (true, Some(body)) => Some(comments::Reason {
+                    author: author(),
+                    body,
+                    meta: meta(args)?,
+                }),
+                (true, None) => {
+                    return Err(Error::new(
+                        "Give reason: a sentence saying why it's resolved, what you changed or why it no longer applies. It goes on the thread for the person.",
+                    ));
+                }
+            };
+            comments::resolve(&mut state, i, &[id], resolved, reason)?;
             store.save(&state)?;
             Ok(json!({ "id": id, "resolved": resolved }))
+        }
+        "list_sessions" => {
+            let i = state.find(&need(args, "review")?)?;
+            let r = &state.reviews[i];
+            Ok(json!({ "review": r.name, "number": r.number, "sessions": crate::sessions::list(r) }))
         }
         other => Err(Error::new(format!("rb has no tool called {other}."))),
     }
 }
 
+/// The tool call's `meta`, or the agent's environment when it gave none.
+fn meta(args: &Value) -> Result<Option<Meta>, Error> {
+    match Meta::from_json(args.get("meta"))? {
+        Some(meta) => Ok(Some(meta)),
+        None => Meta::from_cli(&[]),
+    }
+}
+
 fn tools() -> Value {
+    let meta = json!({
+        "type": "object",
+        "description": "Optional, but strongly encouraged. Your agent session, so the person can trace this back to it and resume it: session (your session id), and tool, model, cwd, branch, link, resume (the command that resumes the session) or any other key, as strings. Pass the same session on every call.",
+        "properties": {
+            "session": { "type": "string" },
+            "tool": { "type": "string" },
+            "model": { "type": "string" },
+            "cwd": { "type": "string" },
+            "branch": { "type": "string" },
+            "link": { "type": "string" },
+            "resume": { "type": "string" }
+        },
+        "additionalProperties": { "type": "string" }
+    });
     let review = json!({ "type": "string", "description": "The review: rb's number for it (7 or #7, as in its link localhost:7420/pull/7), owner/repo#12 for a GitHub pull request, a local review's name, or a path in its folder." });
     json!([
         {
@@ -386,13 +432,14 @@ fn tools() -> Value {
         {
             "name": "submit_pull_request",
             "title": "Open a pull request in rb",
-            "description": "Open your change for review in rb, like a pull request: what the repository's branch changed since its base, with a title and a Markdown description. It gets a number and shows in rb web under Pull requests. Call it again to update it. Returns its link, such as http://localhost:7420/pull/7: give that link to the person so they can open it.",
+            "description": "Open your change for review in rb, like a pull request: what the repository's branch changed since its base, with a title and a Markdown description. It gets a number and shows in rb web under Pull requests. Call it again to update it. Returns its link, such as http://localhost:7420/pull/7: give that link to the person so they can open it. Pass meta with your session id: optional, but strongly encouraged, so the person can trace this back to your session.",
             "inputSchema": { "type": "object", "required": ["path", "title"], "properties": {
                 "path": { "type": "string", "description": "A folder in the repository." },
                 "title": { "type": "string", "description": "What the change does, in a line." },
                 "body": { "type": "string", "description": "The description, in Markdown: what changed and why, and anything to look at closely." },
                 "base": { "type": "string", "description": "The branch it would merge into. Default: origin's default branch." },
-                "author": { "type": "string", "description": "Who's opening it, such as Claude." }
+                "author": { "type": "string", "description": "Who's opening it, such as Claude." },
+                "meta": meta
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
         },
@@ -448,7 +495,7 @@ fn tools() -> Value {
         {
             "name": "add_comment",
             "title": "Comment on a line",
-            "description": "Leave a comment on a line of a changed file, or on several with end_line, or reply to a comment. The person sees it on that line in their editor and in rb web, with your name.",
+            "description": "Leave a comment on a line of a changed file, or on several with end_line, or reply to a comment. The person sees it on that line in their editor and in rb web, with your name. Pass meta with your session id: optional, but strongly encouraged, so the person can trace this back to your session.",
             "inputSchema": { "type": "object", "required": ["review", "body"], "properties": {
                 "review": review,
                 "path": { "type": "string", "description": "The file, relative to the review's folder. Not needed for a reply." },
@@ -457,7 +504,8 @@ fn tools() -> Value {
                 "side": { "type": "string", "enum": ["head", "base"], "description": "base for a line the change removed, counted in base_file's text. Default head." },
                 "body": { "type": "string", "description": "The comment, in Markdown." },
                 "reply_to": { "type": "integer", "description": "A comment's id, to reply to it instead." },
-                "self_review": { "type": "boolean", "description": "true when you're reviewing your own change: the person accepts or dismisses the comment, and pull_comments gives it back once they accept or answer it." }
+                "self_review": { "type": "boolean", "description": "true when you're reviewing your own change: the person accepts or dismisses the comment, and pull_comments gives it back once they accept or answer it." },
+                "meta": meta
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
         },
@@ -504,7 +552,7 @@ fn tools() -> Value {
         {
             "name": "pull_comments",
             "title": "Pull the comments to answer",
-            "description": "Use this when the person asks you to pull, fetch or address their review comments or feedback. Returns the open comments with the code around each and what to do: answer the questions, make the changes asked for, and reply on every comment with add_comment and reply_to. Don't resolve them unless the person asks; they resolve them after reading your replies.",
+            "description": "Use this when the person asks you to pull, fetch or address their review comments or feedback. Returns the open comments with the code around each and what to do: answer the questions, make the changes asked for, and reply on every comment with add_comment and reply_to. Resolve one with resolve_comment only once it's fully handled, with a short reason; leave questions and anything open for the person.",
             "inputSchema": { "type": "object", "required": ["review"], "properties": {
                 "review": review
             }},
@@ -522,13 +570,24 @@ fn tools() -> Value {
         {
             "name": "resolve_comment",
             "title": "Resolve a comment",
-            "description": "Resolve a comment, which folds it away for the person, or open it again. Only when the person asks you to: they resolve comments themselves after reading your replies.",
+            "description": "Resolve a thread once it's fully handled, which folds it away for the person, or open it again. Give reason: one or two sentences, at most 280 characters, saying clearly why it's resolved, such as what you changed or why it no longer applies. It shows as the thread's last message. Leave questions, disagreements and anything you're unsure of open for the person. Pass meta with your session id: optional, but strongly encouraged.",
             "inputSchema": { "type": "object", "required": ["review", "id"], "properties": {
                 "review": review,
                 "id": { "type": "integer" },
-                "resolved": { "type": "boolean", "description": "false opens it again. Default true." }
+                "reason": { "type": "string", "maxLength": 280, "description": "Why it's resolved, concisely and clearly. Needed to resolve; not to open it again." },
+                "resolved": { "type": "boolean", "description": "false opens it again. Default true." },
+                "meta": meta
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+        },
+        {
+            "name": "list_sessions",
+            "title": "Agent sessions on a review",
+            "description": "The agent sessions that worked on a review, from the meta they passed: each session's id, agent, tool, model, folder, link and what it did.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review
+            }},
+            "annotations": { "readOnlyHint": true }
         },
         {
             "name": "remove_review",

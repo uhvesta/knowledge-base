@@ -350,6 +350,10 @@ pub struct State {
     /// Counts going to a file or line, so going to the same one again
     /// scrolls to it again.
     pub jumps: u64,
+    /// The agent session whose card is open, by its id.
+    pub session_card: Option<String>,
+    /// The conversation shows only what this agent session did.
+    pub session_filter: Option<String>,
 }
 
 impl State {
@@ -648,6 +652,10 @@ pub enum Action {
     ToggleKind(String),
     /// Opens a toolbar menu, or closes it with `None`.
     ShowMenu(Option<Menu>),
+    /// Opens an agent session's card, by its id, or closes it with `None`.
+    ShowSession(Option<String>),
+    /// Shows only what one agent session did, or everything with `None`.
+    FilterSession(Option<String>),
     /// Start a comment on the whole pull request, at the foot of its
     /// conversation.
     StartPullComment,
@@ -1031,6 +1039,19 @@ impl Reducer for Editor {
                 state.menu = if state.menu == menu { None } else { menu };
                 Effect::none()
             }
+            Action::ShowSession(id) => {
+                state.session_card = id;
+                state.menu = None;
+                Effect::none()
+            }
+            Action::FilterSession(id) => {
+                state.session_filter = id;
+                state.session_card = None;
+                if state.session_filter.is_some() && state.view != View::Conversation {
+                    state.view = View::Conversation;
+                }
+                Effect::none()
+            }
             Action::StartPullComment => {
                 state.composer = Some(Composer {
                     path: String::new(),
@@ -1089,6 +1110,8 @@ impl Reducer for Editor {
             }
             Action::OpenReview(name) => {
                 state.overlay = None;
+                state.session_card = None;
+                state.session_filter = None;
                 if state.review.as_deref() == Some(name.as_str()) {
                     return Effect::none();
                 }
@@ -1349,7 +1372,11 @@ impl Reducer for Editor {
             }
             Action::Run(command) => self.run(state, command),
             Action::Dismiss => {
-                if state.overlay.take().is_none() && state.composer.take().is_none() && state.find.take().is_none() {
+                if state.session_card.take().is_none()
+                    && state.overlay.take().is_none()
+                    && state.composer.take().is_none()
+                    && state.find.take().is_none()
+                {
                     state.notice = None;
                 }
                 Effect::none()

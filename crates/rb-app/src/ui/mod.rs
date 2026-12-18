@@ -635,6 +635,9 @@ impl Workbench {
             .line_height(relative(1.4))
             .text_color(color(TEXT))
             .children(page)
+            .when(state.view == View::Editor, |d| {
+                d.children(pull::session_card(state, cx))
+            })
             .when(state.overlay.is_some(), |d| d.child(overlay::view(self, state, cx)))
             .into_any_element()
     }

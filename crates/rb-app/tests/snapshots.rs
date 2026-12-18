@@ -260,6 +260,18 @@ fn screens() {
     }
     screen.shoot(&mut snapshots, "main");
 
+    // The agent's reply carries its session; the chip opens the session's
+    // card, with its id to copy so the person can resume it.
+    screen.act(|window, cx| window.click("chip-reply-1-0", cx));
+    assert_eq!(
+        screen.state(|s| s.session_card.clone()).as_deref(),
+        Some("a1f4c9d2-7e3b-4c8a-9f21-5d6e0b7c3e41")
+    );
+    screen.shoot(&mut snapshots, "session-card-editor");
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.settle();
+    assert!(screen.state(|s| s.session_card.is_none()), "escape closes the card");
+
     // A new comment on three lines, written in markdown.
     screen.send(Action::StartComment {
         path: "src/sync.rs".into(),
@@ -421,6 +433,30 @@ fn screens() {
         screen.settle();
     }
     screen.shoot(&mut snapshots, "pull-conversation");
+
+    // The session that opened the review: its card, Copy id, and Show only
+    // this session.
+    screen.act(|window, cx| window.click("chip-opened", cx));
+    screen.until("the session card", |window, _| {
+        window.try_find("session-card").is_some()
+    });
+    screen.shoot(&mut snapshots, "pull-session-card");
+    screen.act(|window, cx| window.click("session-copy-id", cx));
+    screen.settle();
+    assert!(
+        screen.state(|s| s.notice.clone()).is_some_and(|n| n.contains("Copied")),
+        "Copy id copies the session's id"
+    );
+    screen.act(|window, cx| window.click("session-filter-button", cx));
+    assert_eq!(
+        screen.state(|s| s.session_filter.clone()).as_deref(),
+        Some("a1f4c9d2-7e3b-4c8a-9f21-5d6e0b7c3e41")
+    );
+    assert!(screen.state(|s| s.session_card.is_none()), "the filter closes the card");
+    screen.shoot(&mut snapshots, "pull-session-filter");
+    screen.act(|window, cx| window.click("session-filter-clear", cx));
+    assert!(screen.state(|s| s.session_filter.is_none()));
+    screen.settle();
     let workbench = screen.workbench.clone();
     screen
         .cx

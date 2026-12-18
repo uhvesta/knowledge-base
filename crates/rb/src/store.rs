@@ -83,6 +83,55 @@ pub struct Review {
     /// notes, links and files people or agents attached.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context: Vec<Context>,
+    /// The agent session that opened it with `rb submit`, when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_meta: Option<Meta>,
+    /// Each later `rb submit` from a tagged agent session: which commits it
+    /// brought, so the page can say which session made each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pushes: Vec<Push>,
+}
+
+/// What an agent says about the session it works in, so the person can
+/// trace a comment, commit or review back to it and resume that session.
+/// All of it optional; rb stores only what it's given.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Meta {
+    /// The agent's session id: what groups its work and what the person
+    /// copies to resume it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The agent's program, such as Claude Code 2.3.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The folder the agent works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// A link that opens the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// The command that resumes the session, such as `claude --resume ID`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+    /// Any other key=value the agent gave, shown as it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, String>,
+}
+
+/// A later `rb submit` by a tagged agent session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Push {
+    pub author: String,
+    /// Seconds since 1970.
+    pub at: u64,
+    /// The commits it brought that no earlier submit had, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<String>,
+    pub meta: Meta,
 }
 
 /// One thing attached to a review.
@@ -155,6 +204,9 @@ pub struct Comment {
     /// when the reviewer acked it, so a later reply makes it new again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acked: Option<usize>,
+    /// The agent session that left it, when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Meta>,
 }
 
 /// The reviewer's call on a comment an agent left in a self-review.
@@ -172,6 +224,12 @@ pub struct Reply {
     pub author: String,
     pub body: String,
     pub at: u64,
+    /// This reply resolved the thread: its body says why.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resolves: bool,
+    /// The agent session that wrote it, when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Meta>,
 }
 
 /// Which version of a file a comment's line is in.

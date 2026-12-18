@@ -846,6 +846,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                         author: author(state, i),
                         body: body["body"].as_str().unwrap_or_default().to_string(),
                         suggested: false,
+                        meta: crate::store::Meta::from_json(body.get("meta"))?,
                     },
                 )?;
                 Ok(json!({ "id": id }))
@@ -862,8 +863,19 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
             }),
             ("POST", "/api/reply") => change(shared, &body, |state, i| {
                 let id = body["id"].as_u64().ok_or_else(|| Error::new("Which comment?"))?;
-                let who = author(state, i);
-                comments::reply(state, i, id, who, body["body"].as_str().unwrap_or_default().to_string())?;
+                let who = body["author"]
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| author(state, i));
+                let meta = crate::store::Meta::from_json(body.get("meta"))?;
+                comments::reply(
+                    state,
+                    i,
+                    id,
+                    who,
+                    body["body"].as_str().unwrap_or_default().to_string(),
+                    meta,
+                )?;
                 Ok(json!({ "id": id }))
             }),
             ("POST", "/api/ack") => change(shared, &body, |state, i| {
@@ -876,7 +888,20 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
             ("POST", "/api/resolve") => change(shared, &body, |state, i| {
                 let id = body["id"].as_u64().ok_or_else(|| Error::new("Which comment?"))?;
                 let resolved = body["resolved"].as_bool().unwrap_or(true);
-                comments::resolve(state, i, &[id], resolved)?;
+                // The person on the page needn't say why; when a reason
+                // comes, it goes on the thread.
+                let reason = match body["reason"].as_str().filter(|r| !r.trim().is_empty()) {
+                    Some(text) => Some(comments::Reason {
+                        author: body["author"]
+                            .as_str()
+                            .map(String::from)
+                            .unwrap_or_else(|| author(state, i)),
+                        body: text.to_string(),
+                        meta: crate::store::Meta::from_json(body.get("meta"))?,
+                    }),
+                    None => None,
+                };
+                comments::resolve(state, i, &[id], resolved, reason)?;
                 Ok(json!({ "id": id, "resolved": resolved }))
             }),
             ("POST", "/api/context") => change(shared, &body, |state, i| {
@@ -1065,7 +1090,15 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
             }
             file
         }).collect::<Vec<_>>(),
-        "commits": review::commits(review, &snapshot.base),
+        // Each with the agent session that brought it, when one said.
+        "commits": review::commits(review, &snapshot.base).into_iter().map(|c| {
+            let mut commit = json!(c);
+            if let Some(push) = review.pushes.iter().rev().find(|p| p.commits.contains(&c.sha)) {
+                commit["meta"] = json!(push.meta);
+            }
+            commit
+        }).collect::<Vec<_>>(),
+        "sessions": crate::sessions::list(review),
         "tree": *snapshot.tree,
         "comments": comments::list(review, true),
         "context": crate::context::list(review),

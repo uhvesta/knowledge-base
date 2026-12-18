@@ -36,6 +36,110 @@ pub struct ReviewRow {
     pub comments: usize,
     /// Threads someone else answered since the reviewer last did.
     pub new: usize,
+    /// The agent session that opened it, when it said.
+    pub opened_meta: Option<Meta>,
+    /// How many agent sessions worked on it.
+    pub sessions: usize,
+}
+
+/// What an agent said about the session it worked in.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct Meta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: std::collections::BTreeMap<String, String>,
+}
+
+impl Meta {
+    /// The session id, when there is one: what a chip shows.
+    pub fn id(&self) -> Option<&str> {
+        self.session.as_deref().filter(|s| !s.is_empty())
+    }
+}
+
+/// A session id short enough for a chip: its first 9 and last 3
+/// characters.
+pub fn short_id(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    if chars.len() <= 14 {
+        return id.to_string();
+    }
+    let head: String = chars[..9].iter().collect();
+    let tail: String = chars[chars.len() - 3..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+/// An agent session that worked on the review, and what it did.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub id: String,
+    pub short: String,
+    /// The name it wrote as, such as Claude.
+    pub agent: String,
+    pub meta: Meta,
+    pub first_seen: Option<u64>,
+    pub last_seen: Option<u64>,
+    pub opened: bool,
+    pub commits: Vec<String>,
+    pub comments: usize,
+    pub replies: usize,
+    pub resolved: usize,
+}
+
+impl Session {
+    /// What it did, in a few words: "opened · 2 commits · 3 comments".
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.opened {
+            parts.push("opened".to_string());
+        }
+        for (n, one, many) in [
+            (self.commits.len(), "commit", "commits"),
+            (self.comments, "comment", "comments"),
+            (self.replies, "reply", "replies"),
+            (self.resolved, "resolve", "resolves"),
+        ] {
+            match n {
+                0 => {}
+                1 => parts.push(format!("1 {one}")),
+                k => parts.push(format!("{k} {many}")),
+            }
+        }
+        parts.join(" · ")
+    }
+
+    /// The tool and model, as one line: "Claude Code · opus 5.5".
+    pub fn about(&self) -> String {
+        [self.meta.tool.as_deref(), self.meta.model.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|t| *t != self.agent)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    /// Everything known about it, as JSON, for Copy as JSON.
+    pub fn json(&self) -> String {
+        let mut value = serde_json::to_value(&self.meta).unwrap_or_default();
+        value["session"] = json!(self.id);
+        value["agent"] = json!(self.agent);
+        serde_json::to_string_pretty(&value).unwrap_or_default()
+    }
 }
 
 impl ReviewRow {
@@ -129,6 +233,9 @@ pub struct Answer {
     pub author: String,
     pub body: String,
     pub at: u64,
+    /// This reply resolved the thread, and says why.
+    pub resolves: bool,
+    pub meta: Option<Meta>,
 }
 
 /// A comment and its replies: a thread on lines of a file.
@@ -156,6 +263,8 @@ pub struct Comment {
     /// Someone else said the last word, and the reviewer hasn't answered
     /// or acked it since.
     pub new: bool,
+    /// The agent session that left it, when it said.
+    pub meta: Option<Meta>,
 }
 
 impl Comment {
@@ -238,6 +347,8 @@ pub struct Commit {
     pub author: String,
     pub at: u64,
     pub subject: String,
+    /// The agent session whose `rb submit` brought it, when it said.
+    pub meta: Option<Meta>,
 }
 
 /// Everything about the open review.
@@ -252,6 +363,14 @@ pub struct Detail {
     pub context: Vec<ContextItem>,
     /// The branch's commits since the base, oldest first.
     pub commits: Vec<Commit>,
+    /// The agent sessions that worked on it, oldest first.
+    pub sessions: Vec<Session>,
+}
+
+impl Detail {
+    pub fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
 }
 
 impl Detail {

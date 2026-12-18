@@ -13,6 +13,7 @@ mod github;
 mod install;
 mod mcp;
 mod review;
+mod sessions;
 mod store;
 mod terminal;
 mod web;
@@ -58,6 +59,11 @@ struct Cli {
     /// Answer in JSON, for editors and scripts.
     #[arg(long, global = true)]
     json: bool,
+    /// Recommended for agents: tag what you write with your agent session,
+    /// so the person can trace it back and resume it: session=<id>, then
+    /// tool, model, link, resume or any key=value. Repeat for each.
+    #[arg(long = "meta", global = true, value_name = "KEY=VALUE")]
+    meta: Vec<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -137,6 +143,7 @@ enum Command {
     /// branch changed since its base, with a title and a description, as a
     /// review numbered like a pull request. rb web lists it under Pull
     /// requests, and this prints its link. Run it again to update it.
+    #[command(after_help = sessions::HELP)]
     Submit {
         /// A folder in the repository; the current one by default.
         path: Option<PathBuf>,
@@ -195,6 +202,7 @@ enum Command {
     /// Comment on a line of a file in the review, or on several. The
     /// editors and rb web show it on its line. Markdown works; give - as
     /// the text to read it from stdin, line breaks and all.
+    #[command(after_help = sessions::HELP)]
     Comment {
         /// The file and line, as path:line, or path:first-last for several.
         #[arg(value_name = "FILE:LINE")]
@@ -248,6 +256,7 @@ enum Command {
         r#in: Option<String>,
     },
     /// Reply to a comment.
+    #[command(after_help = sessions::HELP)]
     Reply {
         id: u64,
         /// What to say, or - to read it from stdin.
@@ -281,8 +290,9 @@ enum Command {
     },
     /// Pull the open comments as one prompt for an agent: each with the code
     /// around it and the replies so far, and asking it to answer questions,
-    /// make the changes asked for and reply on every comment, without
-    /// resolving any. Paste it into any agent, or let the agent run it.
+    /// make the changes asked for and reply on every comment, resolving
+    /// only what's fully handled, with a reason. Paste it into any agent,
+    /// or let the agent run it.
     Pull {
         #[arg(long, value_name = "REVIEW")]
         r#in: Option<String>,
@@ -299,14 +309,41 @@ enum Command {
         r#in: Option<String>,
     },
     /// Resolve comments, which folds them away in the editors and rb web.
+    /// Say why with --reason: it goes on each thread as its last message.
+    #[command(after_help = sessions::HELP)]
     Resolve {
         #[arg(required = true)]
         ids: Vec<u64>,
+        /// Why it's resolved, in a sentence or two: what you changed, or why
+        /// it no longer applies. Needed to resolve; at most 280 characters.
+        #[arg(long, short, value_name = "TEXT")]
+        reason: Option<String>,
+        /// Who's resolving it, such as Claude; git's user.name by default.
+        #[arg(long = "as", value_name = "NAME")]
+        author: Option<String>,
         /// Open them again.
         #[arg(long)]
         undo: bool,
+        /// The reviewer resolving from an editor, who needn't say why.
+        #[arg(long, hide = true)]
+        reviewer: bool,
         #[arg(long, value_name = "REVIEW")]
         r#in: Option<String>,
+    },
+    /// The agent sessions that worked on a review: who, which model, what
+    /// they did, and the id to resume each.
+    Sessions {
+        /// The review: its number, its name or a folder in it. The one the
+        /// current folder is in by default.
+        review: Option<String>,
+    },
+    /// Take the agent session tags off a review: one session's, or all.
+    Untag {
+        /// The review: its number, its name or a folder in it.
+        review: String,
+        /// Only this session's tags.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
     },
     /// Read your reviews in a browser: Monaco with file tabs and diffs, and
     /// the folder tree coloured as in your editor, at localhost:7420. It
@@ -360,7 +397,12 @@ enum Command {
         path: Option<PathBuf>,
     },
     /// List the reviews.
-    Ls,
+    Ls {
+        /// Only the reviews an agent session worked on; the start of its id
+        /// is enough.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+    },
     /// Print a review's folder, as in `cd $(rb path 12)`.
     Path { review: String },
     /// Remove reviews: a pull request's folder and what rb fetched for it,
@@ -471,6 +513,7 @@ fn run(cli: Cli) -> Result<(), Error> {
         }
         _ => {}
     }
+    let meta = store::Meta::from_cli(&cli.meta)?;
     let store = Store::open()?;
     let mut state = store.load()?;
     let here = std::env::current_dir().map_err(|e| Error::new(e.to_string()))?;
@@ -558,16 +601,21 @@ fn run(cli: Cli) -> Result<(), Error> {
             if review.title.is_none() {
                 review.title = review.branch.clone();
             }
-            review.opened_by = Some(who);
+            review.opened_by = Some(who.clone());
             if body.is_some() {
                 crate::context::set_description(review, body.as_deref());
             }
+            let commits: Vec<String> = review::merge_base(review)
+                .map(|b| review::commits(review, &b).into_iter().map(|c| c.sha).collect())
+                .unwrap_or_default();
+            sessions::record_submit(review, &who, meta.clone(), &commits);
             store.save(&state)?;
             let review = &state.reviews[i];
             let link = review::link(review.number, None);
             if cli.json {
                 let mut about = review::about(review);
                 about["link"] = json!(link);
+                about["meta"] = json!(meta);
                 say(pretty(&about));
             } else {
                 say(format!(
@@ -575,6 +623,17 @@ fn run(cli: Cli) -> Result<(), Error> {
                     review.number,
                     review.title.as_deref().unwrap_or(&review.name)
                 ));
+                match meta.as_ref().and_then(|m| m.session.as_deref()) {
+                    Some(id) => say(format!(
+                        "Tagged with session {}. `rb untag {}` takes it off.",
+                        sessions::short(id),
+                        review.number
+                    )),
+                    None => eprintln!(
+                        "rb: tip: set {} to your agent session id, so the person can trace this back and resume it.",
+                        sessions::SESSION_VAR
+                    ),
+                }
             }
         }
         Command::Link { review, file, line } => {
@@ -682,6 +741,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                     author,
                     body: words(text)?,
                     suggested: self_review,
+                    meta: meta.clone(),
                 },
             )?;
             store.save(&state)?;
@@ -771,7 +831,7 @@ fn run(cli: Cli) -> Result<(), Error> {
         Command::Reply { id, text, author, r#in } => {
             let i = pick(&state, r#in.as_deref(), &here)?;
             let author = author.unwrap_or_else(|| comments::default_author(&state.reviews[i]));
-            comments::reply(&mut state, i, id, author, words(text)?)?;
+            comments::reply(&mut state, i, id, author, words(text)?, meta.clone())?;
             store.save(&state)?;
             if cli.json {
                 say(pretty(&json!({ "id": id })));
@@ -890,9 +950,30 @@ fn run(cli: Cli) -> Result<(), Error> {
                 say(format!("Marked {} as read.", plural_comments(count)));
             }
         }
-        Command::Resolve { ids, undo, r#in } => {
+        Command::Resolve {
+            ids,
+            reason,
+            author,
+            undo,
+            reviewer,
+            r#in,
+        } => {
             let i = pick(&state, r#in.as_deref(), &here)?;
-            let count = comments::resolve(&mut state, i, &ids, !undo)?;
+            let reason = match (undo, reason) {
+                (true, _) => None,
+                (false, Some(text)) => Some(comments::Reason {
+                    author: author.unwrap_or_else(|| comments::default_author(&state.reviews[i])),
+                    body: words(vec![text])?,
+                    meta: meta.clone(),
+                }),
+                (false, None) if reviewer => None,
+                (false, None) => {
+                    return Err(Error::new(
+                        "Say why with --reason, in a sentence: what you changed, or why it no longer applies. It goes on the thread for the reviewer.",
+                    ));
+                }
+            };
+            let count = comments::resolve(&mut state, i, &ids, !undo, reason)?;
             store.save(&state)?;
             if cli.json {
                 say(pretty(&json!({ "resolved": !undo, "count": count })));
@@ -902,9 +983,72 @@ fn run(cli: Cli) -> Result<(), Error> {
                 say(format!("Resolved {}.", plural_comments(count)));
             }
         }
-        Command::Ls => {
+        Command::Sessions { review } => {
+            let i = match review {
+                Some(name) => state.find(&name)?,
+                None => pick(&state, None, &here)?,
+            };
+            let r = &state.reviews[i];
+            let list = sessions::list(r);
+            if cli.json {
+                say(pretty(
+                    &json!({ "review": r.name, "number": r.number, "sessions": list }),
+                ));
+            } else if list.is_empty() {
+                say(format!(
+                    "No agent session has tagged #{} yet. Agents tag their work with {} or --meta session=ID.",
+                    r.number,
+                    sessions::SESSION_VAR
+                ));
+            } else {
+                for s in &list {
+                    let meta = &s["meta"];
+                    let mut about: Vec<String> = Vec::new();
+                    for key in ["tool", "model"] {
+                        if let Some(v) = meta[key].as_str().filter(|v| Some(*v) != s["agent"].as_str()) {
+                            about.push(v.to_string());
+                        }
+                    }
+                    let about = if about.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", about.join(", "))
+                    };
+                    say(format!(
+                        "{}  {}{about}\n  {}",
+                        s["id"].as_str().unwrap_or_default(),
+                        s["agent"].as_str().unwrap_or_default(),
+                        sessions::summary(s)
+                    ));
+                    for key in ["cwd", "link", "resume"] {
+                        if let Some(v) = meta[key].as_str() {
+                            say(format!("  {key}: {v}"));
+                        }
+                    }
+                }
+            }
+        }
+        Command::Untag { review, session } => {
+            let i = state.find(&review)?;
+            let count = sessions::untag(&mut state.reviews[i], session.as_deref());
+            store.save(&state)?;
+            if cli.json {
+                say(pretty(&json!({ "untagged": count })));
+            } else {
+                say(format!(
+                    "Took the session tag off {count} {} in #{}.",
+                    if count == 1 { "thing" } else { "things" },
+                    state.reviews[i].number
+                ));
+            }
+        }
+        Command::Ls { session } => {
             let mut rows = Vec::new();
-            for review in &state.reviews {
+            for review in state
+                .reviews
+                .iter()
+                .filter(|r| session.as_deref().is_none_or(|s| sessions::touched(r, s)))
+            {
                 let open = review::changes(review)
                     .map(|c| c.iter().filter(|c| !c.seen).count())
                     .ok();

@@ -65,12 +65,12 @@ impl Fake {
                 "id": 1, "path": "src/sync.rs", "line": 9, "from": 8, "author": "jeff",
                 "body": "Should this back off?\n\n- 200 ms feels short for a network drive\n- maybe `Duration::from_secs(1)`",
                 "at": AT, "replies": [{
-                    "author": "Claude", "at": AT + 120,
+                    "author": "Claude", "at": AT + 120, "meta": session_a(),
                     "body": "It could. I'd make the pause grow each time:\n\n```rust\nlet pause = base * 2u32.pow(tries);\n```",
                 }],
             }),
             json!({
-                "id": 2, "path": "src/retry.rs", "line": 7, "author": "Claude", "suggested": true,
+                "id": 2, "path": "src/retry.rs", "line": 7, "author": "Claude", "suggested": true, "meta": session_a(),
                 "body": "My own change: `times` of 0 still runs `work` once. Should it run zero times instead?",
                 "at": AT + 300,
             }),
@@ -80,7 +80,10 @@ impl Fake {
             }),
             json!({
                 "id": 4, "path": "src/lib.rs", "line": 1, "author": "jeff", "resolved": true,
-                "body": "Keep `retry` private?", "at": AT + 500,
+                "body": "Keep `retry` private?", "at": AT + 500, "replies": [{
+                    "author": "copilot", "at": AT + 640, "resolves": true, "meta": session_b(),
+                    "body": "Made `retry` private to the crate; `sync` is its only caller.",
+                }],
             }),
         ];
         let context = vec![
@@ -133,6 +136,7 @@ impl Fake {
                 let reviews: Vec<Value> = [
                     json!({ "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync", "pr": 42,
                       "number": 7, "link": "http://localhost:7420/pull/7", "opened_by": "Claude", "opened_at": AT,
+                      "opened_meta": session_a(), "sessions": 2,
                       "title": "Retry failed copies", "branch": "retry", "base": "main", "open": 4,
                       "comments": review.comments.iter().filter(|c| c["resolved"] != true).count(),
                       "new": review.comments.iter().filter(|c| fresh(c)).count() }),
@@ -176,14 +180,24 @@ impl Fake {
                     "review": { "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync",
                                 "pr": 42, "title": "Retry failed copies", "branch": "retry", "base": "main",
                                 "number": 7, "link": "http://localhost:7420/pull/7", "opened_by": "Claude",
-                                "opened_at": AT },
+                                "opened_at": AT, "opened_meta": session_a(), "sessions": 2 },
                     "commits": [
                         { "sha": "4f1c2e9a7b3d5e8f0a1b2c3d4e5f60718293a4b5", "author": "Claude", "at": AT + 30,
-                          "subject": "Add a retry helper" },
+                          "subject": "Add a retry helper", "meta": session_a() },
                         { "sha": "9b8a7c6d5e4f30211f2e3d4c5b6a798867564534", "author": "Claude", "at": AT + 90,
-                          "subject": "Retry each copy in sync" },
+                          "subject": "Retry each copy in sync", "meta": session_a() },
                         { "sha": "c0ffee1234567890abcdef1234567890abcdef12", "author": "Claude", "at": AT + 150,
-                          "subject": "Remove the old module" },
+                          "subject": "Remove the old module", "meta": session_b() },
+                    ],
+                    "sessions": [
+                        { "id": SESSION_A, "short": "a1f4c9d2-…e41", "agent": "Claude", "meta": session_a(),
+                          "first_seen": AT, "last_seen": AT + 300, "opened": true,
+                          "commits": ["4f1c2e9a7b3d5e8f0a1b2c3d4e5f60718293a4b5", "9b8a7c6d5e4f30211f2e3d4c5b6a798867564534"],
+                          "comments": 1, "replies": 1, "resolved": 0 },
+                        { "id": SESSION_B, "short": "copilot-7…a90", "agent": "copilot", "meta": session_b(),
+                          "first_seen": AT + 150, "last_seen": AT + 640, "opened": false,
+                          "commits": ["c0ffee1234567890abcdef1234567890abcdef12"],
+                          "comments": 0, "replies": 1, "resolved": 1 },
                     ],
                     "files": files, "tree": tree, "context": review.context,
                     "comments": review.comments.iter().map(|c| {
@@ -309,6 +323,21 @@ impl Transport for Fake {
         let response = self.answer("POST", &path, &body);
         Box::pin(async move { Ok(response) })
     }
+}
+
+const SESSION_A: &str = "a1f4c9d2-7e3b-4c8a-9f21-5d6e0b7c3e41";
+const SESSION_B: &str = "copilot-7d2e91b0a90";
+
+/// The tags of the Claude Code session that opened the review.
+fn session_a() -> Value {
+    json!({ "session": SESSION_A, "tool": "Claude Code", "model": "claude-opus",
+            "cwd": "/home/jeff/src/sync", "branch": "retry",
+            "resume": format!("claude --resume {SESSION_A}") })
+}
+
+/// The tags of a Copilot session on a remote machine.
+fn session_b() -> Value {
+    json!({ "session": SESSION_B, "tool": "GitHub Copilot", "cwd": "/srv/build/sync", "branch": "retry" })
 }
 
 /// The comment and its replies.

@@ -162,6 +162,8 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
         local: false,
         comments: Vec::new(),
         context: Vec::new(),
+        opened_meta: None,
+        pushes: Vec::new(),
     };
     let i = match existing {
         Some(i) => {
@@ -171,6 +173,8 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
             review.opened_at = state.reviews[i].opened_at;
             review.comments = std::mem::take(&mut state.reviews[i].comments);
             review.context = std::mem::take(&mut state.reviews[i].context);
+            review.opened_meta = state.reviews[i].opened_meta.take();
+            review.pushes = std::mem::take(&mut state.reviews[i].pushes);
             state.reviews[i] = review;
             i
         }
@@ -263,6 +267,8 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
         local: true,
         comments: Vec::new(),
         context: Vec::new(),
+        opened_meta: None,
+        pushes: Vec::new(),
     };
     let i = match state.reviews.iter().position(|r| canonical(&r.path) == root) {
         Some(i) => {
@@ -271,10 +277,14 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
             let seen = std::mem::take(&mut state.reviews[i].seen);
             let comments = std::mem::take(&mut state.reviews[i].comments);
             let context = std::mem::take(&mut state.reviews[i].context);
+            let opened_meta = state.reviews[i].opened_meta.take();
+            let pushes = std::mem::take(&mut state.reviews[i].pushes);
             state.reviews[i] = Review {
                 seen,
                 comments,
                 context,
+                opened_meta,
+                pushes,
                 name: state.reviews[i].name.clone(),
                 number: state.reviews[i].number,
                 opened_by: state.reviews[i].opened_by.clone(),
@@ -422,6 +432,8 @@ pub fn about_at(review: &Review, merge_base: Option<&str>) -> Value {
         "merge_base": merge_base,
         "kb": review.kb,
         "local": review.local,
+        "opened_meta": review.opened_meta,
+        "sessions": crate::sessions::list(review).len(),
     })
 }
 

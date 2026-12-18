@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::Error;
 use crate::review;
-use crate::store::{Comment, Reply, Review, Side, State, Verdict};
+use crate::store::{Comment, Meta, Reply, Review, Side, State, Verdict};
 
 /// Seconds since 1970.
 pub fn now() -> u64 {
@@ -43,6 +43,8 @@ pub struct New {
     /// An agent's comment on its own change, for the reviewer to accept or
     /// dismiss.
     pub suggested: bool,
+    /// The agent session making it, when it said.
+    pub meta: Option<Meta>,
 }
 
 /// Adds a comment on a line and returns its id.
@@ -85,12 +87,20 @@ pub fn add(state: &mut State, i: usize, new: New) -> Result<u64, Error> {
         suggested: new.suggested,
         verdict: None,
         acked: None,
+        meta: new.meta,
     });
     Ok(id)
 }
 
 /// Adds a reply to a comment, and opens it again if it was resolved.
-pub fn reply(state: &mut State, i: usize, id: u64, author: String, body: String) -> Result<(), Error> {
+pub fn reply(
+    state: &mut State,
+    i: usize,
+    id: u64,
+    author: String,
+    body: String,
+    meta: Option<Meta>,
+) -> Result<(), Error> {
     let body = body.trim().to_string();
     if body.is_empty() {
         return Err(Error::new("The reply is empty."));
@@ -100,15 +110,73 @@ pub fn reply(state: &mut State, i: usize, id: u64, author: String, body: String)
         author,
         body,
         at: now(),
+        resolves: false,
+        meta,
     });
     comment.resolved = false;
     Ok(())
 }
 
-/// Resolves comments, or opens them again.
-pub fn resolve(state: &mut State, i: usize, ids: &[u64], resolved: bool) -> Result<usize, Error> {
+/// The longest reason for resolving a thread: a sentence or two.
+pub const REASON_LIMIT: usize = 280;
+
+/// Why a thread was resolved, and who said so. It goes on the thread as its
+/// last message.
+pub struct Reason {
+    pub author: String,
+    pub body: String,
+    pub meta: Option<Meta>,
+}
+
+/// Checks a reason for resolving: there, and short enough to read at a
+/// glance.
+pub fn check_reason(body: &str) -> Result<String, Error> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(Error::new(
+            "Say why it's resolved, in a sentence: what you changed, or why it no longer applies.",
+        ));
+    }
+    let length = body.chars().count();
+    if length > REASON_LIMIT {
+        return Err(Error::new(format!(
+            "Keep the reason to {REASON_LIMIT} characters; this one has {length}. Say what changed or why it no longer applies, and put the rest in a reply."
+        )));
+    }
+    Ok(body.to_string())
+}
+
+/// Resolves comments, or opens them again. A reason goes on each thread as
+/// its last message, marked as the one that resolved it.
+pub fn resolve(
+    state: &mut State,
+    i: usize,
+    ids: &[u64],
+    resolved: bool,
+    reason: Option<Reason>,
+) -> Result<usize, Error> {
+    let reason = match reason {
+        Some(r) => Some(Reason {
+            body: check_reason(&r.body)?,
+            ..r
+        }),
+        None => None,
+    };
     for id in ids {
-        find(&mut state.reviews[i], *id)?.resolved = resolved;
+        find(&mut state.reviews[i], *id)?;
+    }
+    for id in ids {
+        let comment = find(&mut state.reviews[i], *id)?;
+        if let (true, Some(r)) = (resolved, &reason) {
+            comment.replies.push(Reply {
+                author: r.author.clone(),
+                body: r.body.clone(),
+                at: now(),
+                resolves: true,
+                meta: r.meta.clone(),
+            });
+        }
+        comment.resolved = resolved;
     }
     Ok(ids.len())
 }
@@ -266,7 +334,8 @@ For each comment, in order:\n\
 - A comment marked as from your self-review is one you left on your own change, and the reviewer accepted it or answered it: act on it, and on what they said.\n\
 - Reply on the comment itself, so the answer shows on its line in the editor: `rb reply ID --in '{name}' --as YOUR_NAME \"TEXT\"`, or the rb MCP tool add_comment with reply_to.\n\
 - Skip a comment whose last reply already answers it.\n\
-- Don't resolve any comment; the reviewer resolves them after reading your replies.\n\n\
+- Once a comment is fully handled, such as a change made exactly as asked, you may resolve it with a short reason: `rb resolve ID --in '{name}' --as YOUR_NAME --reason \"WHY\"`, or the rb MCP tool resolve_comment. Say in a sentence what you changed or why it no longer applies. Leave questions, disagreements and anything you're unsure of open for the reviewer.\n\
+- Tag your work with your agent session id, so the reviewer can trace it back and resume your session: `export RB_AGENT_SESSION=ID` once, or `--meta session=ID` on each command, or meta on the MCP tools. It's optional, but strongly encouraged.\n\n\
 When you're done, sum up in a few lines what you changed and what you only answered.\n",
         if list.len() == 1 { "Here is" } else { "Here are" },
         review.path.display()
@@ -417,6 +486,7 @@ mod tests {
             suggested: false,
             verdict: None,
             acked: None,
+            meta: None,
         }
     }
 
@@ -425,6 +495,8 @@ mod tests {
             author: author.into(),
             body: "r".into(),
             at: 0,
+            resolves: false,
+            meta: None,
         }
     }
 

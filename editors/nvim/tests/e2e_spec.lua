@@ -83,7 +83,7 @@ vim.wait(10000, function()
   return pulled ~= nil
 end)
 check(pulled and pulled.prompt or "nothing", vim.fn.getreg('"'), ":Rb pull copies the prompt")
-check(true, vim.fn.getreg('"'):find("Don't resolve any comment", 1, true) ~= nil, "the prompt says not to resolve")
+check(true, vim.fn.getreg('"'):find("you may resolve it with a short reason", 1, true) ~= nil, "the prompt says when to resolve")
 -- An agent's self-review comment waits for :Rb accept or :Rb dismiss.
 vim.fn.system({ vim.env.RB or "rb", "comment", "src/c.txt:1", "--self-review", "--as", "Claude Code", "Is c needed?" })
 rb.refresh()
