@@ -7,7 +7,8 @@ description: >-
   Use when the user asks to review, check out or look at a pull request, or
   to see what a branch changed, when they ask you to pull, fetch, read,
   address or answer their review comments or feedback, and when they ask you
-  to self-review or review your own change.
+  to self-review or review your own change. Also use it to open your own
+  change for the user to review, like a pull request, with rb submit.
 ---
 
 # review-base (rb)
@@ -20,8 +21,11 @@ too. Work only through the `rb` CLI, and pass `--json` to read its output.
 ## Commands
 
 ```sh
+rb --json submit --title "Retry failed copies" --body - --as "<your name>"  # open your branch for review; description from stdin
 rb --json pr 12                         # in a checkout of the repository
 rb --json pr owner/repo#12              # anywhere; or the pull request's address
+rb link                                 # the review's link in rb web, like http://localhost:7420/pull/7
+rb link 7 --file src/sync.rs --line 9   # a link to one line of one file
 rb --json local                         # the repository you're in, against its default branch
 rb --json local --base release/1.2
 rb --json status                        # changed files not yet seen, in the review you're in
@@ -46,6 +50,11 @@ rb review --self                        # how to review your own change, as a pr
 rb comment path/to/file:42 --self-review --as "<your name>" Text  # a self-review comment
 ```
 
+Every review has rb's own number, shown by `rb ls`: `7` and `#7` name review
+7 in any command, and `owner/repo#12` names GitHub's pull request 12. When you
+tell the user about a review, a file or a comment, give them its `rb link`, so
+one click opens it in rb web.
+
 `rb pr` prints the folder: `cd` there to read and run the code. Deleted files
 are written back read-only so they can still be read; git ignores them.
 
@@ -62,6 +71,16 @@ are written back read-only so they can still be read; git ignores them.
 Comments are Markdown: lists, `code` and fenced blocks show as written in the
 editors and in `rb web`. Give `-` as the text and write it on stdin to keep
 line breaks.
+
+## Opening a pull request in rb
+
+When you finish a change and the user wants to review it, or asks you to open
+a pull request in rb, run `rb submit` in the repository with a title, a short
+Markdown description of what changed and why, and `--as` your name (MCP:
+`submit_pull_request`). It reviews your branch against its base, like
+`rb local`, and prints the review's number and link: give the user the link.
+Run it again after more commits to update the title or description; the
+number stays. It doesn't push or open anything on GitHub.
 
 ## What the review is about
 

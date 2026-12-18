@@ -1,7 +1,7 @@
 //! What a review is made of: checking a pull request out, working out
 //! which files it changed, and marking files as seen.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -141,6 +141,9 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
     let kb_before = existing.and_then(|i| state.reviews[i].kb.clone());
     let mut review = Review {
         name: name.clone(),
+        number: 0,
+        opened_by: info.as_ref().and_then(|i| i.author.clone()),
+        opened_at: 0,
         path: canonical(&path),
         repo: Some(repo.clone()),
         pr: Some(number),
@@ -163,6 +166,9 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
     let i = match existing {
         Some(i) => {
             review.seen = std::mem::take(&mut state.reviews[i].seen);
+            review.number = state.reviews[i].number;
+            review.opened_by = review.opened_by.take().or(state.reviews[i].opened_by.take());
+            review.opened_at = state.reviews[i].opened_at;
             review.comments = std::mem::take(&mut state.reviews[i].comments);
             review.context = std::mem::take(&mut state.reviews[i].context);
             state.reviews[i] = review;
@@ -176,6 +182,7 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
     if let Some(info) = &info {
         crate::context::set_description(&mut state.reviews[i], info.body.as_deref());
     }
+    state.number();
     write_ghosts(state, i)?;
     if let Some(note) = &wanted.kb
         && kb_before.as_deref() != Some(note)
@@ -237,6 +244,9 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
         .unwrap_or_else(|| root.display().to_string());
     let review = Review {
         name: name.clone(),
+        number: 0,
+        opened_by: None,
+        opened_at: 0,
         path: root.clone(),
         repo: origin_here(&root).map(|(repo, _)| repo),
         pr: None,
@@ -266,6 +276,10 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
                 comments,
                 context,
                 name: state.reviews[i].name.clone(),
+                number: state.reviews[i].number,
+                opened_by: state.reviews[i].opened_by.clone(),
+                opened_at: state.reviews[i].opened_at,
+                title: state.reviews[i].title.clone(),
                 ..review
             };
             i
@@ -277,6 +291,7 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
             state.reviews.len() - 1
         }
     };
+    state.number();
     write_ghosts(state, i)?;
     Ok(i)
 }
@@ -393,6 +408,10 @@ pub fn about(review: &Review) -> Value {
 pub fn about_at(review: &Review, merge_base: Option<&str>) -> Value {
     json!({
         "name": review.name,
+        "number": review.number,
+        "link": link(review.number, None),
+        "opened_by": review.opened_by,
+        "opened_at": review.opened_at,
         "path": review.path,
         "repo": review.repo,
         "pr": review.pr,
@@ -404,6 +423,102 @@ pub fn about_at(review: &Review, merge_base: Option<&str>) -> Value {
         "kb": review.kb,
         "local": review.local,
     })
+}
+
+/// One commit on the review's branch since its base.
+#[derive(Debug, Clone, Serialize)]
+pub struct Commit {
+    pub sha: String,
+    pub author: String,
+    /// When it was made, in seconds since 1970.
+    pub at: u64,
+    pub subject: String,
+}
+
+/// The commits since the merge base, oldest first, at most 250.
+pub fn commits(review: &Review, merge_base: &str) -> Vec<Commit> {
+    let range = format!("{merge_base}..HEAD");
+    let Ok(text) = git::run(
+        &review.path,
+        &["log", "--reverse", "--max-count=250", "--format=%H%x1f%an%x1f%at%x1f%s", &range],
+    ) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(4, '\u{1f}');
+            Some(Commit {
+                sha: parts.next()?.to_string(),
+                author: parts.next()?.to_string(),
+                at: parts.next()?.parse().unwrap_or(0),
+                subject: parts.next().unwrap_or_default().to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Lines added and removed in each changed file, as `git diff --numstat`
+/// counts them against the merge base; a new file git doesn't track yet
+/// counts all its lines. Binary files are left out.
+pub fn line_counts(review: &Review, merge_base: &str, changes: &[Change]) -> BTreeMap<String, (u64, u64)> {
+    let mut counts = BTreeMap::new();
+    if let Ok(bytes) = git::output(&review.path, &["diff", "--numstat", "-z", "-M", merge_base]) {
+        // Each entry is `added\tremoved\tpath\0`, or for a rename
+        // `added\tremoved\t\0from\0to\0`.
+        let fields: Vec<String> = bytes
+            .split(|b| *b == 0)
+            .map(|f| String::from_utf8_lossy(f).into_owned())
+            .collect();
+        let mut i = 0;
+        while i < fields.len() {
+            let mut parts = fields[i].splitn(3, '\t');
+            let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+                i += 1;
+                continue;
+            };
+            let path = if path.is_empty() {
+                i += 2;
+                fields.get(i).cloned().unwrap_or_default()
+            } else {
+                path.to_string()
+            };
+            if let (Ok(a), Ok(r)) = (added.parse(), removed.parse()) {
+                counts.insert(path, (a, r));
+            }
+            i += 1;
+        }
+    }
+    for change in changes {
+        if counts.contains_key(&change.path) || change.status != Kind::Added {
+            continue;
+        }
+        if let Ok(text) = std::fs::read(review.path.join(&change.path))
+            && text.len() < 8 << 20
+            && !text.contains(&0)
+        {
+            let lines = text.iter().filter(|b| **b == b'\n').count() as u64
+                + u64::from(!text.is_empty() && !text.ends_with(b"\n"));
+            counts.insert(change.path.clone(), (lines, 0));
+        }
+    }
+    counts
+}
+
+/// Where rb web shows review `number`, or one file and line of it:
+/// `http://localhost:7420/pull/7`, `.../pull/7/files#src/sync.rs:9`. The
+/// port is rb web's own, so links stay good from one run to the next;
+/// `RB_WEB_URL` names another address, such as one forwarded over SSH.
+pub fn link(number: u64, file: Option<(&str, Option<u32>)>) -> String {
+    let base = std::env::var("RB_WEB_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| format!("http://localhost:{}", crate::web::DEFAULT_PORT));
+    let base = base.trim_end_matches('/');
+    match file {
+        None => format!("{base}/pull/{number}"),
+        Some((path, None)) => format!("{base}/pull/{number}/files#{path}"),
+        Some((path, Some(line))) => format!("{base}/pull/{number}/files#{path}:{line}"),
+    }
 }
 
 /// Marks files as seen, or with `undo` as not seen again. With no paths,

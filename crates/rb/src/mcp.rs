@@ -175,6 +175,33 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             let changes = review::changes(&state.reviews[i])?;
             Ok(review::status_json(&state.reviews[i], &changes, false))
         }
+        "submit_pull_request" => {
+            let path = need(args, "path")?;
+            let i = review::local(&mut state, std::path::Path::new(&path), text(args, "base"), false)?;
+            let review = &mut state.reviews[i];
+            if let Some(title) = text(args, "title") {
+                review.title = Some(title);
+            }
+            if review.title.is_none() {
+                review.title = review.branch.clone();
+            }
+            review.opened_by = Some(text(args, "author").unwrap_or_else(author));
+            if let Some(body) = args.get("body").and_then(Value::as_str) {
+                crate::context::set_description(review, Some(body));
+            }
+            store.save(&state)?;
+            let changes = review::changes(&state.reviews[i])?;
+            Ok(review::status_json(&state.reviews[i], &changes, false))
+        }
+        "review_link" => {
+            let i = state.find(&need(args, "review")?)?;
+            let r = &state.reviews[i];
+            let path = text(args, "path");
+            let line = args.get("line").and_then(Value::as_u64).map(|l| l as u32);
+            Ok(
+                json!({ "review": r.name, "number": r.number, "link": review::link(r.number, path.as_deref().map(|p| (p, line))) }),
+            )
+        }
         "list_reviews" => {
             let list: Vec<Value> = state
                 .reviews
@@ -330,7 +357,7 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
 }
 
 fn tools() -> Value {
-    let review = json!({ "type": "string", "description": "The review: owner/repo#12, #12 or 12, a local review's name, or a path in its folder." });
+    let review = json!({ "type": "string", "description": "The review: rb's number for it (7 or #7, as in its link localhost:7420/pull/7), owner/repo#12 for a GitHub pull request, a local review's name, or a path in its folder." });
     json!([
         {
             "name": "checkout_pr",
@@ -355,6 +382,30 @@ fn tools() -> Value {
                 "base": { "type": "string", "description": "The branch or commit to compare with. Default: origin's default branch." }
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+        },
+        {
+            "name": "submit_pull_request",
+            "title": "Open a pull request in rb",
+            "description": "Open your change for review in rb, like a pull request: what the repository's branch changed since its base, with a title and a Markdown description. It gets a number and shows in rb web under Pull requests. Call it again to update it. Returns its link, such as http://localhost:7420/pull/7: give that link to the person so they can open it.",
+            "inputSchema": { "type": "object", "required": ["path", "title"], "properties": {
+                "path": { "type": "string", "description": "A folder in the repository." },
+                "title": { "type": "string", "description": "What the change does, in a line." },
+                "body": { "type": "string", "description": "The description, in Markdown: what changed and why, and anything to look at closely." },
+                "base": { "type": "string", "description": "The branch it would merge into. Default: origin's default branch." },
+                "author": { "type": "string", "description": "Who's opening it, such as Claude." }
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+        },
+        {
+            "name": "review_link",
+            "title": "Link to a review",
+            "description": "The link that opens a review in rb web, or one file of it at a line, for you to give the person whenever you mention the review or a comment.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review,
+                "path": { "type": "string", "description": "A file in the review, relative to its folder." },
+                "line": { "type": "integer", "description": "A line in that file." }
+            }},
+            "annotations": { "readOnlyHint": true }
         },
         {
             "name": "list_reviews",

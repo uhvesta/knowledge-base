@@ -20,6 +20,10 @@ use crate::Error;
 pub struct State {
     #[serde(default)]
     pub reviews: Vec<Review>,
+    /// The last number given to a review. Numbers aren't given twice, so a
+    /// link to `/pull/7` never opens some other review later.
+    #[serde(default)]
+    pub last_number: u64,
 }
 
 /// One checkout under review: a pull request's worktree, or a repository
@@ -28,6 +32,18 @@ pub struct State {
 pub struct Review {
     /// `owner/repo#12`, or the folder's name for a local review.
     pub name: String,
+    /// rb's own number for the review, from 1, like a pull request's: what
+    /// `rb link 7` and `localhost:7420/pull/7` name. It stays until the
+    /// review is removed.
+    #[serde(default)]
+    pub number: u64,
+    /// Who opened it: the agent or person who ran `rb submit`, or git's
+    /// user.name for a pull request checked out or a repository reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<String>,
+    /// When it was opened, in seconds since 1970.
+    #[serde(default)]
+    pub opened_at: u64,
     pub path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
@@ -210,7 +226,11 @@ impl Store {
 
     pub fn load(&self) -> Result<State, Error> {
         match std::fs::read_to_string(self.file()) {
-            Ok(text) => serde_json::from_str(&text)
+            Ok(text) => serde_json::from_str::<State>(&text)
+                .map(|mut state| {
+                    state.number();
+                    state
+                })
                 .map_err(|e| Error::new(format!("{} isn't readable: {e}", self.file().display()))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
             Err(e) => Err(Error::new(format!("Couldn't read {}: {e}", self.file().display()))),
@@ -231,6 +251,30 @@ impl Store {
 }
 
 impl State {
+    /// Gives each review without a number the next one, in list order, and
+    /// a time it was opened if it has none. Runs on load and after a
+    /// review is added.
+    pub fn number(&mut self) {
+        let highest = self.reviews.iter().map(|r| r.number).max().unwrap_or(0);
+        let mut last = self.last_number.max(highest);
+        let now = now();
+        for review in &mut self.reviews {
+            if review.number == 0 {
+                last += 1;
+                review.number = last;
+            }
+            if review.opened_at == 0 {
+                review.opened_at = now;
+            }
+        }
+        self.last_number = last;
+    }
+
+    /// The review with rb's number `n`.
+    pub fn numbered(&self, n: u64) -> Option<usize> {
+        self.reviews.iter().position(|r| r.number == n)
+    }
+
     /// The review a path is in: the one whose checkout holds it, the
     /// deepest if they nest.
     pub fn containing(&self, path: &Path) -> Option<usize> {
@@ -249,6 +293,12 @@ impl State {
     pub fn find(&self, what: &str) -> Result<usize, Error> {
         let what = what.trim();
         if let Some(i) = self.reviews.iter().position(|r| r.name == what) {
+            return Ok(i);
+        }
+        // rb's own number: `7`, `#7`, `pull/7` or a link rb printed.
+        if let Some(n) = own_number(what)
+            && let Some(i) = self.numbered(n)
+        {
             return Ok(i);
         }
         let number = what.rsplit_once('#').map_or(what, |(_, n)| n);
@@ -289,6 +339,28 @@ impl State {
         }
         Err(Error::new(format!("No review is called {what}. `rb ls` lists them.")))
     }
+}
+
+/// rb's number in `7`, `#7`, `pull/7`, `/pull/7/files` or
+/// `http://localhost:7420/pull/7`; not in `repo#7`, which is a pull
+/// request's number on GitHub.
+fn own_number(what: &str) -> Option<u64> {
+    if let Some(n) = what.strip_prefix('#').or(Some(what)).and_then(|n| n.parse().ok()) {
+        return Some(n);
+    }
+    let after = what.split("/pull/").nth(1).or_else(|| what.strip_prefix("pull/"))?;
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    if what.contains("github.com") {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// A path with links and `..` resolved, or as it is when it doesn't exist.

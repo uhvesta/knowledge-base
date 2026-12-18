@@ -467,6 +467,22 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
             ("src/new.rs".into(), "added".into()),
         ]
     );
+    // Each file's lines added and removed, the commits, and rb's number.
+    let counts: Vec<(u64, u64)> = review["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["added"].as_u64().unwrap(), f["removed"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(counts, [(0, 1), (1, 1), (1, 0)]);
+    assert_eq!(review["commits"].as_array().unwrap().len(), 1);
+    assert_eq!(review["commits"][0]["subject"], "feature");
+    assert_eq!(review["review"]["number"], 1);
+    assert_eq!(review["review"]["link"], "http://localhost:7420/pull/1");
+    // A review's address opens the page, which reads where it is.
+    let (status, _, page) = server.request("GET", "/pull/1/files", None, &[]);
+    assert_eq!(status, 200);
+    assert!(!page.is_empty());
     // The tree has every file, the deleted one too.
     let tree: Vec<&str> = review["tree"]
         .as_array()

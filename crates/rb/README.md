@@ -71,14 +71,17 @@ Set `RB_HOME` to keep them elsewhere.
 rb pr 12                      # in a checkout of the repository
 rb pr owner/repo#12           # anywhere
 rb pr https://github.com/owner/repo/pull/12 --code   # and open VS Code
-cd "$(rb path 12)"
+rb submit -t "Retry failed copies" -b -   # open your branch as a pull request in rb
+rb ls                         # every review, with rb's number for it: #1, #2, ...
+cd "$(rb path 7)"             # review 7; owner/repo#12 is GitHub's pull request 12
+rb link 7                     # http://localhost:7420/pull/7
+rb link 7 --file src/sync.rs --line 9   # .../pull/7/files#src/sync.rs:9
 
 rb status                     # what's left to review, in the folder you're in
 rb clear src/                 # mark a folder's files as seen
 rb clear --undo src/main.rs
 rb base src/main.rs           # the file at the base, for a diff
-rb ls                         # every review
-rb rm 12                      # remove a checkout
+rb rm 7                       # remove a review
 
 rb local                      # review the repository you're in against origin's default branch
 rb local --base release/1.2
@@ -110,6 +113,19 @@ names another. It clones over HTTPS unless you're in a checkout of the
 repository, when it uses that checkout's `origin`; `--remote` names any
 other address, such as an SSH one. Every git step is your own `git`, with
 your credentials.
+
+Every review gets rb's own number, from 1, like a pull request's, and keeps
+it until it's removed; numbers aren't given twice. `7` or `#7` names review 7
+in any command, and so does its link. `rb link` prints the link, which opens
+the review in rb web's pull request view, so an agent can send you straight
+to a review, a file or a line. The port is rb web's own, 7420, so links stay
+good; set `RB_WEB_URL` when you reach rb web at another address.
+
+`rb submit` opens a pull request in rb, not on GitHub: it reviews the branch
+you're on against its base, as `rb local` does, with a title, a Markdown
+description (`-b -` reads it from stdin) and who opened it (`--as Claude`),
+and prints its number and link. Run it again to update it. Agents do the
+same with the `submit_pull_request` MCP tool.
 
 `--json` gives any command's answer as JSON, which is what the editors read.
 

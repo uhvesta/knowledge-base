@@ -287,6 +287,87 @@ fn a_repository_of_your_own_is_reviewed_against_its_branch() {
 }
 
 #[test]
+fn an_agent_submits_a_pull_request_and_links_to_it() {
+    let world = World::new();
+    let origin = world.origin();
+    let mine = world.root.join("mine");
+    world.git(
+        &world.root,
+        &["clone", "-q", origin.to_str().unwrap(), mine.to_str().unwrap()],
+    );
+    world.git(&mine, &["checkout", "-q", "-b", "retry"]);
+    world.write(mine.join("keep.txt"), "kept, and retried\n");
+    world.git(&mine, &["commit", "-qam", "retry"]);
+
+    // A pull request checked out first takes number 1.
+    world.rb(
+        &world.root,
+        &["pr", "acme/widgets#8", "--remote", origin.to_str().unwrap()],
+    );
+    let opened = world.json(
+        &mine,
+        &[
+            "submit",
+            "--title",
+            "Retry failed copies",
+            "--body",
+            "Retries **twice**.",
+            "--as",
+            "Claude",
+        ],
+    );
+    assert_eq!(opened["number"], 2);
+    assert_eq!(opened["title"], "Retry failed copies");
+    assert_eq!(opened["opened_by"], "Claude");
+    assert_eq!(opened["link"], "http://localhost:7420/pull/2");
+    assert!(opened["opened_at"].as_u64().unwrap() > 0);
+
+    // Submitting again updates it and keeps its number.
+    let again = world.json(&mine, &["submit", "--title", "Retry failed copies, twice"]);
+    assert_eq!(again["number"], 2);
+    assert_eq!(again["title"], "Retry failed copies, twice");
+    assert_eq!(
+        again["opened_by"], "Claude",
+        "the opener stays when nobody new is named"
+    );
+    let context = world.json(&mine, &["context"]);
+    assert!(context.to_string().contains("Retries **twice**."));
+
+    // Links, by number, #number, a link rb printed or the folder.
+    assert_eq!(
+        world.rb(&world.root, &["link", "2"]).trim(),
+        "http://localhost:7420/pull/2"
+    );
+    assert_eq!(
+        world.rb(&world.root, &["link", "#2"]).trim(),
+        "http://localhost:7420/pull/2"
+    );
+    assert_eq!(
+        world.rb(&mine, &["link", "--file", "keep.txt", "--line", "1"]).trim(),
+        "http://localhost:7420/pull/2/files#keep.txt:1"
+    );
+    assert_eq!(
+        world
+            .rb(&world.root, &["path", "http://localhost:7420/pull/2/files"])
+            .trim(),
+        mine.to_str().unwrap()
+    );
+    // owner/repo#8 is still the pull request on GitHub.
+    assert_eq!(
+        world.rb(&world.root, &["link", "acme/widgets#8"]).trim(),
+        "http://localhost:7420/pull/1"
+    );
+    let listed = world.rb(&world.root, &["ls"]);
+    assert!(listed.contains("#1 acme/widgets#8"), "{listed}");
+    assert!(listed.contains("#2 mine  Retry failed copies, twice"), "{listed}");
+
+    // Numbers aren't given twice.
+    world.rb(&world.root, &["rm", "2"]);
+    let back = world.json(&mine, &["submit", "--title", "Again"]);
+    assert_eq!(back["number"], 3);
+}
+
+#[test]
 fn an_agent_checks_a_pull_request_out_over_mcp() {
     let world = World::new();
     let origin = world.origin();
@@ -328,8 +409,11 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         .collect();
     assert_eq!(answers.len(), 11, "the notification gets no answer");
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "rb");
-    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 15);
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 17);
     let checked = &answers[2]["result"]["structuredContent"];
+    // A pull request checked out gets rb's own number, and a link to it.
+    assert_eq!(checked["review"]["number"], 1);
+    assert_eq!(checked["review"]["link"], "http://localhost:7420/pull/1");
     assert_eq!(files(checked).len(), 5);
     assert_eq!(answers[3]["result"]["structuredContent"]["text"], "before\n");
     assert_eq!(answers[4]["result"]["structuredContent"]["marked"], 1);

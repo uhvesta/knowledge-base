@@ -1051,15 +1051,21 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
     let state = shared.store().load()?;
     let review = &state.reviews[index(&state, name)?];
     let snapshot = snapshot(shared, review)?;
+    let counts = review::line_counts(review, &snapshot.base, &snapshot.changes);
     Ok(Response::json(&json!({
         "review": review::about_at(review, Some(&snapshot.base)),
         // With each file's hash, so the page keeps what it's read of a file
-        // until that changes.
+        // until that changes, and its lines added and removed.
         "files": snapshot.changes.iter().map(|c| {
             let mut file = json!(c);
             file["hash"] = json!(c.hash);
+            if let Some((added, removed)) = counts.get(&c.path) {
+                file["added"] = json!(added);
+                file["removed"] = json!(removed);
+            }
             file
         }).collect::<Vec<_>>(),
+        "commits": review::commits(review, &snapshot.base),
         "tree": *snapshot.tree,
         "comments": comments::list(review, true),
         "context": crate::context::list(review),

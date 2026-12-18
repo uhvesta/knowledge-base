@@ -133,6 +133,40 @@ enum Command {
         #[arg(long)]
         show_deleted: bool,
     },
+    /// Open a pull request in rb from the repository you're in: what your
+    /// branch changed since its base, with a title and a description, as a
+    /// review numbered like a pull request. rb web lists it under Pull
+    /// requests, and this prints its link. Run it again to update it.
+    Submit {
+        /// A folder in the repository; the current one by default.
+        path: Option<PathBuf>,
+        /// What it does, in a line.
+        #[arg(long, short)]
+        title: Option<String>,
+        /// The description, in Markdown, or - to read it from stdin.
+        #[arg(long, short)]
+        body: Option<String>,
+        /// The branch or commit it would merge into; as for `rb local`.
+        #[arg(long)]
+        base: Option<String>,
+        /// Who's opening it, such as Claude; git's user.name by default.
+        #[arg(long = "as", value_name = "NAME")]
+        author: Option<String>,
+    },
+    /// Print the link to a review in rb web, such as
+    /// http://localhost:7420/pull/7, for an agent to hand you. With a file,
+    /// the link opens it in Files changed, at the line if one is given.
+    Link {
+        /// The review: its number, its name or a folder in it. The one the
+        /// current folder is in by default.
+        review: Option<String>,
+        /// A file in the review.
+        #[arg(long)]
+        file: Option<String>,
+        /// A line in that file.
+        #[arg(long, requires = "file")]
+        line: Option<u32>,
+    },
     /// The files that changed and aren't marked as seen.
     Status {
         /// A folder in the review; the current one by default.
@@ -501,6 +535,62 @@ fn run(cli: Cli) -> Result<(), Error> {
                 ));
             }
         }
+        Command::Submit {
+            path,
+            title,
+            body,
+            base,
+            author,
+        } => {
+            let dir = path.unwrap_or_else(|| here.clone());
+            let i = review::local(&mut state, &dir, base, false)?;
+            let body = match body {
+                Some(text) => Some(words(vec![text])?),
+                None => None,
+            };
+            let who = author
+                .or_else(|| state.reviews[i].opened_by.clone())
+                .unwrap_or_else(|| comments::default_author(&state.reviews[i]));
+            let review = &mut state.reviews[i];
+            if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
+                review.title = Some(title.trim().to_string());
+            }
+            if review.title.is_none() {
+                review.title = review.branch.clone();
+            }
+            review.opened_by = Some(who);
+            if body.is_some() {
+                crate::context::set_description(review, body.as_deref());
+            }
+            store.save(&state)?;
+            let review = &state.reviews[i];
+            let link = review::link(review.number, None);
+            if cli.json {
+                let mut about = review::about(review);
+                about["link"] = json!(link);
+                say(pretty(&about));
+            } else {
+                say(format!(
+                    "#{} {}\n{link}",
+                    review.number,
+                    review.title.as_deref().unwrap_or(&review.name)
+                ));
+            }
+        }
+        Command::Link { review, file, line } => {
+            let i = match review {
+                Some(name) => state.find(&name)?,
+                None => pick(&state, None, &here)?,
+            };
+            let r = &state.reviews[i];
+            let file = file.map(|f| review::relative(&r.path, &here.join(&f).to_string_lossy()).unwrap_or(f));
+            let link = review::link(r.number, file.as_deref().map(|f| (f, line)));
+            if cli.json {
+                say(pretty(&json!({ "review": r.name, "number": r.number, "link": link })));
+            } else {
+                say(link);
+            }
+        }
         Command::Status { path, all } => {
             let dir = path.unwrap_or_else(|| here.clone());
             let Some(i) = state.containing(&dir) else {
@@ -831,13 +921,14 @@ fn run(cli: Cli) -> Result<(), Error> {
                     .collect();
                 say(pretty(&json!({ "reviews": list })));
             } else if rows.is_empty() {
-                say("No reviews. `rb pr 12` checks pull request 12 out.".into());
+                say("No reviews. `rb pr owner/repo#12` checks a pull request out; `rb submit` opens one from this branch.".into());
             } else {
                 for (review, open) in rows {
                     let title = review.title.as_deref().map(|t| format!("  {t}")).unwrap_or_default();
                     let open = open.map_or("gone".to_string(), files);
                     say(format!(
-                        "{}{title}\n  {} to review, in {}",
+                        "#{} {}{title}\n  {} to review, in {}",
+                        review.number,
                         review.name,
                         open,
                         review.path.display()

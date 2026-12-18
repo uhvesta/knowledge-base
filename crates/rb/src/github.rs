@@ -15,6 +15,8 @@ pub struct Pull {
     pub url: String,
     /// The description, in Markdown.
     pub body: Option<String>,
+    /// Who opened it, by GitHub login.
+    pub author: Option<String>,
 }
 
 /// Asks GitHub's API, with a token from GITHUB_TOKEN, GH_TOKEN or the gh
@@ -51,6 +53,7 @@ pub fn pull(repo: &str, number: u64) -> Option<Pull> {
         head: field("/head/ref").unwrap_or_default(),
         url: field("/html_url").unwrap_or_else(|| format!("https://github.com/{repo}/pull/{number}")),
         body: field("/body"),
+        author: field("/user/login"),
     })
 }
 
