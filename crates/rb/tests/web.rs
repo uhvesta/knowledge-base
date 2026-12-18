@@ -641,6 +641,12 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
         }
     }
     assert_eq!(again.trim(), "data: {\"review\":\"widgets\"}");
+    // That event can be a late one from the first edit, so give the second
+    // a moment to land rather than read the review once.
+    let start = std::time::Instant::now();
+    while hash(&server.get("/api/review?r=widgets")) == before && start.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     assert_ne!(hash(&server.get("/api/review?r=widgets")), before);
     assert_eq!(
         server.text("/api/file?r=widgets&p=src/new.rs&side=head"),

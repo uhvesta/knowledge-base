@@ -155,6 +155,8 @@ pub fn init(mac: bool, cx: &mut App) {
 pub struct Watched {
     editor: Editor,
     wake: Arc<Notify>,
+    /// Counts the actions reduced, so a page can tell its state is unchanged.
+    revision: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Reducer for Watched {
@@ -163,6 +165,7 @@ impl Reducer for Watched {
 
     fn reduce(&self, state: &mut State, action: Action) -> Effect<Action> {
         let effect = self.editor.reduce(state, action);
+        self.revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.wake.notify_one();
         effect
     }
@@ -210,9 +213,26 @@ pub struct Workbench {
     tree_scroll: UniformListScrollHandle,
     /// The pull request view's page.
     pull_scroll: ScrollHandle,
-    /// Files changed's files, and the file it last scrolled to.
-    files_scroll: ScrollHandle,
-    files_at: Option<String>,
+    /// Files changed, as one list of rows, and the rows it last drew.
+    files_list: ListState,
+    /// How many actions the store has reduced, from [`Watched`].
+    revision: Arc<std::sync::atomic::AtomicU64>,
+    /// The diff line under the pointer in Files changed: its file and its
+    /// index in the diff, so only that line draws its +.
+    hover_line: std::cell::RefCell<Option<(String, usize)>>,
+    /// The filters Files changed last drew with, and whether the page has
+    /// settled since they changed.
+    files_filter: std::cell::RefCell<Option<(String, bool)>>,
+    /// The menu a press outside it just closed, and where, so that a press
+    /// on that menu's own button doesn't open it again.
+    menu_closed: std::cell::Cell<Option<(crate::model::Menu, Point<Pixels>)>>,
+    files_rows_at: std::cell::Cell<Option<u64>>,
+    files_rows: std::cell::RefCell<std::rc::Rc<Vec<pull::files::Row>>>,
+    /// The file or line Files changed last went to, and whether it has
+    /// finished moving there.
+    files_jump: std::cell::RefCell<Option<(pull::files::Jump, bool)>>,
+    /// Files changed's filter field.
+    file_filter: Entity<InputState>,
     /// Whatever tells the window the review changed, kept while it's open.
     watch: Option<Box<dyn std::any::Any>>,
     /// The browser's clipboard, where GPUI's can't reach.
@@ -238,9 +258,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Self {
         let wake = Arc::new(Notify::new());
+        let revision = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let model = Watched {
             editor,
             wake: wake.clone(),
+            revision: revision.clone(),
         };
         let store = LocalStore::with_spawner(move |future| spawn(future), start, model);
         let reduce = store.run();
@@ -279,6 +301,15 @@ impl Workbench {
                 _ => {}
             }),
         );
+        let file_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter changed files"));
+        subscriptions.push(
+            cx.subscribe_in(&file_filter, window, |this, input, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    let text = input.read(cx).value().to_string();
+                    this.send(Action::FilterFiles(text), cx);
+                }
+            }),
+        );
         store.send(Action::Load);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -295,8 +326,18 @@ impl Workbench {
             diffs: HashMap::new(),
             tree_scroll: UniformListScrollHandle::new(),
             pull_scroll: ScrollHandle::new(),
-            files_scroll: ScrollHandle::new(),
-            files_at: None,
+            // Little more than what shows is laid out, since every frame of a
+            // scroll lays all of it out again. The rows just above the top are,
+            // so a jump can move down past the bar that stays at the top.
+            files_list: ListState::new(0, ListAlignment::Top, px(120.)),
+            menu_closed: Default::default(),
+            revision,
+            hover_line: Default::default(),
+            files_filter: Default::default(),
+            files_rows_at: Default::default(),
+            files_rows: Default::default(),
+            files_jump: Default::default(),
+            file_filter,
             watch: None,
             clipboard: None,
             router: None,
@@ -341,6 +382,11 @@ impl Workbench {
     /// The pull request view's page, for tests to scroll.
     pub fn pull_scroll(&self) -> &ScrollHandle {
         &self.pull_scroll
+    }
+
+    /// Files changed's page, one row at a time.
+    pub fn files_list(&self) -> &ListState {
+        &self.files_list
     }
 
     /// Keeps the browser's address in step with the view, starting from
@@ -443,22 +489,6 @@ impl Workbench {
                 });
             }
             _ => {}
-        }
-        // Files changed: to the file it's at, as that changes.
-        let at = self.read(|s| {
-            (s.view == crate::model::View::Files)
-                .then(|| {
-                    let (path, _) = s.at_file.as_ref()?;
-                    let index = s.detail()?.files.iter().position(|c| &c.path == path)?;
-                    Some((path.clone(), index))
-                })
-                .flatten()
-        });
-        if at.as_ref().map(|(p, _)| p) != self.files_at.as_ref() {
-            self.files_at = at.as_ref().map(|(p, _)| p.clone());
-            if let Some((_, index)) = at {
-                self.files_scroll.scroll_to_top_of_item(index);
-            }
         }
         // The browser's address, as the view changes. Not while an address
         // waits for the reviews to be read, which would lose it.

@@ -3,7 +3,7 @@
 //! and `/pull/7` shows one: its conversation, its commits and its files
 //! changed. The Code tab goes back to the editor.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -11,6 +11,8 @@ use gpui_kit::*;
 use similar::{ChangeTag, TextDiff};
 
 use super::{Workbench, ago, markdown};
+
+pub(super) mod files;
 use crate::api::{Change, Comment, Detail, ReviewRow, Side, Status, Verdict};
 use crate::model::{Action, Command, Composer, State, Text, View};
 
@@ -86,6 +88,12 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         Some(Ok(r)) => r.reviews.len(),
         _ => 0,
     };
+    if state.view == View::Files
+        && let (Some(detail), Some(row)) = (state.detail(), &row)
+    {
+        let page = files::page(workbench, state, detail, row, count, &send, cx);
+        return frame(page, state);
+    }
     let body: AnyElement = match state.view {
         View::Pulls | View::Editor => pulls(state, &send),
         _ => match (state.detail(), &row) {
@@ -100,37 +108,31 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
                 .into_any_element(),
         },
     };
+    // The whole page scrolls, header and all, as GitHub's does.
+    let page = div()
+        .id("pull-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&workbench.pull_scroll)
+        .child(header(state, row.as_ref(), count, &send))
+        .child(body)
+        .into_any_element();
+    frame(page, state)
+}
+
+/// The page in the view's frame, with a notice over it when there is one.
+fn frame(page: AnyElement, state: &State) -> AnyElement {
     div()
         .id("pull-view")
         .test_support()
         .size_full()
-        .flex()
-        .flex_col()
+        .relative()
         .bg(ink(BG))
         .text_color(ink(FG))
         .font_family(kb_app::theme::sans())
         .text_size(px(14.))
         .line_height(relative(1.5))
-        .child(header(state, row.as_ref(), count, &send))
-        .child(if state.view == View::Files {
-            // Files changed scrolls its files, under its toolbar.
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(body)
-                .into_any_element()
-        } else {
-            div()
-                .id("pull-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&workbench.pull_scroll)
-                .child(body)
-                .into_any_element()
-        })
+        .child(page)
         .when_some(state.notice.clone(), |d, notice| {
             d.child(
                 div()
@@ -725,6 +727,25 @@ fn pull(
     send: &Send,
     cx: &mut Context<Workbench>,
 ) -> AnyElement {
+    div()
+        .w_full()
+        .max_w(px(1280.))
+        .mx_auto()
+        .px(px(32.))
+        .pt(px(24.))
+        .pb(px(48.))
+        .flex()
+        .flex_col()
+        .child(pull_head(state, detail, row, send))
+        .child(match state.view {
+            View::Commits => commit_list(detail, row),
+            _ => conversation(workbench, state, detail, row, send, cx),
+        })
+        .into_any_element()
+}
+
+/// The pull request's title, its state and its tabs.
+fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Div {
     let title = row.title.clone().unwrap_or_else(|| row.name.clone());
     let (added, removed) = detail.lines();
     let commits = detail.commits.len();
@@ -732,12 +753,6 @@ fn pull(
     let branch = row.branch.clone().unwrap_or_else(|| "HEAD".into());
     let files = state.view == View::Files;
     div()
-        .w_full()
-        .when(!files, |d| d.max_w(px(1280.)).mx_auto())
-        .when(files, |d| d.flex_1().min_h_0())
-        .px(px(32.))
-        .pt(px(24.))
-        .when(!files, |d| d.pb(px(48.)))
         .flex()
         .flex_col()
         .child(
@@ -866,12 +881,6 @@ fn pull(
                         .child(blocks(added, removed)),
                 ),
         )
-        .child(match state.view {
-            View::Files => files_changed(workbench, state, detail, row, send, cx),
-            View::Commits => commit_list(detail, row),
-            _ => conversation(workbench, state, detail, row, send, cx),
-        })
-        .into_any_element()
 }
 
 fn branch_name(name: &str) -> impl IntoElement {
@@ -2122,26 +2131,11 @@ pub fn unified(base: &str, head: &str) -> Vec<DiffLine> {
 /// The lines a thread is on and the three above them, from the file's
 /// diff, as GitHub heads a thread in the conversation.
 fn snippet(state: &State, detail: &Detail, comment: &Comment) -> Vec<DiffLine> {
-    let Some(text) = state.texts.get(&comment.path) else {
+    // A file outside the change shows no diff, so no lines.
+    let Some(diff) = files::diff(state, detail.change(&comment.path)) else {
         return Vec::new();
     };
-    let head = text
-        .head
-        .as_ref()
-        .and_then(|t| t.as_ref().ok())
-        .cloned()
-        .unwrap_or_default();
-    let base = match detail.change(&comment.path) {
-        Some(change) if change.status != Status::Added => text
-            .base
-            .as_ref()
-            .and_then(|t| t.as_ref().ok())
-            .cloned()
-            .unwrap_or_default(),
-        Some(_) => String::new(),
-        None => head.clone(),
-    };
-    let lines = unified(&base, &head);
+    let lines = &diff.lines;
     let at = |l: &DiffLine| match comment.side {
         Side::Head => l.new == Some(comment.line),
         Side::Base => l.old == Some(comment.line) && l.kind == LineKind::Removed,
@@ -2269,495 +2263,4 @@ fn diff_line(line: &DiffLine, language: &str) -> impl IntoElement {
                 .whitespace_nowrap()
                 .child(code),
         )
-}
-
-/// The Files changed tab: the tree on the left, a box per file on the
-/// right with its diff and its threads.
-fn files_changed(
-    workbench: &Workbench,
-    state: &State,
-    detail: &Detail,
-    row: &ReviewRow,
-    send: &Send,
-    cx: &mut Context<Workbench>,
-) -> AnyElement {
-    let _ = (row, cx);
-    let viewed = detail.files.iter().filter(|c| c.seen).count();
-    let total = detail.files.len();
-    let field = workbench.composer.as_ref().map(|f| f.input.clone());
-    let at = state.at_file.as_ref().map(|(f, _)| f.clone());
-    let threads: BTreeMap<&str, Vec<&Comment>> = detail.comments.iter().fold(BTreeMap::new(), |mut m, c| {
-        m.entry(c.path.as_str()).or_default().push(c);
-        m
-    });
-    let toolbar = div()
-        .mt(px(16.))
-        .h(px(48.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .border_b_1()
-        .border_color(ink(BORDER))
-        .child(icon_button(
-            "toggle-file-tree",
-            "Toggle the file tree",
-            if state.file_tree {
-                "sidebar-collapse"
-            } else {
-                "sidebar-expand"
-            },
-            send(Action::ToggleFileTree),
-        ))
-        .children(
-            ["Changes from all commits", "File filter", "Conversations", "Jump to"].map(|what| {
-                div()
-                    .h(px(32.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .rounded(px(6.))
-                    .text_color(ink(FG_MUTED))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(what)
-                    .child(octicon("triangle-down", FG_MUTED))
-            }),
-        )
-        .child(div().flex_1())
-        .child(
-            div()
-                .id("viewed-count")
-                .test_support()
-                .aria_label(format!("{viewed} of {total} files viewed"))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(12.))
-                .text_color(ink(FG_MUTED))
-                .child(format!("{viewed} / {total} files viewed"))
-                .child(
-                    div()
-                        .w(px(80.))
-                        .h(px(8.))
-                        .rounded_full()
-                        .bg(tint(NEUTRAL_MUTED, 0.4))
-                        .child(div().h_full().rounded_full().bg(ink(SUCCESS)).w(px(if total == 0 {
-                            0.
-                        } else {
-                            80. * viewed as f32 / total as f32
-                        }))),
-                ),
-        )
-        .child(primary(
-            "copy-for-agent",
-            "Copy for agent",
-            None,
-            send(Action::Run(Command::CopyPrompt)),
-        ));
-    let tree = file_tree(state, detail, at.as_deref(), &threads, send);
-    let boxes = div()
-        .id("file-boxes")
-        .track_scroll(&workbench.files_scroll)
-        .overflow_y_scroll()
-        .h_full()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .pb(px(48.))
-        .children(detail.files.iter().map(|change| {
-            file_box(
-                state,
-                detail,
-                change,
-                threads.get(change.path.as_str()).cloned().unwrap_or_default(),
-                at.as_deref() == Some(change.path.as_str()),
-                field.clone(),
-                send,
-            )
-        }));
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .child(toolbar)
-        .child(
-            div()
-                .pt(px(16.))
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .gap(px(16.))
-                .when(state.file_tree, |d| d.child(tree))
-                .child(boxes),
-        )
-        .into_any_element()
-}
-
-fn file_tree(
-    state: &State,
-    detail: &Detail,
-    at: Option<&str>,
-    threads: &BTreeMap<&str, Vec<&Comment>>,
-    send: &Send,
-) -> impl IntoElement {
-    let _ = state;
-    let paths: Vec<String> = detail.files.iter().map(|c| c.path.clone()).collect();
-    let mut folders: BTreeSet<String> = BTreeSet::new();
-    for path in &paths {
-        let mut dir = String::new();
-        for part in path.split('/').collect::<Vec<_>>().iter().rev().skip(1).rev() {
-            if !dir.is_empty() {
-                dir.push('/');
-            }
-            dir.push_str(part);
-            folders.insert(dir.clone());
-        }
-    }
-    let rows = crate::model::tree_rows(&paths, &folders);
-    div()
-        .id("file-tree")
-        .test_support()
-        .flex_none()
-        .w(px(300.))
-        .h_full()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(
-            div()
-                .h(px(32.))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(ink(BORDER))
-                .text_color(ink(FG_MUTED))
-                .child(octicon("filter", FG_MUTED))
-                .child("Filter changed files"),
-        )
-        .child(div().flex().flex_col().children(rows.into_iter().map(|r| {
-            let change = detail.change(&r.path);
-            let selected = at == Some(r.path.as_str());
-            let (icon, color) = match change.map(|c| c.status) {
-                Some(Status::Added) => ("diff-added", SUCCESS),
-                Some(Status::Deleted) => ("diff-removed", DANGER),
-                Some(Status::Renamed) => ("diff-renamed", FG_MUTED),
-                Some(Status::Modified) => ("diff-modified", ATTENTION),
-                None => ("file-directory-open-fill", 0x7D8590),
-            };
-            let talk = threads
-                .get(r.path.as_str())
-                .map(|t| t.iter().filter(|c| !c.resolved).count())
-                .unwrap_or(0);
-            let new = threads.get(r.path.as_str()).is_some_and(|t| t.iter().any(|c| c.new));
-            let seen = change.is_some_and(|c| c.seen);
-            div()
-                .id(SharedString::from(format!("file-tree-{}", r.path)))
-                .test_support()
-                .role(Role::TreeItem)
-                .aria_label(r.path.clone())
-                .relative()
-                .h(px(32.))
-                .pl(px(8. + 16. * r.depth as f32))
-                .pr(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(6.))
-                .when(selected, |d| d.bg(ink(CONTROL)))
-                .when(r.folder, |d| d.text_color(ink(FG_MUTED)))
-                .cursor_pointer()
-                .hover(|s| s.bg(ink(CONTROL_HOVER)))
-                .when(!r.folder, |d| d.on_click(send(Action::JumpTo(r.path.clone(), None))))
-                .when(selected, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left(px(-8.))
-                            .top(px(6.))
-                            .w(px(4.))
-                            .h(px(20.))
-                            .rounded(px(2.))
-                            .bg(ink(ACCENT)),
-                    )
-                })
-                .child(octicon(
-                    if r.folder { "file-directory-open-fill" } else { "file" },
-                    if r.folder { 0x7D8590 } else { FG_MUTED },
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .when(seen, |d| d.text_color(ink(FG_MUTED)))
-                        .when(change.is_some_and(|c| c.status == Status::Deleted), |d| {
-                            d.line_through()
-                        })
-                        .child(r.name.clone()),
-                )
-                .when(talk > 0, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .text_size(px(12.))
-                            .text_color(ink(if new { ACCENT } else { FG_MUTED }))
-                            .child(octicon("comment", if new { ACCENT } else { FG_MUTED }))
-                            .child(talk.to_string()),
-                    )
-                })
-                .when(!r.folder, |d| d.child(octicon(icon, color)))
-        })))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn file_box(
-    state: &State,
-    detail: &Detail,
-    change: &Change,
-    threads: Vec<&Comment>,
-    selected: bool,
-    field: Option<Entity<TextareaState>>,
-    send: &Send,
-) -> impl IntoElement {
-    let path = change.path.clone();
-    let folded =
-        state.folded.contains(&path) || (change.seen && !selected && !state.folded.contains(&format!("!{path}")));
-    let (added, removed) = (change.added.unwrap_or(0), change.removed.unwrap_or(0));
-    let lines = diff_for(state, change);
-    let open_threads: Vec<&Comment> = threads.iter().copied().filter(|c| !c.resolved).collect();
-    let language = language(&path);
-    let composer = state.composer.clone();
-    let mut body = div()
-        .font_family(kb_app::theme::mono())
-        .text_size(px(12.))
-        .line_height(px(20.));
-    match &lines {
-        None => {
-            body = body.child(div().p(px(16.)).text_color(ink(FG_MUTED)).child("Loading the diff…"));
-        }
-        Some(lines) if lines.is_empty() => {
-            body = body.child(
-                div()
-                    .p(px(16.))
-                    .font_family(kb_app::theme::sans())
-                    .text_color(ink(FG_MUTED))
-                    .child(match change.status {
-                        Status::Renamed => "File renamed without changes.",
-                        _ => "No changes to show.",
-                    }),
-            );
-        }
-        Some(lines) => {
-            for line in lines.iter().take(1500) {
-                body = body.child(diff_line(line, &language));
-                let here: Vec<&&Comment> = open_threads
-                    .iter()
-                    .filter(|c| match c.side {
-                        Side::Head => line.kind != LineKind::Removed && line.new == Some(c.line),
-                        Side::Base => line.kind == LineKind::Removed && line.old == Some(c.line),
-                    })
-                    .collect();
-                for comment in here {
-                    body = body.child(
-                        div()
-                            .px(px(16.))
-                            .py(px(8.))
-                            .bg(ink(BG_MUTED))
-                            .border_t_1()
-                            .border_b_1()
-                            .border_color(ink(BORDER))
-                            .font_family(kb_app::theme::sans())
-                            .text_size(px(14.))
-                            .line_height(relative(1.5))
-                            .child(thread_box(
-                                state,
-                                detail,
-                                comment,
-                                composer.as_ref(),
-                                field.clone(),
-                                send,
-                                false,
-                            )),
-                    );
-                }
-            }
-            if lines.len() > 1500 {
-                body = body.child(
-                    div()
-                        .p(px(16.))
-                        .font_family(kb_app::theme::sans())
-                        .text_color(ink(FG_MUTED))
-                        .child(
-                            "Large diffs show their first 1,500 lines here. Open the file in the editor for the rest.",
-                        ),
-                );
-            }
-        }
-    }
-    div()
-        .id(SharedString::from(format!("file-{path}")))
-        .test_support()
-        .role(Role::Group)
-        .aria_label(path.clone())
-        .flex_none()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(ink(if selected { ACCENT } else { BORDER }))
-        .overflow_hidden()
-        .child(
-            div()
-                .h(px(44.))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .bg(ink(BG_MUTED))
-                .when(!folded, |d| d.border_b_1().border_color(ink(BORDER)))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("fold-{path}")))
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(if folded { "Show the diff" } else { "Hide the diff" })
-                        .size(px(28.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ink(CONTROL_HOVER)))
-                        .on_click(send(Action::FoldFile(
-                            if change.seen && !state.folded.contains(&path) {
-                                format!("!{path}")
-                            } else {
-                                path.clone()
-                            },
-                        )))
-                        .child(octicon(if folded { "chevron-right" } else { "chevron-down" }, FG_MUTED)),
-                )
-                .child(
-                    div()
-                        .font_family(kb_app::theme::mono())
-                        .text_size(px(12.))
-                        .child(format!("{}", added + removed)),
-                )
-                .child(blocks(added, removed))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("file-name-{path}")))
-                        .test_support()
-                        .role(Role::Link)
-                        .aria_label(format!("Open {path} in the editor"))
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .font_family(kb_app::theme::mono())
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(ink(ACCENT)))
-                        .when(change.status == Status::Deleted, |d| {
-                            d.line_through().text_color(ink(FG_MUTED))
-                        })
-                        .on_click(send(Action::JumpTo(path.clone(), None)))
-                        .child(match &change.from {
-                            Some(from) => format!("{from} → {path}"),
-                            None => path.clone(),
-                        }),
-                )
-                .child(octicon("copy", FG_MUTED))
-                .child(div().flex_1())
-                .when(!open_threads.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .text_size(px(12.))
-                            .text_color(ink(FG_MUTED))
-                            .child(octicon("comment", FG_MUTED))
-                            .child(open_threads.len().to_string()),
-                    )
-                })
-                .child(
-                    div()
-                        .id(SharedString::from(format!("viewed-{path}")))
-                        .test_support()
-                        .role(Role::CheckBox)
-                        .aria_label(if change.seen { "Viewed" } else { "Not viewed" })
-                        .h(px(28.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(ink(if change.seen { 0x1F6FEB } else { BORDER }))
-                        .bg(if change.seen {
-                            tint(0x388BFD, 0.15)
-                        } else {
-                            ink(CONTROL).into()
-                        })
-                        .text_size(px(12.))
-                        .cursor_pointer()
-                        .on_click(send(Action::MarkSeen(vec![path.clone()], change.seen)))
-                        .child(
-                            div()
-                                .size(px(14.))
-                                .rounded(px(3.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .border_1()
-                                .border_color(ink(if change.seen { ACCENT } else { FG_MUTED }))
-                                .when(change.seen, |d| {
-                                    d.bg(ink(ACCENT)).child(octicon("check", 0xFFFFFF).size(px(12.)))
-                                }),
-                        )
-                        .child("Viewed"),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("open-{path}")))
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(format!("Open {path} in the editor"))
-                        .size(px(28.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ink(CONTROL_HOVER)))
-                        .on_click(send(Action::OpenInEditor(path.clone())))
-                        .child(octicon("file-code", FG_MUTED)),
-                ),
-        )
-        .when(!folded, |d| d.child(body))
-}
-
-/// A file's diff, once both sides are read: `None` until then.
-fn diff_for(state: &State, change: &Change) -> Option<Vec<DiffLine>> {
-    let text: &Text = state.texts.get(&change.path)?;
-    let head = match change.status {
-        Status::Deleted => String::new(),
-        _ => text.head.as_ref()?.as_ref().ok()?.clone(),
-    };
-    let base = match change.status {
-        Status::Added => String::new(),
-        _ => text.base.as_ref()?.as_ref().ok()?.clone(),
-    };
-    Some(unified(&base, &head))
 }

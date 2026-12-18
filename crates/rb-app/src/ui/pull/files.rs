@@ -1,0 +1,1422 @@
+//! Files changed, drawn as one list: the page scrolls as a whole, as
+//! GitHub's does, and only the rows on screen are drawn. Each file's diff
+//! and its colours are worked out once for each version of the file, not
+//! on every frame.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::rc::Rc;
+
+use super::*;
+use crate::model::{Menu, kind};
+use gpui_kit::component::input::Input;
+
+/// How tall the bar that stays at the top is once the page has scrolled.
+const STICKY: f32 = 56.;
+/// The page's margin, and the file tree's width and gap.
+const MARGIN: f32 = 32.;
+const TREE: f32 = 300.;
+const GAP: f32 = 16.;
+
+/// Which jump a page last made: the count, the file and the line.
+pub(crate) type Jump = (u64, String, Option<u32>);
+
+type Paint = Rc<[(Range<usize>, HighlightStyle)]>;
+
+/// A file's diff, and its colours, worked out as its lines are drawn.
+pub(crate) struct FileDiff {
+    pub lines: Vec<DiffLine>,
+    language: String,
+    paint: RefCell<Vec<Option<Paint>>>,
+}
+
+impl FileDiff {
+    fn paint(&self, i: usize) -> Rc<[(Range<usize>, HighlightStyle)]> {
+        if let Some(Some(p)) = self.paint.borrow().get(i) {
+            return p.clone();
+        }
+        let line = &self.lines[i];
+        let p: Rc<[_]> = if line.kind == LineKind::Hunk || line.text.is_empty() {
+            Rc::from(Vec::new())
+        } else {
+            kb_app::syntax::highlight(&self.language, &line.text)
+                .into_iter()
+                .map(|(range, token)| (range, github_paint(token)))
+                .collect::<Vec<_>>()
+                .into()
+        };
+        if let Some(slot) = self.paint.borrow_mut().get_mut(i) {
+            *slot = Some(p.clone());
+        }
+        p
+    }
+}
+
+thread_local! {
+    /// Each file's diff, by path, with what it was worked out from.
+    static DIFFS: RefCell<HashMap<String, (String, Rc<FileDiff>)>> = RefCell::new(HashMap::new());
+}
+
+/// A changed file's diff, once both its sides are read: `None` until
+/// then, and for a file outside the change.
+pub(super) fn diff(state: &State, change: Option<&Change>) -> Option<Rc<FileDiff>> {
+    let change = change?;
+    let text: &Text = state.texts.get(&change.path)?;
+    fn side(t: &Option<Result<String, String>>) -> Option<&str> {
+        t.as_ref().and_then(|t| t.as_ref().ok()).map(String::as_str)
+    }
+    let head = match change.status {
+        Status::Deleted => "",
+        _ => side(&text.head)?,
+    };
+    let base = match change.status {
+        Status::Added => "",
+        _ => side(&text.base)?,
+    };
+    let key = format!("{}:{:?}:{}:{}", text.hash, change.status, head.len(), base.len());
+    DIFFS.with(|diffs| {
+        let mut diffs = diffs.borrow_mut();
+        if let Some((was, diff)) = diffs.get(&change.path)
+            && *was == key
+        {
+            return Some(diff.clone());
+        }
+        let lines = unified(base, head);
+        let diff = Rc::new(FileDiff {
+            paint: RefCell::new(vec![None; lines.len()]),
+            lines,
+            language: language(&change.path),
+        });
+        if diffs.len() > 4000 {
+            diffs.clear();
+        }
+        diffs.insert(change.path.clone(), (key, diff.clone()));
+        Some(diff)
+    })
+}
+
+/// One row of the page. Rows are compared from one frame to the next, so
+/// the list measures again only the rows that changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Row {
+    /// The header, the title and tabs, and the toolbar.
+    Head,
+    /// A file's header, by its place in the review's files.
+    File {
+        file: u32,
+        folded: bool,
+    },
+    /// A file's diff isn't read yet, or has nothing to show.
+    Note {
+        file: u32,
+    },
+    Line {
+        file: u32,
+        line: u32,
+        last: bool,
+    },
+    Thread {
+        file: u32,
+        id: u64,
+        sig: u64,
+        last: bool,
+    },
+    /// A new comment being written under its line.
+    Composer {
+        file: u32,
+        sig: u64,
+        last: bool,
+    },
+    /// The space after a file.
+    Gap,
+    /// No file passes the filters.
+    Empty,
+    End,
+}
+
+/// What a thread shows that changes its height.
+fn signature(comment: &Comment, composer: Option<&Composer>) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{comment:?}").hash(&mut h);
+    composer
+        .filter(|c| c.reply_to == Some(comment.id))
+        .map(|c| (c.sending, c.text.lines().count()))
+        .hash(&mut h);
+    h.finish()
+}
+
+/// Whether a file shows folded: you folded it, or it's viewed and you
+/// didn't open it again.
+fn folded(state: &State, change: &Change, selected: bool) -> bool {
+    state.folded.contains(&change.path)
+        || (change.seen && !selected && !state.folded.contains(&format!("!{}", change.path)))
+}
+
+fn rows(state: &State, detail: &Detail) -> Vec<Row> {
+    let shown = state.shown_files(detail);
+    let at = state.at_file.as_ref().map(|(f, _)| f.as_str());
+    let mut threads: HashMap<(&str, bool, u32), Vec<&Comment>> = HashMap::new();
+    for c in detail.comments.iter().filter(|c| !c.resolved) {
+        threads
+            .entry((c.path.as_str(), c.side == Side::Head, c.line))
+            .or_default()
+            .push(c);
+    }
+    let composer = state
+        .composer
+        .as_ref()
+        .filter(|c| c.reply_to.is_none() && !c.path.is_empty());
+    let mut rows = vec![Row::Head];
+    for change in shown {
+        let Some(file) = detail.files.iter().position(|c| c.path == change.path) else {
+            continue;
+        };
+        let file = file as u32;
+        let folded = folded(state, change, at == Some(change.path.as_str()));
+        rows.push(Row::File { file, folded });
+        if !folded {
+            match diff(state, Some(change)) {
+                Some(d) if !d.lines.is_empty() => {
+                    for (i, l) in d.lines.iter().enumerate() {
+                        rows.push(Row::Line {
+                            file,
+                            line: i as u32,
+                            last: false,
+                        });
+                        let (head, n) = match l.kind {
+                            LineKind::Hunk => continue,
+                            LineKind::Removed => (false, l.old),
+                            _ => (true, l.new),
+                        };
+                        let Some(n) = n else { continue };
+                        for t in threads.get(&(change.path.as_str(), head, n)).into_iter().flatten() {
+                            rows.push(Row::Thread {
+                                file,
+                                id: t.id,
+                                sig: signature(t, state.composer.as_ref()),
+                                last: false,
+                            });
+                        }
+                        if let Some(c) = composer
+                            && c.path == change.path
+                            && (c.side == Side::Head) == head
+                            && c.line == n
+                        {
+                            let mut h = std::collections::hash_map::DefaultHasher::new();
+                            (c.from, c.line, c.sending, c.text.lines().count()).hash(&mut h);
+                            rows.push(Row::Composer {
+                                file,
+                                sig: h.finish(),
+                                last: false,
+                            });
+                        }
+                    }
+                    if let Some(Row::Line { last, .. } | Row::Thread { last, .. } | Row::Composer { last, .. }) =
+                        rows.last_mut()
+                    {
+                        *last = true
+                    }
+                }
+                _ => rows.push(Row::Note { file }),
+            }
+        }
+        rows.push(Row::Gap);
+    }
+    if rows.len() == 1 {
+        rows.push(Row::Empty);
+    }
+    rows.push(Row::End);
+    rows
+}
+
+/// Files changed: the page as one list, the bar that stays at the top once
+/// it scrolls, and the file tree beside the files.
+pub(super) fn page(
+    workbench: &Workbench,
+    state: &State,
+    detail: &Detail,
+    row: &ReviewRow,
+    count: usize,
+    send: &Send,
+    cx: &mut Context<Workbench>,
+) -> AnyElement {
+    // The header in the list reads the count itself.
+    let _ = count;
+    let list_state = workbench.files_list.clone();
+    // The rows change only with the state, so a frame that only scrolls
+    // reuses them.
+    let revision = workbench.revision.load(std::sync::atomic::Ordering::Relaxed);
+    let fresh = workbench.files_rows_at.get() != Some(revision);
+    let rows = if fresh {
+        workbench.files_rows_at.set(Some(revision));
+        Rc::new(rows(state, detail))
+    } else {
+        workbench.files_rows.borrow().clone()
+    };
+    if fresh {
+        let mut old = workbench.files_rows.borrow_mut();
+        if **old != *rows {
+            let (o, n) = (old.len(), rows.len());
+            let prefix = old.iter().zip(rows.iter()).take_while(|(a, b)| a == b).count();
+            let suffix = old
+                .iter()
+                .rev()
+                .zip(rows.iter().rev())
+                .take(o.min(n) - prefix)
+                .take_while(|(a, b)| a == b)
+                .count();
+            list_state.splice(prefix..o - suffix, n - prefix - suffix);
+            *old = rows.clone();
+        }
+    }
+    jump(workbench, state, detail, &rows, cx);
+    refilter(workbench, state, cx);
+
+    let viewport = list_state.viewport_bounds();
+    let top = list_state.logical_scroll_top();
+    let head_bottom = list_state
+        .bounds_for_item(0)
+        .map(|b| f32::from(b.bottom() - viewport.top()));
+    let head_bottom = match head_bottom {
+        Some(b) => Some(b),
+        // Not laid out yet: draw again once it is.
+        None if top.item_ix == 0 => {
+            cx.notify();
+            Some(10_000.)
+        }
+        None => None,
+    };
+    let sticky = head_bottom.is_none_or(|b| b < STICKY);
+    let tree_top = head_bottom.unwrap_or(0.).max(if sticky { STICKY } else { 0. }) + GAP;
+
+    let me = cx.entity().downgrade();
+    let draw = {
+        let rows = rows.clone();
+        let send = send.clone();
+        let me = me.clone();
+        move |ix: usize, _: &mut Window, cx: &mut App| -> AnyElement {
+            let Some(this) = me.upgrade() else {
+                return div().into_any_element();
+            };
+            let Some(&r) = rows.get(ix) else {
+                return div().into_any_element();
+            };
+            let workbench = this.read(cx);
+            workbench.read(|state| draw_row(workbench, state, r, &send, &me))
+        }
+    };
+    let (viewed, total) = (detail.files.iter().filter(|c| c.seen).count(), detail.files.len());
+    let title = row.title.clone().unwrap_or_else(|| row.name.clone());
+    div()
+        .id("files-page")
+        .test_support()
+        .size_full()
+        .relative()
+        .child(list(list_state, draw).size_full())
+        .when(state.file_tree, |d| {
+            d.child(tree(workbench, state, detail, tree_top, send))
+        })
+        .when(sticky, |d| {
+            d.child(
+                div()
+                    .id("files-sticky")
+                    .test_support()
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(STICKY))
+                    .px(px(MARGIN))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .bg(ink(BG))
+                    .border_b_1()
+                    .border_color(ink(BORDER))
+                    .child(tree_toggle(state, send))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(StyledText::new(format!("{title} #{}", row.number)).with_highlights([(
+                                title.len()..title.len() + format!(" #{}", row.number).len(),
+                                HighlightStyle {
+                                    color: Some(ink(FG_MUTED).into()),
+                                    font_weight: Some(FontWeight::NORMAL),
+                                    ..HighlightStyle::default()
+                                },
+                            )])),
+                    )
+                    .child(menu_button(state, detail, Menu::JumpTo, "sticky-", send, &me))
+                    .child(viewed_count(viewed, total))
+                    .child(primary(
+                        "sticky-copy-for-agent",
+                        "Copy for agent",
+                        None,
+                        send(Action::Run(Command::CopyPrompt)),
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
+/// Scrolls to the file or line Files changed was sent to, once its rows
+/// are there, then down past the bar at the top.
+/// A new filter keeps the page where its first file starts, as a page that
+/// changed under the reader would otherwise land somewhere arbitrary.
+fn refilter(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) {
+    let key = format!("{}\n{}\n{:?}", state.file_filter, state.hide_viewed, state.hidden_kinds);
+    let mut was = workbench.files_filter.borrow_mut();
+    match &*was {
+        Some((k, false)) if *k == key => {
+            workbench.files_list.scroll_by(px(-(STICKY + GAP)));
+            *was = Some((key, true));
+        }
+        Some((k, _)) if *k == key => {}
+        None => *was = Some((key, true)),
+        Some(_) => {
+            let moved = workbench.files_list.logical_scroll_top().item_ix > 0;
+            if moved {
+                workbench.files_list.scroll_to(ListOffset {
+                    item_ix: 1,
+                    offset_in_item: px(0.),
+                });
+                cx.notify();
+            }
+            *was = Some((key, !moved));
+        }
+    }
+}
+
+fn jump(workbench: &Workbench, state: &State, detail: &Detail, rows: &[Row], cx: &mut Context<Workbench>) {
+    let Some((path, line)) = state.at_file.clone() else {
+        return;
+    };
+    let want = (state.jumps, path.clone(), line);
+    let mut done = workbench.files_jump.borrow_mut();
+    match &*done {
+        Some((was, false)) if *was == want => {
+            // Second frame: the rows above are measured now, so move down
+            // past the bar that stays at the top.
+            workbench.files_list.scroll_by(px(-(STICKY + GAP)));
+            *done = Some((want, true));
+            return;
+        }
+        Some((was, true)) if *was == want => return,
+        _ => {}
+    }
+    let Some(file) = detail.files.iter().position(|c| c.path == path) else {
+        *done = Some((want, true));
+        return;
+    };
+    let file = file as u32;
+    let Some(header) = rows
+        .iter()
+        .position(|r| matches!(r, Row::File { file: f, .. } if *f == file))
+    else {
+        // Filtered out: nothing to go to.
+        *done = Some((want, true));
+        return;
+    };
+    let mut target = header;
+    let mut settled = true;
+    if let Some(n) = line {
+        match diff(state, detail.files.get(file as usize)) {
+            Some(d) => {
+                let at = rows.iter().position(|r| match r {
+                    Row::Line { file: f, line, .. } if *f == file => {
+                        let l = &d.lines[*line as usize];
+                        l.new == Some(n) && l.kind != LineKind::Removed
+                    }
+                    _ => false,
+                });
+                if let Some(at) = at {
+                    // A few lines above it, as GitHub shows a linked line.
+                    target = at.saturating_sub(3).max(header);
+                }
+            }
+            None => settled = false,
+        }
+    }
+    workbench.files_list.scroll_to(ListOffset {
+        item_ix: target,
+        offset_in_item: px(0.),
+    });
+    if settled {
+        *done = Some((want, false));
+    }
+    cx.notify();
+}
+
+fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &WeakEntity<Workbench>) -> AnyElement {
+    let Some(detail) = state.detail() else {
+        return div().into_any_element();
+    };
+    let left = MARGIN + if state.file_tree { TREE + GAP } else { 0. };
+    let at = state.at_file.as_ref().map(|(f, _)| f.as_str());
+    let edge = |file: u32| {
+        let path = detail.files.get(file as usize).map(|c| c.path.as_str());
+        ink(if path.is_some() && path == at { ACCENT } else { BORDER })
+    };
+    // A row inside a file's box: its sides, and its bottom when it's the
+    // file's last.
+    let boxed = |file: u32, last: bool, child: AnyElement| -> AnyElement {
+        div()
+            .pl(px(left))
+            .pr(px(MARGIN))
+            .child(
+                div()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(edge(file))
+                    .when(last, |d| d.border_b_1().rounded_b(px(6.)))
+                    .overflow_hidden()
+                    .child(child),
+            )
+            .into_any_element()
+    };
+    match r {
+        Row::Head => head(state, detail, send, me).into_any_element(),
+        Row::File { file, folded } => match detail.files.get(file as usize) {
+            Some(change) => div()
+                .pl(px(left))
+                .pr(px(MARGIN))
+                .child(file_header(state, change, folded, edge(file), send))
+                .into_any_element(),
+            None => div().into_any_element(),
+        },
+        Row::Note { file } => {
+            let Some(change) = detail.files.get(file as usize) else {
+                return div().into_any_element();
+            };
+            let read = diff(state, Some(change)).is_some();
+            boxed(
+                file,
+                true,
+                div()
+                    .p(px(16.))
+                    .text_color(ink(FG_MUTED))
+                    .child(match (read, change.status) {
+                        (false, _) => "Loading the diff…",
+                        (true, Status::Renamed) => "File renamed without changes.",
+                        (true, _) => "No changes to show.",
+                    })
+                    .into_any_element(),
+            )
+        }
+        Row::Line { file, line, last } => {
+            let Some(change) = detail.files.get(file as usize) else {
+                return div().into_any_element();
+            };
+            let Some(d) = diff(state, Some(change)) else {
+                return div().h(px(20.)).into_any_element();
+            };
+            let hovered = workbench
+                .hover_line
+                .borrow()
+                .as_ref()
+                .is_some_and(|(p, i)| *p == change.path && *i == line as usize);
+            diff_row(state, change, &d, line as usize, (left, edge(file), last), hovered, me)
+        }
+        Row::Thread { file, id, last, .. } => {
+            let Some(comment) = detail.comments.iter().find(|c| c.id == id) else {
+                return div().into_any_element();
+            };
+            let field = workbench.composer.as_ref().map(|f| f.input.clone());
+            boxed(
+                file,
+                last,
+                div()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .bg(ink(BG_MUTED))
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(ink(BORDER))
+                    .child(thread_box(
+                        state,
+                        detail,
+                        comment,
+                        state.composer.as_ref(),
+                        field,
+                        send,
+                        false,
+                    ))
+                    .into_any_element(),
+            )
+        }
+        Row::Composer { file, last, .. } => {
+            let field = workbench.composer.as_ref().map(|f| f.input.clone());
+            let inner = match (state.composer.as_ref(), field) {
+                (Some(c), Some(field)) => composer_field(c, &field, send, "Comment").into_any_element(),
+                _ => div().h(px(110.)).into_any_element(),
+            };
+            boxed(
+                file,
+                last,
+                div()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .bg(ink(BG_MUTED))
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(ink(BORDER))
+                    .child(inner)
+                    .into_any_element(),
+            )
+        }
+        Row::Gap => div().h(px(GAP)).into_any_element(),
+        Row::Empty => div()
+            .pl(px(left))
+            .pr(px(MARGIN))
+            .child(
+                div()
+                    .p(px(32.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(ink(BORDER))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_color(ink(FG_MUTED))
+                    .child(octicon("filter", FG_MUTED).size(px(24.)))
+                    .child("No changed files match the filters."),
+            )
+            .into_any_element(),
+        Row::End => div().h(px(48.)).into_any_element(),
+    }
+}
+
+/// The page's top: the header, the title and tabs, and the toolbar.
+fn head(state: &State, detail: &Detail, send: &Send, me: &WeakEntity<Workbench>) -> impl IntoElement {
+    let row = state.review.as_deref().and_then(|n| state.review_row(n));
+    let count = match &state.reviews {
+        Some(Ok(r)) => r.reviews.len(),
+        _ => 0,
+    };
+    let (viewed, total) = (detail.files.iter().filter(|c| c.seen).count(), detail.files.len());
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(header(state, row, count, send))
+        .when_some(row, |d, row| {
+            d.child(
+                div()
+                    .px(px(MARGIN))
+                    .pt(px(24.))
+                    .flex()
+                    .flex_col()
+                    .child(pull_head(state, detail, row, send))
+                    .child(
+                        div()
+                            .id("files-toolbar")
+                            .mt(px(16.))
+                            .mb(px(GAP))
+                            .h(px(48.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .border_b_1()
+                            .border_color(ink(BORDER))
+                            .child(tree_toggle(state, send))
+                            .child(menu_button(state, detail, Menu::FileFilter, "", send, me))
+                            .child(menu_button(state, detail, Menu::Conversations, "", send, me))
+                            .child(menu_button(state, detail, Menu::JumpTo, "", send, me))
+                            .child(div().flex_1())
+                            .child(viewed_count(viewed, total))
+                            .child(primary(
+                                "copy-for-agent",
+                                "Copy for agent",
+                                None,
+                                send(Action::Run(Command::CopyPrompt)),
+                            )),
+                    ),
+            )
+        })
+}
+
+fn tree_toggle(state: &State, send: &Send) -> impl IntoElement {
+    icon_button(
+        "toggle-file-tree",
+        "Toggle the file tree",
+        if state.file_tree {
+            "sidebar-collapse"
+        } else {
+            "sidebar-expand"
+        },
+        send(Action::ToggleFileTree),
+    )
+}
+
+fn viewed_count(viewed: usize, total: usize) -> impl IntoElement {
+    div()
+        .id("viewed-count")
+        .test_support()
+        .aria_label(format!("{viewed} of {total} files viewed"))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(12.))
+        .text_color(ink(FG_MUTED))
+        .child(format!("{viewed} / {total} files viewed"))
+        .child(
+            div()
+                .w(px(80.))
+                .h(px(8.))
+                .rounded_full()
+                .bg(tint(NEUTRAL_MUTED, 0.4))
+                .child(div().h_full().rounded_full().bg(ink(SUCCESS)).w(px(if total == 0 {
+                    0.
+                } else {
+                    80. * viewed as f32 / total as f32
+                }))),
+        )
+}
+
+/// A toolbar button that opens its menu under it.
+fn menu_button(
+    state: &State,
+    detail: &Detail,
+    menu: Menu,
+    prefix: &'static str,
+    send: &Send,
+    me: &WeakEntity<Workbench>,
+) -> impl IntoElement {
+    let (id, text) = match menu {
+        Menu::FileFilter => ("menu-file-filter", "File filter"),
+        Menu::Conversations => ("menu-conversations", "Conversations"),
+        Menu::JumpTo => ("menu-jump-to", "Jump to"),
+    };
+    // The sticky bar's copy of a menu opens only while the bar shows.
+    let open = state.menu == Some(menu);
+    let filtered = menu == Menu::FileFilter && (state.hide_viewed || !state.hidden_kinds.is_empty());
+    div()
+        .relative()
+        .flex_none()
+        .child(
+            div()
+                .id(SharedString::from(format!("{prefix}{id}")))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(text)
+                .h(px(32.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(6.))
+                .text_color(ink(if open || filtered { FG } else { FG_MUTED }))
+                .font_weight(FontWeight::MEDIUM)
+                .when(open, |d| d.bg(ink(CONTROL)))
+                .cursor_pointer()
+                .hover(|s| s.bg(ink(CONTROL_HOVER)))
+                .on_click({
+                    let me = me.clone();
+                    move |e: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        me.update(cx, |this, cx| {
+                            // The press that reached this button already
+                            // closed its menu; it shouldn't open it again.
+                            let closed = this.menu_closed.take();
+                            let down = match e {
+                                ClickEvent::Mouse(m) => Some(m.down.position),
+                                _ => None,
+                            };
+                            if closed.is_some_and(|(was, at)| was == menu && Some(at) == down) {
+                                return;
+                            }
+                            this.send(Action::ShowMenu(Some(menu)), cx)
+                        })
+                        .ok();
+                    }
+                })
+                .when(filtered, |d| d.child(div().size(px(6.)).rounded_full().bg(ink(ACCENT))))
+                .child(text)
+                .child(octicon("triangle-down", FG_MUTED)),
+        )
+        .when(open && prefix.is_empty(), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(36.))
+                    .left_0()
+                    .child(deferred(anchored().child(menu_panel(state, detail, menu, send, me))).with_priority(2)),
+            )
+        })
+        .when(open && !prefix.is_empty(), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(36.))
+                    .right_0()
+                    .child(deferred(anchored().child(menu_panel(state, detail, menu, send, me))).with_priority(2)),
+            )
+        })
+}
+
+fn menu_panel(state: &State, detail: &Detail, menu: Menu, send: &Send, me: &WeakEntity<Workbench>) -> impl IntoElement {
+    let close = {
+        let me = me.clone();
+        move |e: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+            me.update(cx, |this, cx| {
+                if let Some(open) = this.read(|s| s.menu) {
+                    this.menu_closed.set(Some((open, e.position)));
+                    this.send(Action::ShowMenu(None), cx)
+                }
+            })
+            .ok();
+        }
+    };
+    let item = |id: String, label: AnyElement, icon: Option<(&'static str, u32)>, on_click: OnClick| {
+        div()
+            .id(SharedString::from(id))
+            .test_support()
+            .role(Role::MenuItem)
+            .min_h(px(32.))
+            .px(px(8.))
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ink(CONTROL_HOVER)))
+            .on_click(on_click)
+            .when_some(icon, |d, (icon, color)| d.child(octicon(icon, color)))
+            .child(div().flex_1().min_w_0().child(label))
+    };
+    let check = |on: bool| -> (&'static str, u32) { if on { ("check", FG) } else { ("dot", BG_MUTED) } };
+    let mut items: Vec<AnyElement> = Vec::new();
+    let heading = match menu {
+        Menu::FileFilter => {
+            let mut kinds: Vec<(String, usize)> = Vec::new();
+            for c in &detail.files {
+                let k = kind(&c.path);
+                match kinds.iter_mut().find(|(was, _)| *was == k) {
+                    Some((_, n)) => *n += 1,
+                    None => kinds.push((k, 1)),
+                }
+            }
+            kinds.sort();
+            let viewed = detail.files.iter().filter(|c| c.seen).count();
+            items.push(
+                item(
+                    "filter-viewed".into(),
+                    div().child(format!("Viewed files ({viewed})")).into_any_element(),
+                    Some(check(!state.hide_viewed)),
+                    send(Action::ToggleHideViewed),
+                )
+                .into_any_element(),
+            );
+            items.push(div().my(px(4.)).h(px(1.)).bg(ink(BORDER)).into_any_element());
+            for (k, n) in kinds {
+                items.push(
+                    item(
+                        format!("filter-kind-{k}"),
+                        div().child(format!("{k} ({n})")).into_any_element(),
+                        Some(check(!state.hidden_kinds.contains(&k))),
+                        send(Action::ToggleKind(k.clone())),
+                    )
+                    .into_any_element(),
+                );
+            }
+            "Show files"
+        }
+        Menu::Conversations => {
+            let open: Vec<&Comment> = detail.comments.iter().filter(|c| !c.resolved).collect();
+            if open.is_empty() {
+                items.push(
+                    div()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .text_color(ink(FG_MUTED))
+                        .child("No open conversations.")
+                        .into_any_element(),
+                );
+            }
+            for c in open {
+                let first: String = c.body.lines().next().unwrap_or("").chars().take(60).collect();
+                items.push(
+                    item(
+                        format!("conversation-{}", c.id),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_family(kb_app::theme::mono())
+                                    .text_size(px(12.))
+                                    .text_color(ink(FG_MUTED))
+                                    .child(format!("{}:{}", c.path, c.line)),
+                            )
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(format!("{}: {first}", c.author)),
+                            )
+                            .into_any_element(),
+                        Some(("comment-discussion", if c.new { ACCENT } else { FG_MUTED })),
+                        send(Action::JumpTo(c.path.clone(), (c.side == Side::Head).then_some(c.line))),
+                    )
+                    .into_any_element(),
+                );
+            }
+            "Open conversations"
+        }
+        Menu::JumpTo => {
+            for c in state.shown_files(detail) {
+                let (icon, color) = status_icon(c.status);
+                items.push(
+                    item(
+                        format!("jump-{}", c.path),
+                        div()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(kb_app::theme::mono())
+                            .text_size(px(12.))
+                            .child(c.path.clone())
+                            .into_any_element(),
+                        Some((icon, color)),
+                        send(Action::JumpTo(c.path.clone(), None)),
+                    )
+                    .into_any_element(),
+                );
+            }
+            "Jump to a file"
+        }
+    };
+    div()
+        .id("files-menu")
+        .test_support()
+        .occlude()
+        .role(Role::Menu)
+        .aria_label(heading)
+        .w(px(340.))
+        .max_h(px(420.))
+        .overflow_y_scroll()
+        .p(px(8.))
+        .flex()
+        .flex_col()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(ink(BORDER))
+        .bg(ink(BG_MUTED))
+        .shadow_lg()
+        .text_size(px(14.))
+        .on_mouse_down_out(close)
+        .child(
+            div()
+                .px(px(8.))
+                .pb(px(6.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink(FG_MUTED))
+                .child(heading),
+        )
+        .children(items)
+}
+
+fn status_icon(status: Status) -> (&'static str, u32) {
+    match status {
+        Status::Added => ("diff-added", SUCCESS),
+        Status::Deleted => ("diff-removed", DANGER),
+        Status::Renamed => ("diff-renamed", FG_MUTED),
+        Status::Modified => ("diff-modified", ATTENTION),
+    }
+}
+
+/// The file tree, beside the files, staying in view as the page scrolls.
+fn tree(workbench: &Workbench, state: &State, detail: &Detail, top: f32, send: &Send) -> impl IntoElement {
+    let at = state.at_file.as_ref().map(|(f, _)| f.as_str());
+    let shown = state.shown_files(detail);
+    let paths: Vec<String> = shown.iter().map(|c| c.path.clone()).collect();
+    let mut folders: BTreeSet<String> = BTreeSet::new();
+    for path in &paths {
+        let mut dir = String::new();
+        for part in path.split('/').collect::<Vec<_>>().iter().rev().skip(1).rev() {
+            if !dir.is_empty() {
+                dir.push('/');
+            }
+            dir.push_str(part);
+            folders.insert(dir.clone());
+        }
+    }
+    let rows = crate::model::tree_rows(&paths, &folders);
+    let mut talk: HashMap<&str, (usize, bool)> = HashMap::new();
+    for c in detail.comments.iter().filter(|c| !c.resolved) {
+        let t = talk.entry(c.path.as_str()).or_default();
+        t.0 += 1;
+        t.1 |= c.new;
+    }
+    div()
+        .id("files-side")
+        .occlude()
+        .absolute()
+        .left(px(MARGIN))
+        .top(px(top))
+        .bottom(px(GAP))
+        .w(px(TREE))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .bg(ink(BG))
+        .child(
+            div()
+                .flex_none()
+                .h(px(32.))
+                .pl(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(ink(BORDER))
+                .bg(ink(BG))
+                .child(octicon("filter", FG_MUTED))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&workbench.file_filter).id("file-filter").appearance(false)),
+                ),
+        )
+        .child(
+            div()
+                .id("file-tree")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(rows.into_iter().map(|r| {
+                    let change = detail.change(&r.path);
+                    let selected = at == Some(r.path.as_str());
+                    let (icon, color) =
+                        change.map_or(("file-directory-open-fill", 0x7D8590), |c| status_icon(c.status));
+                    let (count, new) = talk.get(r.path.as_str()).copied().unwrap_or((0, false));
+                    let seen = change.is_some_and(|c| c.seen);
+                    div()
+                        .id(SharedString::from(format!("file-tree-{}", r.path)))
+                        .test_support()
+                        .role(Role::TreeItem)
+                        .aria_label(r.path.clone())
+                        .flex_none()
+                        .relative()
+                        .h(px(32.))
+                        .pl(px(8. + 16. * r.depth as f32))
+                        .pr(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(6.))
+                        .when(selected, |d| d.bg(ink(CONTROL)))
+                        .when(r.folder, |d| d.text_color(ink(FG_MUTED)))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ink(CONTROL_HOVER)))
+                        .when(!r.folder, |d| d.on_click(send(Action::JumpTo(r.path.clone(), None))))
+                        .when(selected, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(6.))
+                                    .w(px(4.))
+                                    .h(px(20.))
+                                    .rounded(px(2.))
+                                    .bg(ink(ACCENT)),
+                            )
+                        })
+                        .child(octicon(
+                            if r.folder { "file-directory-open-fill" } else { "file" },
+                            if r.folder { 0x7D8590 } else { FG_MUTED },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .when(seen, |d| d.text_color(ink(FG_MUTED)))
+                                .when(change.is_some_and(|c| c.status == Status::Deleted), |d| {
+                                    d.line_through()
+                                })
+                                .child(r.name.clone()),
+                        )
+                        .when(count > 0, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .text_size(px(12.))
+                                    .text_color(ink(if new { ACCENT } else { FG_MUTED }))
+                                    .child(octicon("comment", if new { ACCENT } else { FG_MUTED }))
+                                    .child(count.to_string()),
+                            )
+                        })
+                        .when(!r.folder, |d| d.child(octicon(icon, color)))
+                })),
+        )
+}
+
+/// A file's header: fold, counts, its name, Viewed and open in the editor.
+fn file_header(state: &State, change: &Change, folded: bool, edge: Rgba, send: &Send) -> impl IntoElement {
+    let path = change.path.clone();
+    let (added, removed) = (change.added.unwrap_or(0), change.removed.unwrap_or(0));
+    let open_threads = state
+        .detail()
+        .map(|d| d.comments.iter().filter(|c| c.path == path && !c.resolved).count())
+        .unwrap_or(0);
+    div()
+        .id(SharedString::from(format!("file-{path}")))
+        .test_support()
+        .role(Role::Group)
+        .aria_label(path.clone())
+        .h(px(44.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .bg(ink(BG_MUTED))
+        .border_1()
+        .border_color(edge)
+        .map(|d| if folded { d.rounded(px(6.)) } else { d.rounded_t(px(6.)) })
+        .child(
+            div()
+                .id(SharedString::from(format!("fold-{path}")))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(if folded { "Show the diff" } else { "Hide the diff" })
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(ink(CONTROL_HOVER)))
+                .on_click(send(Action::FoldFile(
+                    if change.seen && !state.folded.contains(&path) {
+                        format!("!{path}")
+                    } else {
+                        path.clone()
+                    },
+                )))
+                .child(octicon(if folded { "chevron-right" } else { "chevron-down" }, FG_MUTED)),
+        )
+        .child(
+            div()
+                .font_family(kb_app::theme::mono())
+                .text_size(px(12.))
+                .child(format!("{}", added + removed)),
+        )
+        .child(blocks(added, removed))
+        .child(
+            div()
+                .id(SharedString::from(format!("file-name-{path}")))
+                .test_support()
+                .role(Role::Link)
+                .aria_label(format!("Open {path} in the editor"))
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_family(kb_app::theme::mono())
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|s| s.text_color(ink(ACCENT)))
+                .when(change.status == Status::Deleted, |d| {
+                    d.line_through().text_color(ink(FG_MUTED))
+                })
+                .on_click(send(Action::OpenInEditor(path.clone())))
+                .child(match &change.from {
+                    Some(from) => format!("{from} → {path}"),
+                    None => path.clone(),
+                }),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("copy-path-{path}")))
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Copy the file's path")
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(ink(CONTROL_HOVER)))
+                .on_click(send(Action::Copy {
+                    text: path.clone(),
+                    notice: format!("Copied {path}."),
+                }))
+                .child(octicon("copy", FG_MUTED)),
+        )
+        .child(div().flex_1())
+        .when(open_threads > 0, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(12.))
+                    .text_color(ink(FG_MUTED))
+                    .child(octicon("comment", FG_MUTED))
+                    .child(open_threads.to_string()),
+            )
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("viewed-{path}")))
+                .test_support()
+                .role(Role::CheckBox)
+                .aria_label(if change.seen { "Viewed" } else { "Not viewed" })
+                .h(px(28.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(ink(if change.seen { 0x1F6FEB } else { BORDER }))
+                .bg(if change.seen {
+                    tint(0x388BFD, 0.15)
+                } else {
+                    ink(CONTROL).into()
+                })
+                .text_size(px(12.))
+                .cursor_pointer()
+                .on_click(send(Action::MarkSeen(vec![path.clone()], change.seen)))
+                .child(
+                    div()
+                        .size(px(14.))
+                        .rounded(px(3.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .border_1()
+                        .border_color(ink(if change.seen { ACCENT } else { FG_MUTED }))
+                        .when(change.seen, |d| {
+                            d.bg(ink(ACCENT)).child(octicon("check", 0xFFFFFF).size(px(12.)))
+                        }),
+                )
+                .child("Viewed"),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("open-{path}")))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(format!("Open {path} in the editor"))
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(ink(CONTROL_HOVER)))
+                .on_click(send(Action::OpenInEditor(path.clone())))
+                .child(octicon("file-code", FG_MUTED)),
+        )
+}
+
+/// One line of a diff, with a + to comment on it when the pointer is
+/// over it. Shift-click a second line to comment on the lines between.
+fn diff_row(
+    state: &State,
+    change: &Change,
+    d: &FileDiff,
+    i: usize,
+    frame: (f32, Rgba, bool),
+    hovered: bool,
+    me: &WeakEntity<Workbench>,
+) -> AnyElement {
+    let (left, edge, last) = frame;
+    let line = &d.lines[i];
+    let (row_bg, number_bg, marker) = match line.kind {
+        LineKind::Added => (tint(0x2EA043, 0.15), tint(0x3FB950, 0.3), "+ "),
+        LineKind::Removed => (tint(0xF85149, 0.1), tint(0xF85149, 0.3), "- "),
+        LineKind::Hunk => (tint(0x388BFD, 0.1), tint(0x388BFD, 0.15), ""),
+        LineKind::Same => (tint(0x000000, 0.0), tint(0x000000, 0.0), "  "),
+    };
+    let target = match line.kind {
+        LineKind::Hunk => None,
+        LineKind::Removed => line.old.map(|n| (Side::Base, n)),
+        _ => line.new.map(|n| (Side::Head, n)),
+    };
+    // Lines picked for the comment being written.
+    let picked = target.is_some_and(|(side, n)| {
+        state.composer.as_ref().is_some_and(|c| {
+            c.reply_to.is_none() && c.path == change.path && c.side == side && (c.from..=c.line).contains(&n)
+        })
+    });
+    let (row_bg, number_bg) = if picked {
+        (tint(0xBB8009, 0.15), tint(0xBB8009, 0.4))
+    } else {
+        (row_bg, number_bg)
+    };
+    // Each line is five elements: its margins, the row, its two numbers and its text,
+    // with the marker in the text, so a screen of lines stays cheap to lay
+    // out on every frame of a scroll.
+    let num = |n: Option<u32>| {
+        div()
+            .flex_none()
+            .w(px(52.))
+            .pr(px(10.))
+            .text_right()
+            .bg(number_bg)
+            .text_color(ink(FG_MUTED))
+            .child(n.map(|n| SharedString::from(n.to_string())).unwrap_or_default())
+    };
+    let code: AnyElement = if line.kind == LineKind::Hunk {
+        div()
+            .pl(px(22.))
+            .text_color(ink(FG_MUTED))
+            .child(line.text.clone())
+            .into_any_element()
+    } else {
+        let text = SharedString::from(format!("{marker}{}", line.text));
+        let shift = marker.len();
+        let paint = d.paint(i);
+        div()
+            .flex_1()
+            .min_w_0()
+            .pl(px(8.))
+            .overflow_hidden()
+            .child(
+                StyledText::new(text)
+                    .with_highlights(paint.iter().map(|(r, style)| (r.start + shift..r.end + shift, *style))),
+            )
+            .into_any_element()
+    };
+    // The + shows on the line under the pointer, and on the lines picked.
+    let add = target.filter(|_| hovered || picked).map(|(side, n)| {
+        let me = me.clone();
+        let path = change.path.clone();
+        div()
+            .id(SharedString::from(format!(
+                "add-comment-{}-{}-{n}",
+                change.path,
+                side_name(side)
+            )))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(format!("Comment on line {n}"))
+            .absolute()
+            .left(px(94.))
+            .top(px(1.))
+            .size(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .bg(ink(ACCENT))
+            .cursor_pointer()
+            .on_click(move |e: &ClickEvent, _: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                let shift = e.modifiers().shift;
+                me.update(cx, |this, cx| {
+                    let from = this.read(|s| {
+                        s.composer
+                            .as_ref()
+                            .filter(|c| shift && c.reply_to.is_none() && c.path == path && c.side == side)
+                            .map(|c| c.from)
+                    });
+                    this.send(
+                        Action::StartComment {
+                            path: path.clone(),
+                            side,
+                            from: from.unwrap_or(n),
+                            line: n,
+                        },
+                        cx,
+                    );
+                })
+                .ok();
+            })
+            .child(octicon("plus", 0xFFFFFF).size(px(14.)))
+    });
+    let id = match target {
+        Some((side, n)) => format!("line-{}-{}-{n}", change.path, side_name(side)),
+        None => format!("hunk-{}-{i}", change.path),
+    };
+    let hover_key = (change.path.clone(), i);
+    let me = me.clone();
+    let row = div()
+        .id(SharedString::from(id))
+        .test_support()
+        .relative()
+        .h(px(if last { 21. } else { 20. }))
+        .flex()
+        .border_l_1()
+        .border_r_1()
+        .border_color(edge)
+        .when(last, |d| d.border_b_1().rounded_b(px(6.)).overflow_hidden())
+        .bg(row_bg)
+        .font_family(kb_app::theme::mono())
+        .text_size(px(12.))
+        .line_height(px(20.))
+        .whitespace_nowrap()
+        .when(target.is_some(), |d| {
+            d.on_hover(move |on: &bool, _: &mut Window, cx: &mut App| {
+                let on = *on;
+                me.update(cx, |this, cx| {
+                    let mut at = this.hover_line.borrow_mut();
+                    let was = at.as_ref() == Some(&hover_key);
+                    if on && !was {
+                        *at = Some(hover_key.clone());
+                    } else if !on && was {
+                        *at = None;
+                    } else {
+                        return;
+                    }
+                    drop(at);
+                    cx.notify();
+                })
+                .ok();
+            })
+        })
+        .map(|d| {
+            if line.kind == LineKind::Hunk {
+                d.child(
+                    div()
+                        .flex_none()
+                        .w(px(104.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(number_bg)
+                        .child(octicon("unfold", ACCENT)),
+                )
+            } else {
+                d.child(num(line.old)).child(num(line.new))
+            }
+        })
+        .child(code)
+        .children(add);
+    // The page's margins sit outside the box, so the row's colour and
+    // borders run the box's full width.
+    div().pl(px(left)).pr(px(MARGIN)).child(row).into_any_element()
+}
+
+fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::Head => "head",
+        Side::Base => "base",
+    }
+}

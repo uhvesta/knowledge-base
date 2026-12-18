@@ -25,6 +25,27 @@ pub enum View {
     Files,
 }
 
+/// A file's kind for the File filter menu: its extension, as GitHub
+/// lists them, or "No extension".
+pub fn kind(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!(".{ext}"),
+        _ => "No extension".to_string(),
+    }
+}
+
+/// A menu open on Files changed's toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Menu {
+    /// Which files show: viewed ones, and each kind of file.
+    FileFilter,
+    /// Every open thread, to go to its line.
+    Conversations,
+    /// Every file, to go to it.
+    JumpTo,
+}
+
 /// Where the browser's address says to be: a view, the review it shows by
 /// rb's number, and a file and line in it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -318,6 +339,17 @@ pub struct State {
     pub file_tree: bool,
     /// What to say once the text being copied is on the clipboard.
     pub copied: Option<String>,
+    /// Files changed shows only files whose path has this in it.
+    pub file_filter: String,
+    /// Files changed leaves out files marked viewed.
+    pub hide_viewed: bool,
+    /// Kinds of file, by extension, that Files changed leaves out.
+    pub hidden_kinds: BTreeSet<String>,
+    /// The toolbar menu that's open.
+    pub menu: Option<Menu>,
+    /// Counts going to a file or line, so going to the same one again
+    /// scrolls to it again.
+    pub jumps: u64,
 }
 
 impl State {
@@ -329,6 +361,18 @@ impl State {
             mac,
             ..State::default()
         }
+    }
+
+    /// The files Files changed shows, after its filters.
+    pub fn shown_files<'a>(&self, detail: &'a crate::api::Detail) -> Vec<&'a crate::api::Change> {
+        let filter = self.file_filter.trim().to_lowercase();
+        detail
+            .files
+            .iter()
+            .filter(|c| filter.is_empty() || c.path.to_lowercase().contains(&filter))
+            .filter(|c| !(self.hide_viewed && c.seen))
+            .filter(|c| !self.hidden_kinds.contains(&kind(&c.path)))
+            .collect()
     }
 
     /// Where the browser's address should say the window is.
@@ -597,6 +641,13 @@ pub enum Action {
     FoldFile(String),
     /// Show or hide Files changed's tree of files.
     ToggleFileTree,
+    /// Files changed's filter field changed.
+    FilterFiles(String),
+    ToggleHideViewed,
+    /// Shows or leaves out a kind of file, by extension.
+    ToggleKind(String),
+    /// Opens a toolbar menu, or closes it with `None`.
+    ShowMenu(Option<Menu>),
     /// Start a comment on the whole pull request, at the foot of its
     /// conversation.
     StartPullComment,
@@ -911,6 +962,7 @@ impl Reducer for Editor {
             }
             Action::ShowView(view) => {
                 state.overlay = None;
+                state.menu = None;
                 if state.view == View::Files
                     && view == View::Editor
                     && let Some((file, _)) = state.at_file.clone()
@@ -938,6 +990,8 @@ impl Reducer for Editor {
                 self.reduce(state, Action::OpenReview(name))
             }
             Action::JumpTo(path, line) => {
+                state.menu = None;
+                state.jumps += 1;
                 state.view = View::Files;
                 state.folded.remove(&path);
                 state.at_file = Some((path, line));
@@ -957,6 +1011,24 @@ impl Reducer for Editor {
             }
             Action::ToggleFileTree => {
                 state.file_tree = !state.file_tree;
+                Effect::none()
+            }
+            Action::FilterFiles(text) => {
+                state.file_filter = text;
+                Effect::none()
+            }
+            Action::ToggleHideViewed => {
+                state.hide_viewed = !state.hide_viewed;
+                Effect::none()
+            }
+            Action::ToggleKind(kind) => {
+                if !state.hidden_kinds.remove(&kind) {
+                    state.hidden_kinds.insert(kind);
+                }
+                Effect::none()
+            }
+            Action::ShowMenu(menu) => {
+                state.menu = if state.menu == menu { None } else { menu };
                 Effect::none()
             }
             Action::StartPullComment => {

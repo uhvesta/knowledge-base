@@ -54,7 +54,10 @@ strip = "symbols"
 # downloads it. build-web.sh drops its names.
 [profile.web]
 inherits = "release"
-opt-level = "s"
+# Built for speed, not size: every frame of a scroll runs this code, and
+# measured in Chromium it saves about a tenth of each frame, for a page
+# about 15% bigger to download.
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"

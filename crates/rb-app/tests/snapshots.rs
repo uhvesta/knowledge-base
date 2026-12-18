@@ -463,6 +463,35 @@ fn screens() {
         screen.settle();
     }
     assert!(screen.state(seen), "Viewed marks the file as seen");
+    // The + beside a line starts a comment there.
+    screen.act(|window, cx| window.hover("line-src/sync.rs-head-3", cx));
+    screen.settle();
+    screen.act(|window, cx| window.click("add-comment-src/sync.rs-head-3", cx));
+    assert!(
+        screen.state(|s| s.composer.as_ref().is_some_and(|c| c.path == "src/sync.rs")),
+        "the + opens a comment on its line"
+    );
+    // The sticky bar's Jump to lists every file.
+    screen.act(|window, cx| window.click("sticky-menu-jump-to", cx));
+    screen.until("the menu", |window, _| window.try_find("jump-src/lib.rs").is_some());
+    screen.act(|window, cx| window.click("jump-src/lib.rs", cx));
+    assert_eq!(screen.state(|s| s.route().address()), "/pull/7/files#src/lib.rs");
+    assert_eq!(screen.state(|s| s.menu), None, "picking a file closes the menu");
+    // Back at the top, File filter hides a kind of file.
+    screen.cx.update(|cx| {
+        workbench
+            .read(cx)
+            .files_list()
+            .scroll_to(gpui_kit::ListOffset::default())
+    });
+    screen.settle();
+    screen.act(|window, cx| window.click("menu-file-filter", cx));
+    screen.until("the menu", |window, _| window.try_find("filter-viewed").is_some());
+    screen.act(|window, cx| window.click("filter-viewed", cx));
+    assert!(screen.state(|s| s.hide_viewed), "File filter hides viewed files");
+    screen.act(|window, cx| window.click("filter-viewed", cx));
+    screen.act(|window, cx| window.click("menu-file-filter", cx));
+    assert_eq!(screen.state(|s| s.menu), None);
 
     // The commits.
     screen.act(|window, cx| window.click("tab-commits", cx));
