@@ -241,6 +241,10 @@ pub struct Workbench {
     /// The file or line Files changed last went to, and whether it has
     /// finished moving there.
     files_jump: std::cell::RefCell<Option<(pull::files::Jump, bool)>>,
+    /// Set when you scroll Files changed yourself, so a jump lets go.
+    files_scrolled: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Where the jump's row was last frame, from the top of the page.
+    files_pin_top: std::cell::Cell<Option<f32>>,
     /// Files changed's filter field.
     file_filter: Entity<InputState>,
     /// Whatever tells the window the review changed, kept while it's open.
@@ -323,6 +327,7 @@ impl Workbench {
             }),
         );
         store.send(Action::Load);
+        let files_scrolled = std::rc::Rc::new(std::cell::Cell::new(false));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Workbench {
@@ -345,7 +350,12 @@ impl Workbench {
             // Little more than what shows is laid out, since every frame of a
             // scroll lays all of it out again. The rows just above the top are,
             // so a jump can move down past the bar that stays at the top.
-            files_list: ListState::new(0, ListAlignment::Top, px(120.)),
+            files_list: {
+                let list = ListState::new(0, ListAlignment::Top, px(120.));
+                let scrolled = files_scrolled.clone();
+                list.set_scroll_handler(move |_, _, _| scrolled.set(true));
+                list
+            },
             menu_closed: Default::default(),
             revision,
             hover_line: Default::default(),
@@ -353,6 +363,8 @@ impl Workbench {
             files_rows_at: Default::default(),
             files_rows: Default::default(),
             files_jump: Default::default(),
+            files_scrolled,
+            files_pin_top: Default::default(),
             file_filter,
             watch: None,
             clipboard: None,
@@ -411,8 +423,10 @@ impl Workbench {
         self.hover.as_ref().map(|h| h.position.line() as u32)
     }
 
-    /// Files changed's page, one row at a time.
+    /// Files changed's page, one row at a time. Taking it to scroll it
+    /// yourself lets go of the place a jump keeps.
     pub fn files_list(&self) -> &ListState {
+        self.files_scrolled.set(true);
         &self.files_list
     }
 

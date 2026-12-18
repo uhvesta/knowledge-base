@@ -538,6 +538,42 @@ fn screens() {
     screen.act(|window, cx| window.click("jump-src/lib.rs", cx));
     assert_eq!(screen.state(|s| s.route().address()), "/pull/7/files#src/lib.rs");
     assert_eq!(screen.state(|s| s.menu), None, "picking a file closes the menu");
+    // The file stays where the jump put it while a file above it folds,
+    // and lets go once you scroll.
+    screen.settle();
+    let tops = |screen: &mut Screen| {
+        let mut tops = Vec::new();
+        screen.act(|window, _| {
+            for p in ["src/lib.rs", "src/old.rs", "src/retry.rs", "src/sync.rs"] {
+                if let Some(e) = window.try_find(format!("file-{p}")) {
+                    tops.push((p, f32::from(e.bounds().top())));
+                }
+            }
+        });
+        tops
+    };
+    let before = tops(&mut screen);
+    let lib = before.iter().find(|(p, _)| *p == "src/lib.rs").unwrap().1;
+    // The files above it are off the page.
+    let above: Vec<&str> = ["src/old.rs", "src/retry.rs", "src/sync.rs"]
+        .into_iter()
+        .filter(|p| before.iter().all(|(q, _)| q != p))
+        .collect();
+    assert!(!above.is_empty(), "a file above src/lib.rs: {before:?}");
+    for p in &above {
+        screen.send(Action::FoldFile(p.to_string()));
+    }
+    screen.settle();
+    let after = tops(&mut screen);
+    let lib_after = after.iter().find(|(p, _)| *p == "src/lib.rs").unwrap().1;
+    assert!(
+        (lib_after - lib).abs() < 1.,
+        "src/lib.rs moved from {lib} to {lib_after}"
+    );
+    for p in &above {
+        screen.send(Action::FoldFile(p.to_string()));
+    }
+    screen.settle();
     // Back at the top, File filter hides a kind of file.
     screen.cx.update(|cx| {
         workbench

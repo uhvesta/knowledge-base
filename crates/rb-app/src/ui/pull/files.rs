@@ -258,16 +258,9 @@ pub(super) fn page(
     if fresh {
         let mut old = workbench.files_rows.borrow_mut();
         if **old != *rows {
-            let (o, n) = (old.len(), rows.len());
-            let prefix = old.iter().zip(rows.iter()).take_while(|(a, b)| a == b).count();
-            let suffix = old
-                .iter()
-                .rev()
-                .zip(rows.iter().rev())
-                .take(o.min(n) - prefix)
-                .take_while(|(a, b)| a == b)
-                .count();
-            list_state.splice(prefix..o - suffix, n - prefix - suffix);
+            for (range, count) in splices(&old, &rows) {
+                list_state.splice(range, count);
+            }
             *old = rows.clone();
         }
     }
@@ -367,8 +360,6 @@ pub(super) fn page(
         .into_any_element()
 }
 
-/// Scrolls to the file or line Files changed was sent to, once its rows
-/// are there, then down past the bar at the top.
 /// A new filter keeps the page where its first file starts, as a page that
 /// changed under the reader would otherwise land somewhere arbitrary.
 fn refilter(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) {
@@ -395,25 +386,32 @@ fn refilter(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) {
     }
 }
 
+/// Takes the page to the file or line Files changed was sent to, just
+/// below the bar at the top, and keeps it there while the files around it
+/// load and grow, until you scroll yourself or go somewhere else.
 fn jump(workbench: &Workbench, state: &State, detail: &Detail, rows: &[Row], cx: &mut Context<Workbench>) {
     let Some((path, line)) = state.at_file.clone() else {
         return;
     };
     let want = (state.jumps, path.clone(), line);
-    let mut done = workbench.files_jump.borrow_mut();
-    match &*done {
-        Some((was, false)) if *was == want => {
-            // Second frame: the rows above are measured now, so move down
-            // past the bar that stays at the top.
-            workbench.files_list.scroll_by(px(-(STICKY + GAP)));
-            *done = Some((want, true));
-            return;
+    let mut held = workbench.files_jump.borrow_mut();
+    match &*held {
+        Some((was, false)) if *was == want => return,
+        Some((was, true)) if *was == want => {
+            if workbench.files_scrolled.take() {
+                // You scrolled: the page is yours again.
+                *held = Some((want, false));
+                return;
+            }
         }
-        Some((was, true)) if *was == want => return,
-        _ => {}
+        _ => {
+            workbench.files_scrolled.set(false);
+            workbench.files_pin_top.set(None);
+            *held = Some((want.clone(), true));
+        }
     }
     let Some(file) = detail.files.iter().position(|c| c.path == path) else {
-        *done = Some((want, true));
+        *held = Some((want, false));
         return;
     };
     let file = file as u32;
@@ -422,37 +420,117 @@ fn jump(workbench: &Workbench, state: &State, detail: &Detail, rows: &[Row], cx:
         .position(|r| matches!(r, Row::File { file: f, .. } if *f == file))
     else {
         // Filtered out: nothing to go to.
-        *done = Some((want, true));
+        *held = Some((want, false));
         return;
     };
     let mut target = header;
-    let mut settled = true;
-    if let Some(n) = line {
-        match diff(state, detail.files.get(file as usize)) {
-            Some(d) => {
-                let at = rows.iter().position(|r| match r {
-                    Row::Line { file: f, line, .. } if *f == file => {
-                        let l = &d.lines[*line as usize];
-                        l.new == Some(n) && l.kind != LineKind::Removed
-                    }
-                    _ => false,
-                });
-                if let Some(at) = at {
-                    // A few lines above it, as GitHub shows a linked line.
-                    target = at.saturating_sub(3).max(header);
-                }
+    if let Some(n) = line
+        && let Some(d) = diff(state, detail.files.get(file as usize))
+    {
+        let at = rows.iter().position(|r| match r {
+            Row::Line { file: f, line, .. } if *f == file => {
+                let l = &d.lines[*line as usize];
+                l.new == Some(n) && l.kind != LineKind::Removed
             }
-            None => settled = false,
+            _ => false,
+        });
+        if let Some(at) = at {
+            // A few lines above it, as GitHub shows a linked line.
+            target = at.saturating_sub(3).max(header);
         }
     }
-    workbench.files_list.scroll_to(ListOffset {
-        item_ix: target,
-        offset_in_item: px(0.),
-    });
-    if settled {
-        *done = Some((want, false));
+    let list = &workbench.files_list;
+    let viewport = list.viewport_bounds();
+    match list.bounds_for_item(target) {
+        Some(b) => {
+            // Laid out: move by however far it is from just below the bar,
+            // unless the last move left it where it was, as at the end of
+            // the page, where it can't go higher.
+            let top = f32::from(b.top() - viewport.top());
+            let off = top - (STICKY + GAP);
+            if off.abs() > 0.5 && workbench.files_pin_top.get() != Some(top) {
+                list.scroll_by(px(off));
+                cx.notify();
+            }
+            workbench.files_pin_top.set(Some(top));
+        }
+        None => {
+            // Not laid out yet: put it at the top, so the rows just above
+            // it are measured, and move it below the bar next frame.
+            list.scroll_to(ListOffset {
+                item_ix: target,
+                offset_in_item: px(0.),
+            });
+            workbench.files_pin_top.set(None);
+            cx.notify();
+        }
     }
-    cx.notify();
+}
+
+/// Which part of the page a row belongs to: the header, a file (its rows
+/// and the gap after them), the empty note or the end.
+fn part(r: &Row) -> Option<u64> {
+    match r {
+        Row::Head => Some(u64::MAX),
+        Row::Empty => Some(u64::MAX - 1),
+        Row::End => Some(u64::MAX - 2),
+        Row::File { file, .. }
+        | Row::Note { file }
+        | Row::Line { file, .. }
+        | Row::Thread { file, .. }
+        | Row::Composer { file, .. } => Some(*file as u64),
+        Row::Gap => None,
+    }
+}
+
+fn parts(rows: &[Row]) -> Vec<(u64, Range<usize>)> {
+    let mut out: Vec<(u64, Range<usize>)> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        match (part(r), out.last_mut()) {
+            (Some(k), Some((last, range))) if *last == k => range.end = i + 1,
+            (None, Some((_, range))) => range.end = i + 1,
+            (Some(k), _) => out.push((k, i..i + 1)),
+            (None, None) => out.push((u64::MAX - 3, i..i + 1)),
+        }
+    }
+    out
+}
+
+/// The rows that changed in `new` as against `old`, without the rows the
+/// same at either end.
+fn trim(old: &[Row], new: &[Row]) -> Option<(Range<usize>, usize)> {
+    if old == new {
+        return None;
+    }
+    let (o, n) = (old.len(), new.len());
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(o.min(n) - prefix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some((prefix..o - suffix, n - prefix - suffix))
+}
+
+/// The list's splices from `old` rows to `new`, last first so each leaves
+/// the next one's place as it was. A file's rows change on their own, so
+/// files loading above and below where the page is don't move it, as one
+/// splice over all of them would.
+pub(crate) fn splices(old: &[Row], new: &[Row]) -> Vec<(Range<usize>, usize)> {
+    let (a, b) = (parts(old), parts(new));
+    if a.len() != b.len() || a.iter().zip(&b).any(|(x, y)| x.0 != y.0) {
+        return trim(old, new).into_iter().collect();
+    }
+    a.iter()
+        .zip(&b)
+        .rev()
+        .filter_map(|((_, ra), (_, rb))| {
+            let (r, count) = trim(&old[ra.clone()], &new[rb.clone()])?;
+            Some((ra.start + r.start..ra.start + r.end, count))
+        })
+        .collect()
 }
 
 fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &WeakEntity<Workbench>) -> AnyElement {
@@ -1421,5 +1499,72 @@ fn side_name(side: Side) -> &'static str {
     match side {
         Side::Head => "head",
         Side::Base => "base",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Row, splices};
+
+    fn file(file: u32, lines: u32) -> Vec<Row> {
+        let mut rows = vec![Row::File { file, folded: false }];
+        if lines == 0 {
+            rows.push(Row::Note { file });
+        }
+        for line in 0..lines {
+            rows.push(Row::Line {
+                file,
+                line,
+                last: line + 1 == lines,
+            });
+        }
+        rows.push(Row::Gap);
+        rows
+    }
+
+    fn page(files: &[(u32, u32)]) -> Vec<Row> {
+        let mut rows = vec![Row::Head];
+        for &(f, n) in files {
+            rows.extend(file(f, n));
+        }
+        rows.push(Row::End);
+        rows
+    }
+
+    /// The old rows after the splices, each taking its rows from where they
+    /// sit in the new: after the splices still to come, which are above it.
+    fn apply(old: &[Row], new: &[Row]) -> Vec<Row> {
+        let s = splices(old, new);
+        let mut rows = old.to_vec();
+        for (i, (range, count)) in s.iter().enumerate() {
+            let shift: isize = s[i + 1..].iter().map(|(r, c)| *c as isize - r.len() as isize).sum();
+            let at = (range.start as isize + shift) as usize;
+            rows.splice(range.clone(), new[at..at + count].iter().copied());
+        }
+        rows
+    }
+
+    #[test]
+    fn files_loading_above_and_below_splice_on_their_own() {
+        // Three files load at once; the one in the middle was already there.
+        let old = page(&[(0, 0), (1, 4), (2, 0)]);
+        let new = page(&[(0, 5), (1, 4), (2, 3)]);
+        let s = splices(&old, &new);
+        assert_eq!(s.len(), 2, "{s:?}");
+        // Last first, and neither touches file 1's rows (3..9 in the old).
+        assert_eq!(s[0], (11..12, 3));
+        assert_eq!(s[1], (2..3, 5));
+        for (r, _) in &s {
+            assert!(r.end <= 3 || r.start >= 9, "{r:?} reaches file 1");
+        }
+        assert_eq!(apply(&old, &new), new);
+    }
+
+    #[test]
+    fn a_file_added_or_gone_splices_once() {
+        let old = page(&[(0, 2), (1, 2)]);
+        let new = page(&[(1, 2)]);
+        assert_eq!(splices(&old, &new), vec![(1..5, 0)]);
+        assert!(splices(&new, &new).is_empty());
     }
 }
