@@ -79,6 +79,9 @@ pub struct Options {
     pub classic: bool,
     /// Let the new editor open a shell in a review's folder.
     pub terminal: bool,
+    /// Ask uh where things are defined, unless the editor says not to.
+    /// Off with --no-uh.
+    pub uh: bool,
 }
 
 pub fn run(options: Options) -> Result<(), Error> {
@@ -206,6 +209,7 @@ pub fn run(options: Options) -> Result<(), Error> {
         blobs: Mutex::new(Blobs::default()),
         next: options.next,
         terminal: options.terminal,
+        uh: options.uh,
     });
     if shared.next && !options.json && !plugins(&shared).is_empty() {
         eprintln!("rb web: the plugins in ~/.rb/web/plugins load only in rb web --classic.");
@@ -253,6 +257,8 @@ struct Shared {
     next: bool,
     /// The page may open a terminal in a review's folder.
     terminal: bool,
+    /// Whether `/api/symbols` asks uh when the editor doesn't say.
+    uh: bool,
 }
 
 /// A review's files as git gave them.
@@ -872,7 +878,15 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
             ("GET", "/api/prompt") => prompt(shared, param(request, "r")?),
             ("GET", "/api/self-review") => self_review(shared, param(request, "r")?),
             ("GET", "/api/file") => file(shared, request),
-            ("GET", "/api/symbols") => symbols(shared, param(request, "r")?),
+            ("GET", "/api/symbols") => symbols(
+                shared,
+                param(request, "r")?,
+                match request.param("uh") {
+                    Some("0") => false,
+                    Some("1") => true,
+                    _ => shared.uh,
+                },
+            ),
             ("GET", "/api/settings") => Ok(Response::json(&json!({ "terminal": shared.terminal }))),
             ("GET", "/api/plugins") => Ok(Response::json(&json!({ "plugins": plugins(shared) }))),
             ("POST", "/api/clear") => change(shared, &body, |state, i| {
@@ -1162,12 +1176,12 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
 
 /// Where things are defined in the review's checkout, and what each name
 /// on each line means, for the editor's go to definition. Asks uh, or
-/// scans, once for each state of the files.
-fn symbols(shared: &Shared, name: &str) -> Result<Response, Error> {
+/// scans, once for each state of the files. `uh` off only scans.
+fn symbols(shared: &Shared, name: &str, uh: bool) -> Result<Response, Error> {
     let state = shared.store().load()?;
     let review = &state.reviews[index(&state, name)?];
     let snapshot = snapshot(shared, review)?;
-    let mut key = format!("{}\0{}", review.path.display(), snapshot.base);
+    let mut key = format!("{}\0{}\0{uh}", review.path.display(), snapshot.base);
     for change in snapshot.changes.iter() {
         key.push('\0');
         key.push_str(&change.path);
@@ -1181,7 +1195,7 @@ fn symbols(shared: &Shared, name: &str) -> Result<Response, Error> {
     let body = match cached {
         Some(body) => body,
         None => {
-            let found = crate::symbols::find(&review.path, &snapshot.tree);
+            let found = crate::symbols::find(&review.path, &snapshot.tree, uh);
             let body = Arc::new(serde_json::to_vec(&found).map_err(|e| Error::new(e.to_string()))?);
             lock(&shared.symbols).insert(review.name.clone(), (key, body.clone()));
             body
@@ -1572,7 +1586,7 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
     let rb = options.remote_rb.clone().unwrap_or_else(|| "rb".into());
     // A login shell, so rb is on PATH the way it is when you log in.
     let remote = format!(
-        "exec $SHELL -lc '{} web --port 0 --no-open --lifeline{}{} --json'",
+        "exec $SHELL -lc '{} web --port 0 --no-open --lifeline{}{}{} --json'",
         rb.replace('\'', ""),
         if token.is_some() { " --token-stdin" } else { "" },
         // The far side picks its own default, so only what was asked for
@@ -1585,7 +1599,8 @@ fn over_ssh(host: &str, options: &Options) -> Result<(), Error> {
             " --next --terminal"
         } else {
             ""
-        }
+        },
+        if options.uh { "" } else { " --no-uh" }
     );
     let keepalive = ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
     let local = options.port;

@@ -225,6 +225,7 @@ pub enum Command {
     OpenAsPullRequest,
     ShowPullRequests,
     BackToCode,
+    ToggleUh,
 }
 
 impl Command {
@@ -248,6 +249,7 @@ impl Command {
         Command::OpenAsPullRequest,
         Command::ShowPullRequests,
         Command::BackToCode,
+        Command::ToggleUh,
     ];
 
     pub fn label(self) -> &'static str {
@@ -271,6 +273,7 @@ impl Command {
             Command::OpenAsPullRequest => "Open as Pull Request",
             Command::ShowPullRequests => "Show Pull Requests",
             Command::BackToCode => "Open in Editor",
+            Command::ToggleUh => "Turn uh On or Off (Go to Definition)",
         }
     }
 
@@ -373,6 +376,8 @@ pub struct State {
     /// Where things are defined in the checkout, and what each name means.
     pub symbols: Option<Known>,
     pub symbols_loading: bool,
+    /// uh turned on or off in the editor; `None` leaves it to rb web.
+    pub uh: Option<bool>,
     /// The word clicked in the editor: its other places light up, and F12
     /// goes to its definition.
     pub highlight: Option<Word>,
@@ -686,6 +691,14 @@ impl State {
         all
     }
 
+    /// Whether go to definition comes from uh: as the editor set it, else
+    /// as rb web last answered, else on.
+    pub fn uh_on(&self) -> bool {
+        self.uh
+            .or_else(|| self.symbols.as_ref().map(|k| k.0.uh))
+            .unwrap_or(true)
+    }
+
     fn remember(&mut self) {
         let Some(tab) = self.shown().cloned() else { return };
         let at = (self.focused, tab);
@@ -756,6 +769,8 @@ pub enum Action {
     HighlightWord(Option<Word>),
     /// Go to where a word is defined, as F12 and ⌘-click.
     GoToDefinition(Word),
+    /// Ask uh where things are defined, or only guess by name.
+    SetUh(bool),
     /// Go to a line of a file, from a peek's list.
     GoToLine(String, u32),
     ClosePeek,
@@ -1055,6 +1070,10 @@ impl Editor {
             Command::OpenAsPullRequest => self.reduce(state, Action::ShowView(View::Conversation)),
             Command::ShowPullRequests => self.reduce(state, Action::ShowView(View::Pulls)),
             Command::BackToCode => self.reduce(state, Action::ShowView(View::Editor)),
+            Command::ToggleUh => {
+                let on = state.uh_on();
+                self.reduce(state, Action::SetUh(!on))
+            }
         }
     }
 }
@@ -1081,8 +1100,9 @@ impl Editor {
         };
         state.symbols_loading = true;
         let api = self.api.clone();
+        let uh = state.uh;
         Effect::future(async move {
-            let symbols = api.symbols(&name).await;
+            let symbols = api.symbols(&name, uh).await;
             Action::SymbolsLoaded(name, symbols)
         })
         .cancellable("symbols", true)
@@ -1503,6 +1523,19 @@ impl Editor {
                         Effect::none()
                     }
                 }
+            }
+            Action::SetUh(on) => {
+                state.uh = Some(on);
+                // Asked again, with uh or without, once the editor shows.
+                state.symbols = None;
+                state.symbols_loading = false;
+                state.peek = None;
+                state.notice = Some(if on {
+                    "uh is on: go to definition goes where uh resolves each name.".into()
+                } else {
+                    "uh is off: go to definition guesses by name.".into()
+                });
+                Effect::none()
             }
             Action::GoToLine(path, line) => self.go_to(state, path, line),
             Action::ClosePeek => {

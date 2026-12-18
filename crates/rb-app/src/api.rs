@@ -523,6 +523,8 @@ pub struct Ref {
 pub struct Symbols {
     /// "uh", "scan", or "none".
     pub source: String,
+    /// Whether rb web asked uh.
+    pub uh: bool,
     pub symbols: Vec<Symbol>,
     pub refs: Vec<Ref>,
     /// Each (file, line, name)'s place in [`Self::refs`].
@@ -539,6 +541,7 @@ impl Symbols {
     pub fn new(source: &str, symbols: Vec<Symbol>, refs: Vec<Ref>) -> Symbols {
         Symbols {
             source: source.into(),
+            uh: source == "uh",
             symbols,
             refs,
             ..Symbols::default()
@@ -674,8 +677,13 @@ impl Api {
     /// Where things are defined in the review's checkout, and which
     /// definition each name means: from uh, or a scan for languages uh
     /// doesn't read.
-    pub fn symbols(&self, review: &str) -> Reply<Symbols> {
-        let reply = self.get::<Symbols>(format!("/api/symbols?r={}", encode(review)));
+    /// `uh` turns uh on or off for this answer; `None` leaves it to rb web.
+    pub fn symbols(&self, review: &str, uh: Option<bool>) -> Reply<Symbols> {
+        let mut url = format!("/api/symbols?r={}", encode(review));
+        if let Some(uh) = uh {
+            url.push_str(if uh { "&uh=1" } else { "&uh=0" });
+        }
+        let reply = self.get::<Symbols>(url);
         Box::pin(async move { reply.await.map(Symbols::indexed) })
     }
 

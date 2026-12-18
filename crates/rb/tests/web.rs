@@ -506,6 +506,11 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
     // builds in.
     let symbols = server.get("/api/symbols?r=widgets");
     assert_eq!(symbols["source"], "uh");
+    assert_eq!(symbols["uh"], true);
+    // The editor can turn uh off, and then rb only scans.
+    let scanned = server.get("/api/symbols?r=widgets&uh=0");
+    assert_eq!(scanned["source"], "scan");
+    assert_eq!(scanned["uh"], false);
     let found: Vec<(&str, &str, u64)> = symbols["symbols"]
         .as_array()
         .unwrap()

@@ -231,7 +231,16 @@ impl Fake {
                     },
                 }
             }
-            ("GET", "/api/symbols") => ok(symbols(&review.head)),
+            ("GET", "/api/symbols") => {
+                let mut found = symbols(&review.head);
+                // uh off: the same definitions, from a scan, none resolved.
+                if param("uh").as_deref() == Some("0") {
+                    found["source"] = json!("scan");
+                    found["uh"] = json!(false);
+                    found["refs"] = json!([]);
+                }
+                ok(found)
+            }
             ("GET", "/api/prompt") => ok(json!({ "prompt": "Answer each review comment.", "count": 1 })),
             ("POST", "/api/comment") => {
                 let id = review.next;
@@ -473,6 +482,7 @@ fn symbols(files: &BTreeMap<String, String>) -> Value {
     }
     json!({
         "source": "uh",
+        "uh": true,
         "symbols": symbols.iter().map(|(name, file, line, end)| json!({
             "name": name, "qualified": format!("{}::{name}", file.trim_end_matches(".rs").replace('/', "::")),
             "kind": "function", "file": file, "line": line, "end": end,

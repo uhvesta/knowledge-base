@@ -1046,6 +1046,18 @@ impl Workbench {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Run(Command::CopyPrompt), cx))),
             )
+            .when(state.view == View::Editor, |d| {
+                let on = state.uh_on();
+                d.child(
+                    item(
+                        "status-uh",
+                        Some("symbol-method"),
+                        if on { "uh: on" } else { "uh: off" }.into(),
+                    )
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.send(Action::SetUh(!on), cx))),
+                )
+            })
             .child(div().flex_1())
             .when_some(state.notice.clone().or(error), |d, notice| {
                 d.child(

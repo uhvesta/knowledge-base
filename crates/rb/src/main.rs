@@ -374,6 +374,11 @@ enum Command {
         /// also turns --token on: only the browser rb opens gets in.
         #[arg(long, conflicts_with_all = ["full", "classic"])]
         terminal: bool,
+        /// Don't ask uh where things are defined; go to definition then
+        /// guesses by name. The editor can turn uh back on for a review,
+        /// and off without this, from its status bar.
+        #[arg(long, conflicts_with = "full")]
+        no_uh: bool,
         /// Start it on this SSH host and forward it to this computer.
         #[arg(long, value_name = "HOST")]
         ssh: Option<String>,
@@ -488,6 +493,7 @@ fn run(cli: Cli) -> Result<(), Error> {
             classic,
             next,
             terminal,
+            no_uh,
             ssh,
             remote_rb,
             no_open,
@@ -503,6 +509,7 @@ fn run(cli: Cli) -> Result<(), Error> {
                 next: !*full && !*classic && (*next || *terminal || web::has_next()),
                 classic: *classic,
                 terminal: *terminal,
+                uh: !*no_uh,
                 open: !no_open,
                 ssh: ssh.clone(),
                 remote_rb: remote_rb.clone(),

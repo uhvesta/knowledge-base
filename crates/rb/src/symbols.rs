@@ -38,6 +38,9 @@ pub struct Ref {
 pub struct Symbols {
     /// "uh", "scan", or "none" when neither found anything.
     pub source: String,
+    /// Whether uh was asked: off with `rb web --no-uh`, or when the editor
+    /// turns it off.
+    pub uh: bool,
     pub symbols: Vec<Symbol>,
     pub refs: Vec<Ref>,
 }
@@ -47,13 +50,19 @@ pub struct Symbols {
 const MOST: usize = 60_000;
 
 /// Asks uh about the checkout, and scans the files uh found nothing in.
-pub fn find(root: &Path, files: &[String]) -> Symbols {
-    // A parser bug in uh shouldn't take the server down with it.
-    let index = panic::catch_unwind(AssertUnwindSafe(|| uhdiff_nav::Index::build(root)))
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
+/// With `uh` off, only scans.
+pub fn find(root: &Path, files: &[String], uh: bool) -> Symbols {
+    let index = if uh {
+        // A parser bug in uh shouldn't take the server down with it.
+        panic::catch_unwind(AssertUnwindSafe(|| uhdiff_nav::Index::build(root)))
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    } else {
+        uhdiff_nav::Index::default()
+    };
     let mut found = from_index(&index);
+    found.uh = uh;
     let covered: HashSet<&str> = found.symbols.iter().map(|s| s.file.as_str()).collect();
     let rest: Vec<String> = files
         .iter()
@@ -105,6 +114,7 @@ pub fn from_index(index: &uhdiff_nav::Index) -> Symbols {
         .collect();
     Symbols {
         source: "uh".into(),
+        uh: true,
         symbols,
         refs,
     }
@@ -243,8 +253,9 @@ mod tests {
         std::fs::write(root.join("src/util.rs"), "pub fn copy() {}\n").unwrap();
         std::fs::write(root.join("app.rb"), "class Shop\n  def open\n  end\nend\n").unwrap();
         let files: Vec<String> = ["src/lib.rs", "src/util.rs", "app.rb"].map(String::from).into();
-        let found = find(root, &files);
+        let found = find(root, &files, true);
         assert_eq!(found.source, "uh");
+        assert!(found.uh);
         let at = |file: &str, line: u32| {
             found
                 .symbols
@@ -265,6 +276,19 @@ mod tests {
         // Ruby isn't uh's, so the scan finds its definitions.
         assert_eq!(found.symbols[at("app.rb", 1)].name, "Shop");
         assert_eq!(found.symbols[at("app.rb", 2)].name, "open");
+
+        // With uh off, everything comes from the scan, and nothing is
+        // resolved.
+        let scanned = find(root, &files, false);
+        assert_eq!(scanned.source, "scan");
+        assert!(!scanned.uh);
+        assert!(scanned.refs.is_empty());
+        assert!(
+            scanned
+                .symbols
+                .iter()
+                .any(|s| s.file == "src/lib.rs" && s.name == "run")
+        );
     }
 
     #[test]
