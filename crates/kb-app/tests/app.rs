@@ -205,16 +205,22 @@ fn undo_and_redo_step_through_changes_to_the_vault(cx: &mut TestAppContext) {
     set(&app, cx, "done");
     let undo = primary("z");
     let redo = primary("shift-z");
+    // Each step waits for its commit as well as its file, since the next
+    // key acts on the history as it stands.
+    let step = |app: &Harness, cx: &mut TestAppContext, key: &str, status: &str| {
+        let before = app.vault().log(None, 10_000).unwrap().len();
+        app.act(cx, |window, cx| window.press(key, cx));
+        app.until_file(cx, "Sync engine design", &format!("status: {status}"));
+        app.until(cx, "the step's commit", |_, _| {
+            app.vault().log(None, 10_000).unwrap().len() > before
+        });
+    };
     // Each undo steps one change further back.
-    app.act(cx, |window, cx| window.press(&undo, cx));
-    app.until_file(cx, "Sync engine design", "status: blocked");
-    app.act(cx, |window, cx| window.press(&undo, cx));
-    app.until_file(cx, "Sync engine design", "status: active");
+    step(&app, cx, &undo, "blocked");
+    step(&app, cx, &undo, "active");
     // Redo puts them back in turn.
-    app.act(cx, |window, cx| window.press(&redo, cx));
-    app.until_file(cx, "Sync engine design", "status: blocked");
-    app.act(cx, |window, cx| window.press(&redo, cx));
-    app.until_file(cx, "Sync engine design", "status: done");
+    step(&app, cx, &redo, "blocked");
+    step(&app, cx, &redo, "done");
     app.until(cx, "the button to show it", |window, _| {
         window.find("status-button").label() == Some("Status: Done")
     });
