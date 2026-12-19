@@ -80,3 +80,14 @@ jobs:
             echo "the app still has the quarantine mark" >&2
             exit 1
           fi
+      - name: brew install --cask uhvesta/tap/workbase
+        if: runner.os == 'macOS'
+        run: |
+          brew install --cask uhvesta/tap/workbase
+          app="/Applications/Workbase.app"
+          test -x "$app/Contents/MacOS/workbase"
+          codesign --verify --deep --strict "$app"
+          if [ -n "$VERSION" ]; then
+            "$app/Contents/MacOS/workbase" --version | grep -F "$VERSION"
+          fi
+          "$app/Contents/MacOS/workbase" --check --agent offline --no-reviews

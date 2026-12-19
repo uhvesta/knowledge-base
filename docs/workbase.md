@@ -14,7 +14,7 @@ workbase --check                   # says whether Copilot and rb web are ready, 
 workbase --demo                    # a sample vault and review, with the offline agent
 ```
 
-From this repository, `cargo run -p workbase -- --demo`. The downloads on each release carry it: `Workbase-<version>-macos.zip` (Workbase.app), and `Workbase-<version>-<target>` for Linux and Windows.
+On a Mac, `brew install --cask uhvesta/tap/workbase` installs Workbase.app. The downloads on each release carry it too: `Workbase-<version>-macos.zip`, and `Workbase-<version>-<target>` for Linux and Windows. From this repository, `cargo run -p workbase -- --demo`. `--check` and `--version` print in a terminal on a Mac or Linux; the Windows build is window-only and prints nothing.
 
 | Option | What it does |
 |---|---|
