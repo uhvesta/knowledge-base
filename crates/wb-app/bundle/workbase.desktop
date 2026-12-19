@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Workbase
-Comment=Notes and code reviews in one window, with Copilot beside them
-Exec=workbase %f
-Icon=workbase
-Terminal=false
-Categories=Office;Development;
-StartupWMClass=dev.knowledge-base.workbase

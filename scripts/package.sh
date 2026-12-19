@@ -4,14 +4,12 @@
 #
 #   scripts/package.sh cli <target>   kb and rb, each as a .tar.gz (a .zip for
 #                                     Windows)
-#   scripts/package.sh app <target>   the desktop app and Workbase for Linux
-#                                     or Windows
+#   scripts/package.sh app <target>   the desktop app for Linux or Windows
 #   scripts/package.sh macos-app      Knowledge Base.app for Apple silicon and
 #                                     Intel, ad-hoc signed, as a .dmg and .zip
-#   scripts/package.sh macos          on Linux: kb for both Macs,
-#                                     Knowledge Base.app and Workbase.app,
-#                                     built with Bazel, ad-hoc signed with
-#                                     rcodesign, as .zip
+#   scripts/package.sh macos          on Linux: kb for both Macs and
+#                                     Knowledge Base.app, built with Bazel,
+#                                     ad-hoc signed with rcodesign, as .zip
 #   scripts/package.sh vscode         review-base's VS Code extension, as .vsix
 set -euo pipefail
 
@@ -82,18 +80,6 @@ case "${1:-}" in
         ;;
     esac
     pack "$target" "$stage" "Knowledge-Base-$version-$target"
-
-    build "$target" -p workbase --bin workbase
-    stage=$(mktemp -d)
-    cp "target/$target/release/$(exe "$target" workbase)" LICENSE "$stage/"
-    cp docs/workbase.md "$stage/README.md"
-    case "$target" in
-      *linux*)
-        cp crates/wb-app/bundle/workbase.desktop "$stage/"
-        cp crates/kb-app/bundle/icon.png "$stage/workbase.png"
-        ;;
-    esac
-    pack "$target" "$stage" "Workbase-$version-$target"
     ;;
 
   macos-app)
@@ -150,11 +136,9 @@ case "${1:-}" in
         aarch64*) config=macos_arm64 ;;
         *) config=macos_x86_64 ;;
       esac
-      bazel build ${BAZEL_FLAGS:-} --config="$config" //crates/kb //crates/kb-app:knowledge-base //crates/rb \
-        //crates/wb-app:workbase
+      bazel build ${BAZEL_FLAGS:-} --config="$config" //crates/kb //crates/kb-app:knowledge-base //crates/rb
       mkdir -p "$bins/$target"
-      cp bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base bazel-bin/crates/rb/rb \
-        bazel-bin/crates/wb-app/workbase "$bins/$target/"
+      cp bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base bazel-bin/crates/rb/rb "$bins/$target/"
       chmod u+w "$bins/$target/"*
       if ! grep -qaF "$version" "$bins/$target/kb"; then
         echo "package: $target kb doesn't carry version $version" >&2
@@ -186,22 +170,10 @@ case "${1:-}" in
     rcodesign sign "$app"
     echo "package: zipping"
     (cd "$stage" && zip -qry "$dist/Knowledge-Base-$version-macos.zip" "Knowledge Base.app")
-
-    stage=$(mktemp -d)
-    app="$stage/Workbase.app"
-    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    "$lipo" -create -output "$app/Contents/MacOS/workbase" \
-      "$bins/aarch64-apple-darwin/workbase" \
-      "$bins/x86_64-apple-darwin/workbase"
-    sed "s/VERSION/$version/g" crates/wb-app/bundle/Info.plist > "$app/Contents/Info.plist"
-    cp crates/kb-app/bundle/icon.icns "$app/Contents/Resources/icon.icns"
-    echo "package: signing $app"
-    rcodesign sign "$app"
-    (cd "$stage" && zip -qry "$dist/Workbase-$version-macos.zip" "Workbase.app")
     ;;
 
   *)
-    sed -n '2,15p' "$0" >&2
+    sed -n '2,12p' "$0" >&2
     exit 1
     ;;
 esac

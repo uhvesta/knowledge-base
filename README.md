@@ -71,17 +71,6 @@ Any other agent takes them as stdio servers:
 
 The Neovim plugin also installs with lazy.nvim; see [editors/nvim](editors/nvim/README.md). To upgrade: `brew upgrade uhvesta/tap/kb uhvesta/tap/rb && rb install`, and `brew upgrade --cask uhvesta/tap/knowledge-base`. Windows downloads are on each release; see [Downloads](#downloads).
 
-## Workbase
-
-Workbase puts the notes and rb's reviews in one window, with GitHub Copilot beside them: it can search, read and write the notes and read and comment on the reviews, and it asks before it runs a command or changes a file. Each part, and the agent harness, sits behind its own small interface, so any one can be swapped or taken out. It uses the Copilot CLI you have signed in to:
-
-```sh
-npm install -g @github/copilot && copilot login
-workbase ~/notes          # or: workbase --demo, workbase --check
-```
-
-[docs/workbase.md](docs/workbase.md) has the design, the options and how to swap or remove each part.
-
 ## Stack
 
 - **Language:** Rust.
@@ -95,7 +84,6 @@ workbase ~/notes          # or: workbase --demo, workbase --check
 - `crates/kb-app`: the app's window (`knowledge-base-app`), built with GPUI on tca-rust, and the desktop app around it.
 - `crates/kb-server`: `kb serve`, the web server and JSON API (`knowledge-base-server`).
 - `crates/kb-web`: the same window in the browser (`knowledge-base-web`), reading the vault through `kb serve`.
-- `crates/wb-core`, `crates/wb-copilot`, `crates/wb-app`: Workbase's seams (tools and agent harnesses), its Copilot SDK harness, and its window.
 
 ## How a vault works
 

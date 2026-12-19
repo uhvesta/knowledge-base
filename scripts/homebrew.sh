@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Writes the Homebrew formulas for kb and rb, and the casks for the desktop app and
-# Workbase, for
+# Writes the Homebrew formulas for kb and rb, and the cask for the desktop app, for
 # one release, into a checkout of uhvesta/homebrew-tap.
 #
 #   scripts/homebrew.sh VERSION SHA256SUMS TAP_DIR
@@ -10,7 +9,7 @@
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
-  sed -n '2,9p' "$0" >&2
+  sed -n '2,8p' "$0" >&2
   exit 1
 fi
 version=$1 sums=$2 tap=$3
@@ -141,31 +140,4 @@ cask "knowledge-base" do
 end
 RUBY
 
-cat > "$tap/Casks/workbase.rb" <<RUBY
-cask "workbase" do
-  version "$version"
-  sha256 "$(sum "Workbase-$version-macos.zip")"
-
-  url "https://github.com/uhvesta/knowledge-base/releases/download/v#{version}/Workbase-#{version}-macos.zip"
-  name "Workbase"
-  desc "Notes and code reviews in one window, with GitHub Copilot beside them"
-  homepage "https://github.com/uhvesta/knowledge-base/blob/main/docs/workbase.md"
-
-  app "Workbase.app"
-
-  # Signed ad hoc, like Knowledge Base.app: the quarantine mark comes off.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Workbase.app"]
-  end
-
-  caveats <<~EOS
-    Workbase's agent is the Copilot CLI you have signed in to:
-      npm install -g @github/copilot && copilot login
-    Its reviews come from rb: brew install uhvesta/tap/rb
-    Check both with: /Applications/Workbase.app/Contents/MacOS/workbase --check
-  EOS
-end
-RUBY
-
-echo "homebrew: kb, rb, knowledge-base and workbase $version written to $tap"
+echo "homebrew: kb, rb and knowledge-base $version written to $tap"
