@@ -1,0 +1,25 @@
+[package]
+name = "workbase-copilot"
+description = "Workbase's GitHub Copilot harness: the Copilot SDK for Rust, talking to the Copilot CLI you have installed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "wb_copilot"
+
+[dependencies]
+async-trait = "0.1"
+# Stream-only: no runtime downloaded or embedded at build time. The harness
+# starts the `copilot` CLI the person already has, as `copilot --server
+# --stdio`, and hands the SDK its pipes.
+copilot-sdk = { version = "=2.0.16", default-features = false }
+serde_json.workspace = true
+tokio = { version = "1", features = ["io-util", "process", "rt", "sync", "time"] }
+wb-core.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

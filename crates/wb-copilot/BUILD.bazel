@@ -1,0 +1,19 @@
+load("@cargo_meta//:defs.bzl", "VERSION")
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+exports_files(["Cargo.toml"])
+
+# Built as Workbase's part (the Mac app), not on its own by //... ; its tests
+# run with Cargo.
+rust_library(
+    name = "wb-copilot",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    crate_name = "wb_copilot",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    tags = ["manual"],
+    version = VERSION,
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True) + ["//crates/wb-core"],
+)

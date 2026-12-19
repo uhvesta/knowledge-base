@@ -164,6 +164,11 @@ jobs:
           curl -sf -o /dev/null -w "%{content_type}\n" http://127.0.0.1:47901/rb_bg.wasm | grep -q application/wasm
           kill "$server"
       - run: scripts/package.sh app ${{ matrix.target }}
+      - name: Workbase starts its offline agent
+        run: |
+          workbase=$PWD/target/${{ matrix.target }}/release/workbase
+          "$workbase" --version | grep -F "${{ needs.version.outputs.version }}"
+          "$workbase" --check --agent offline --no-reviews
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.target }}

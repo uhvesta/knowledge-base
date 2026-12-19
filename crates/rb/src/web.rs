@@ -912,7 +912,13 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                         line: body["line"].as_u64().unwrap_or(0) as u32,
                         from: body["from"].as_u64().map(|f| f as u32),
                         side: if body["side"] == "base" { Side::Base } else { Side::Head },
-                        author: author(state, i),
+                        // An agent in an app such as Workbase comments as itself.
+                        author: body["author"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|a| !a.is_empty())
+                            .map(String::from)
+                            .unwrap_or_else(|| author(state, i)),
                         body: body["body"].as_str().unwrap_or_default().to_string(),
                         suggested: false,
                         meta: crate::store::Meta::from_json(body.get("meta"))?,

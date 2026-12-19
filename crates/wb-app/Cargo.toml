@@ -1,0 +1,60 @@
+[package]
+name = "workbase"
+description = "Workbase: Knowledge Base and rb's reviews in one window, with a coding agent beside them that can use both, run through a harness built on the GitHub Copilot SDK"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "wb_app"
+
+[[bin]]
+name = "workbase"
+path = "src/main.rs"
+
+# Each part and each harness is a feature, on by default. Building without
+# one leaves it out of the window, the agent's tools and the binary:
+#   cargo build -p workbase --no-default-features --features notes,copilot
+[features]
+default = ["notes", "reviews", "copilot"]
+# Knowledge Base's notes.
+notes = ["dep:kb-core"]
+# rb's reviews, through a running `rb web`.
+reviews = ["dep:rb-app", "dep:ureq"]
+# GitHub Copilot, through the Copilot SDK for Rust.
+copilot = ["dep:wb-copilot"]
+
+[dependencies]
+clap.workspace = true
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+# The look every part shares: fonts, icons, colours and the effect spawner.
+kb-app.workspace = true
+kb-core = { workspace = true, features = ["git", "global"], optional = true }
+rb-app = { workspace = true, optional = true }
+serde_json.workspace = true
+tca-rust.workspace = true
+tokio.workspace = true
+ureq = { workspace = true, optional = true }
+wb-copilot = { workspace = true, optional = true }
+wb-core.workspace = true
+
+[dev-dependencies]
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+jiff.workspace = true
+kb-core = { workspace = true, features = ["git", "global"] }
+rb-app.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "window"
+required-features = ["notes", "reviews"]
+
+[[test]]
+name = "rb_web"
+required-features = ["reviews"]

@@ -248,7 +248,7 @@ impl Fake {
                 review.next += 1;
                 review.comments.push(json!({
                     "id": id, "path": body["path"], "line": body["line"], "from": body["from"],
-                    "author": "jeff", "body": body["body"], "at": AT + 600,
+                    "author": body["author"].as_str().unwrap_or("jeff"), "body": body["body"], "at": AT + 600,
                 }));
                 ok(json!({ "id": id }))
             }

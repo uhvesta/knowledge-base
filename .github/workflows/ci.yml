@@ -35,6 +35,9 @@ jobs:
           fonts-inter mesa-vulkan-drivers
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
+        env:
+          # Workbase's reviews part against a real rb web.
+          WORKBASE_TEST_RB: target/debug/rb
       - name: Keep the screens that differ from their snapshots
         if: failure() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
@@ -52,6 +55,18 @@ jobs:
             echo "::endgroup::"
           done
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Workbase without each part and harness
+        run: |
+          cargo clippy -p workbase --all-targets --no-default-features --locked -- -D warnings
+          cargo clippy -p workbase --all-targets --no-default-features --features notes,copilot --locked -- -D warnings
+          cargo clippy -p workbase --all-targets --no-default-features --features reviews --locked -- -D warnings
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Workbase's Copilot harness against the real Copilot CLI
+        run: |
+          npm install -g @github/copilot
+          WORKBASE_COPILOT_REQUIRED=1 cargo test -p workbase-copilot --test real_cli --locked
       - name: kb ssh into a Linux computer running OpenSSH
         if: runner.os == 'Linux'
         run: scripts/ssh-e2e.sh target/debug/kb
@@ -170,5 +185,5 @@ jobs:
         run: >-
           bazel build --config=${{ matrix.config }}
           --disk_cache=$HOME/.cache/bazel-disk --repository_cache=$HOME/.cache/bazel-repo
-          //crates/kb //crates/kb-app:knowledge-base //crates/rb
-      - run: file bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base bazel-bin/crates/rb/rb
+          //crates/kb //crates/kb-app:knowledge-base //crates/rb //crates/wb-app:workbase
+      - run: file bazel-bin/crates/kb/kb bazel-bin/crates/kb-app/knowledge-base bazel-bin/crates/rb/rb bazel-bin/crates/wb-app/workbase

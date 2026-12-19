@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/kb-core", "crates/kb-server", "crates/kb", "crates/kb-app", "crates/kb-web", "crates/rb", "crates/rb-app",
-    "crates/rb-web", "crates/agent-setup", "crates/host-link"]
+    "crates/rb-web", "crates/agent-setup", "crates/host-link", "crates/wb-core", "crates/wb-copilot", "crates/wb-app"]
 
 [workspace.package]
 version = "0.2.1"
@@ -19,6 +19,8 @@ kb-app = { path = "crates/kb-app", package = "knowledge-base-app" }
 rb-app = { path = "crates/rb-app", package = "review-base-app" }
 agent-setup = { path = "crates/agent-setup" }
 host-link = { path = "crates/host-link" }
+wb-core = { path = "crates/wb-core", package = "workbase-core" }
+wb-copilot = { path = "crates/wb-copilot", package = "workbase-copilot" }
 axum = "0.8"
 notify = "9"
 rusqlite = { version = "0.44", features = ["bundled"] }

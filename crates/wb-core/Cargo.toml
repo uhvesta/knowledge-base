@@ -1,0 +1,19 @@
+[package]
+name = "workbase-core"
+description = "Workbase's seams: the tools an agent can call, the harness that runs the agent, and an offline harness for tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "wb_core"
+
+[dependencies]
+serde_json.workspace = true
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+[dev-dependencies]
+tokio.workspace = true

@@ -633,6 +633,15 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
             .is_empty()
     );
 
+    // An agent in another app, such as Workbase, comments as itself.
+    let made = server.post(
+        "/api/comment",
+        json!({ "review": "widgets", "path": "src/lib.rs", "line": 2, "body": "From the agent", "author": "Copilot" }),
+    );
+    let listed = world.json(&repo, &["comments"]);
+    assert_eq!(listed["comments"][0]["author"], "Copilot");
+    server.post("/api/resolve", json!({ "review": "widgets", "id": made["id"] }));
+
     // The page hears about it, and about a commit made outside rb web.
     let mut heard = String::new();
     while !heard.contains("\"review\":\"widgets\"") {

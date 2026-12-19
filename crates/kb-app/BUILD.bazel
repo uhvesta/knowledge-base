@@ -40,6 +40,8 @@ rust_library(
     crate_name = "kb_app",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     version = VERSION,
+    # rb-app and Workbase build on it for the Mac.
+    visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True) + [
         ":build_script",
         "//crates/kb-core",
