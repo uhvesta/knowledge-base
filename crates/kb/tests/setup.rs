@@ -17,7 +17,7 @@ impl Setup {
         let kb = Setup {
             dir: tempfile::tempdir().unwrap(),
         };
-        for folder in ["app", "work/payments", "Notes", "Work"] {
+        for folder in ["app", "code/payments", "Notes", "Work"] {
             std::fs::create_dir_all(kb.path(folder)).unwrap();
         }
         for vault in ["Notes", "Work"] {
@@ -159,22 +159,22 @@ fn turning_history_on_says_where_records_go() {
 fn agents_save_to_the_vault_of_their_folder() {
     let kb = Setup::new();
     kb.ok("app", &["memory", "on", "history"]);
-    let said = kb.ok("work", &["memory", "save-to", "Work"]);
+    let said = kb.ok("code", &["memory", "save-to", "Work"]);
     assert!(
-        said.starts_with("Agents in ~/work now save to Work.\nNothing is on for Work yet"),
+        said.starts_with("Agents in ~/code now save to Work.\nNothing is on for Work yet"),
         "{said}"
     );
     kb.ends("a-1", "app");
-    kb.ends("a-2", "work/payments");
+    kb.ends("a-2", "code/payments");
     assert_eq!(
         (kb.records("Notes"), kb.records("Work")),
         (1, 0),
         "Work's history is off"
     );
-    kb.ok("work/payments", &["memory", "on", "history", "--yes"]);
-    kb.ends("a-3", "work/payments");
+    kb.ok("code/payments", &["memory", "on", "history", "--yes"]);
+    kb.ends("a-3", "code/payments");
     assert_eq!((kb.records("Notes"), kb.records("Work")), (1, 1));
-    assert!(kb.ok("work/payments", &["history"]).contains("work in work/payments"));
+    assert!(kb.ok("code/payments", &["history"]).contains("work in code/payments"));
     assert!(!kb.ok("app", &["history"]).contains("payments"));
     // Import goes by the same folders.
     let said = kb.ok("app", &["history", "import", "--yes"]);
@@ -184,7 +184,7 @@ fn agents_save_to_the_vault_of_their_folder() {
     );
 
     let status = kb.ok("app", &["memory"]);
-    assert!(status.contains("  ~/work -> Work\n"), "{status}");
+    assert!(status.contains("  ~/code -> Work\n"), "{status}");
     kb.ok("app", &["memory", "save-to", "none"]);
     kb.ends("a-4", "app");
     assert_eq!(kb.records("Notes"), 1);
