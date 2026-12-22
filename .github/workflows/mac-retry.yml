@@ -1,12 +1,13 @@
-name: Retry Mac tests GitHub didn't run
+name: Retry Mac jobs GitHub didn't run
 
 # GitHub is often short of Mac runners. A job that waits too long for one is
 # cancelled with "The job was not acquired by Runner of type hosted", before
-# any of it runs. This runs such jobs again, up to three more times. A job
-# that ran and failed is left as it is.
+# any of it runs. This runs such jobs again, up to three more times, for
+# the Mac tests and for Homebrew's install check. A job that ran and failed
+# is left as it is.
 on:
   workflow_run:
-    workflows: [Mac tests]
+    workflows: [Mac tests, Homebrew]
     types: [completed]
 
 permissions:
