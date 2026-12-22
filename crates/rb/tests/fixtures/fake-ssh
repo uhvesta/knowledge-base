@@ -2,7 +2,12 @@
 """A stand-in for ssh in the rb web --ssh tests: every host is this
 computer. `ssh ... host command` runs the command here, and
 `ssh -N -L 127.0.0.1:A:127.0.0.1:B host` forwards port A to port B."""
-import os, socket, sys, threading, time
+import os, signal, socket, sys, threading, time
+
+# Ctrl-C ends it at once, as it ends ssh. os._exit everywhere: the forward
+# has threads blocked in accept and recv, and leaving through Python's
+# shutdown waits on them.
+signal.signal(signal.SIGINT, lambda *_: os._exit(130))
 
 args = sys.argv[1:]
 log = os.environ.get("FAKE_SSH_LOG")
@@ -50,7 +55,7 @@ if "-N" in args:
     # ssh goes when the rb that started it goes.
     while os.getppid() == parent:
         time.sleep(0.2)
-    sys.exit(0)
+    os._exit(0)
 
 command = args[-1]
 if log:

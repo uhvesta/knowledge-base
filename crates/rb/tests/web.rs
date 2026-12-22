@@ -782,15 +782,20 @@ fn rb_web_over_ssh_forwards_a_port_and_keeps_it_up() {
         ],
     );
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    // Its own process group, as a command typed in a terminal has, so the
+    // test can press Ctrl-C on it and its ssh processes together.
+    use std::os::unix::process::CommandExt;
     let mut child = command
         .env("PATH", path)
         .env("SHELL", "/bin/sh")
         .env("FAKE_SSH_LOG", &logs)
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
+    let group = Group(child.id() as i32);
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
@@ -805,7 +810,7 @@ fn rb_web_over_ssh_forwards_a_port_and_keeps_it_up() {
     // forward and then the server are lost and brought back.
 
     let server = Server {
-        child: Some(child),
+        child: None,
         port: free,
         url,
         cookie: String::new(),
@@ -847,6 +852,59 @@ fn rb_web_over_ssh_forwards_a_port_and_keeps_it_up() {
         server.get("/api/review?r=widgets")["files"].as_array().unwrap().len(),
         3
     );
+
+    // Ctrl-C stops both: rb web on the host and the forward. Nothing it
+    // started is left running, holding the terminal's output open.
+    group.interrupt();
+    child.wait().unwrap();
+    group.wait_until_empty();
+}
+
+/// A process group that a test started. Dropping it stops whatever of the
+/// group is still running.
+#[cfg(unix)]
+struct Group(i32);
+
+#[cfg(unix)]
+impl Group {
+    /// Ctrl-C, as a terminal sends it: to every process in the group.
+    fn interrupt(&self) {
+        unsafe { libc::kill(-self.0, libc::SIGINT) };
+    }
+
+    fn empty(&self) -> bool {
+        unsafe { libc::kill(-self.0, 0) != 0 }
+    }
+
+    /// Waits up to ten seconds for the group to be gone, and fails naming
+    /// what's left.
+    fn wait_until_empty(&self) {
+        for _ in 0..100 {
+            if self.empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let ps = Command::new("ps")
+            .args(["-axo", "pid=,pgid=,command="])
+            .output()
+            .unwrap();
+        let left: Vec<String> = String::from_utf8_lossy(&ps.stdout)
+            .lines()
+            .filter(|line| line.split_whitespace().nth(1) == Some(&self.0.to_string()))
+            .map(str::to_string)
+            .collect();
+        panic!("still running ten seconds after Ctrl-C:\n{}", left.join("\n"));
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        if !self.empty() {
+            unsafe { libc::kill(-self.0, libc::SIGKILL) };
+        }
+    }
 }
 
 #[cfg(unix)]
