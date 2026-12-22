@@ -189,11 +189,18 @@ jobs:
         with:
           name: web-rb
           path: target/web-rb
+      # Downloads (toolchains, crates, musl's source) in a cache of their own,
+      # kept as long as MODULE.bazel and Cargo.lock stay the same, so a build
+      # doesn't fail when musl.libc.org or another site is down. The build
+      # cache below is large and saved every run, and GitHub drops old ones.
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cache/bazel-disk
-            ~/.cache/bazel-repo
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ hashFiles('Cargo.lock', 'MODULE.bazel', 'MODULE.bazel.lock', '.bazelversion') }}
+          restore-keys: bazel-repo-
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel-disk
           key: bazel-macos-${{ hashFiles('Cargo.lock', 'MODULE.bazel', '.bazelversion') }}-${{ github.run_id }}
           restore-keys: bazel-macos-
       - uses: actions/cache@v4

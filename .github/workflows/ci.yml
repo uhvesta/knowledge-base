@@ -135,11 +135,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      # Downloads (toolchains, crates, musl's source) in a cache of their own,
+      # kept as long as MODULE.bazel and Cargo.lock stay the same, so a build
+      # doesn't fail when musl.libc.org or another site is down. The build
+      # cache below is large and saved every run, and GitHub drops old ones.
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cache/bazel-disk
-            ~/.cache/bazel-repo
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ hashFiles('Cargo.lock', 'MODULE.bazel', 'MODULE.bazel.lock', '.bazelversion') }}
+          restore-keys: bazel-repo-
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel-disk
           key: bazel-linux-${{ hashFiles('Cargo.lock', 'MODULE.bazel', '.bazelversion') }}-${{ github.run_id }}
           restore-keys: bazel-linux-
       - name: Test kb, kb-core, kb-server and rb with Bazel's own toolchains
@@ -159,11 +166,18 @@ jobs:
         config: [macos_arm64, macos_x86_64]
     steps:
       - uses: actions/checkout@v5
+      # Downloads (toolchains, crates, musl's source) in a cache of their own,
+      # kept as long as MODULE.bazel and Cargo.lock stay the same, so a build
+      # doesn't fail when musl.libc.org or another site is down. The build
+      # cache below is large and saved every run, and GitHub drops old ones.
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cache/bazel-disk
-            ~/.cache/bazel-repo
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ hashFiles('Cargo.lock', 'MODULE.bazel', 'MODULE.bazel.lock', '.bazelversion') }}
+          restore-keys: bazel-repo-
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel-disk
           key: bazel-${{ matrix.config }}-${{ hashFiles('Cargo.lock', 'MODULE.bazel', '.bazelversion') }}-${{ github.run_id }}
           restore-keys: bazel-${{ matrix.config }}-
       - name: Build kb and the desktop app for the Mac, from Linux
