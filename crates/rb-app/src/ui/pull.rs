@@ -10,6 +10,7 @@ use similar::{ChangeTag, TextDiff};
 
 use super::{Workbench, ago, markdown};
 
+pub(super) mod comments;
 pub(super) mod files;
 pub(super) mod lists;
 pub(super) mod manage;
@@ -102,7 +103,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         return frame(workbench, page, state, &send);
     }
     let body: AnyElement = match state.view {
-        View::Pulls | View::Editor => lists::page(workbench, state, &send, &cx.entity().downgrade()),
+        View::Pulls | View::Editor | View::Comments => lists::page(workbench, state, &send, &cx.entity().downgrade()),
         _ => match (state.detail(), &row) {
             (Some(detail), Some(row)) => pull(workbench, state, detail, row, &send, cx),
             _ => div()

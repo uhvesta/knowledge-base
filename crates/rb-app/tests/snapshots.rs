@@ -796,6 +796,51 @@ fn screens() {
     screen.settle();
     screen.shoot(&mut snapshots, "pull-list-archived");
 
+    // Every conversation for a filter, grouped by review, in the order the
+    // link gives: one review folded, one conversation folded, one hunk
+    // showing more lines.
+    screen.send(Action::Navigate(rb_app::model::Route::parse(
+        "/pulls/comments?q=jira:&order=6,99,7",
+        "",
+    )));
+    screen.until("the comments", |window, _| {
+        window.try_find("comments-review-7").is_some()
+    });
+    screen.send(Action::FoldReview(6));
+    screen.send(Action::FoldThread(7, 2));
+    screen.send(Action::MoreLines(7, 1, false));
+    for _ in 0..200 {
+        if screen.state(|s| s.more_lines.get(&(7, 1)).is_some_and(|m| m.2.is_some())) {
+            break;
+        }
+        screen.settle();
+    }
+    assert!(screen.state(|s| s.more_lines.get(&(7, 1)).is_some_and(|m| m.2.is_some())));
+    screen.shoot(&mut snapshots, "pull-comments");
+    // A reply in place, with the rest folded.
+    screen.send(Action::FoldThread(7, 1));
+    screen.send(Action::ReplyIn(Some((7, 3))));
+    screen.send(Action::ReplyInText("It doesn't: scan stops at symlinks.".into()));
+    screen.until("the reply box", |window, _| window.try_find("reply-send-7-3").is_some());
+    screen
+        .cx
+        .update(|cx| workbench.read(cx).pull_scroll().scroll_to_bottom());
+    screen.shoot(&mut snapshots, "pull-comments-reply");
+    screen.send(Action::ReplyIn(None));
+    screen.cx.update(|cx| {
+        workbench
+            .read(cx)
+            .pull_scroll()
+            .set_offset(gpui_kit::point(px(0.), px(0.)))
+    });
+    // The list of reviews takes an order too.
+    screen.send(Action::Navigate(rb_app::model::Route::parse(
+        "/pulls?q=is:open+is:external&order=8,5",
+        "",
+    )));
+    screen.until("the ordered list", |window, _| window.try_find("order-note").is_some());
+    screen.shoot(&mut snapshots, "pull-list-order");
+
     // An external review: its comments wait as Pending until Finish your
     // review posts them, and closing asks first.
     screen.send(Action::OpenPull("sync-41".into()));

@@ -76,7 +76,7 @@ pub(crate) fn pending(text: impl Into<SharedString>) -> impl IntoElement {
 fn list_kind(state: &State, row: Option<&ReviewRow>) -> Option<Kind> {
     match state.view {
         View::Editor => None,
-        View::Pulls => Query::parse(&state.pulls_filter()).kind(),
+        View::Pulls | View::Comments => Query::parse(&state.pulls_filter()).kind(),
         _ => row.map(|r| if r.external() { Kind::External } else { Kind::Own }),
     }
 }
@@ -243,7 +243,7 @@ pub(crate) fn crumb(state: &State, row: Option<&ReviewRow>, send: &Send, me: &We
             .cursor_pointer()
             .hover(|s| s.bg(ink(CONTROL_HOVER)))
     };
-    if state.view == View::Pulls {
+    if matches!(state.view, View::Pulls | View::Comments) {
         let open = state.pulls_menu == Some(PullsMenu::Repos);
         let shown = match &state.pulls_repo {
             Some(repo) => {
@@ -373,7 +373,26 @@ pub(crate) fn page(workbench: &Workbench, state: &State, send: &Send, me: &WeakE
         }
         _ => "Nothing matches this search. Try fewer words, or clear it.",
     };
-    div()
+    let on_comments = state.view == View::Comments;
+    let top = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(super::comments::switch(state, send))
+        .child(search(workbench, state, send, me))
+        .map(|d| {
+            if on_comments {
+                d.child(button(
+                    "copy-list-link",
+                    "Copy link",
+                    Some("link"),
+                    send(copy_list_link(state)),
+                ))
+            } else {
+                d.child(new_review(workbench, state, send, me))
+            }
+        });
+    let frame = div()
         .w_full()
         .max_w(px(1280.))
         .mx_auto()
@@ -382,13 +401,17 @@ pub(crate) fn page(workbench: &Workbench, state: &State, send: &Send, me: &WeakE
         .flex()
         .flex_col()
         .gap(px(16.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(search(workbench, state, send, me))
-                .child(new_review(workbench, state, send, me)),
+        .child(top);
+    if on_comments {
+        return frame
+            .child(super::comments::body(workbench, state, send))
+            .into_any_element();
+    }
+    frame
+        .children(
+            state
+                .pulls_order_note()
+                .map(|(placed, skipped, unread)| super::comments::order_note(&placed, &skipped, unread, send)),
         )
         .child(
             div()
@@ -872,4 +895,23 @@ fn pull_row(i: usize, r: &ReviewRow, all_repos: bool, send: &Send) -> impl IntoE
                     .child(r.comments.to_string()),
             )
         })
+}
+
+/// Copies the list's address, as rb web serves it.
+fn copy_list_link(state: &State) -> Action {
+    let origin = state
+        .reviews_all()
+        .iter()
+        .find_map(|r| r.link.clone())
+        .and_then(|link| {
+            let start = link.find("://")? + 3;
+            let end = link[start..].find('/').map_or(link.len(), |i| start + i);
+            Some(link[..end].to_string())
+        })
+        .unwrap_or_else(|| "http://localhost:7420".to_string());
+    let link = format!("{origin}{}", state.route().address());
+    Action::Copy {
+        notice: format!("Copied {link}."),
+        text: link,
+    }
 }

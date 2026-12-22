@@ -875,6 +875,27 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
         return match (request.method.as_str(), path) {
             ("GET", "/api/reviews") => reviews(shared),
             ("GET", "/api/review") => one_review(shared, param(request, "r")?),
+            ("GET", "/api/comments") => {
+                let state = shared.store().load()?;
+                let page = crate::conversations::page(
+                    &state,
+                    request.param("q").unwrap_or(""),
+                    request.param("order").unwrap_or(""),
+                );
+                Ok(Response::json(&page))
+            }
+            ("GET", "/api/hunk") => {
+                let state = shared.store().load()?;
+                let i = index(&state, param(request, "r")?)?;
+                let number = |name: &str| request.param(name).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+                let id: u64 = param(request, "id")?
+                    .parse()
+                    .map_err(|_| Error::new("Give id as a number."))?;
+                match crate::conversations::hunk(&state.reviews[i], id, number("above"), number("below")) {
+                    Some(hunk) => Ok(Response::json(&hunk)),
+                    None => Ok(Response::error(404, "No such comment.")),
+                }
+            }
             ("GET", "/api/prompt") => prompt(shared, param(request, "r")?),
             ("GET", "/api/self-review") => self_review(shared, param(request, "r")?),
             ("GET", "/api/file") => file(shared, request),

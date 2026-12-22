@@ -964,3 +964,82 @@ fn addresses_name_a_repository_and_a_filter() {
     assert_eq!(one.address(), "/acme/api/pull/7/files");
     assert_eq!(Route::parse("/pulls", "").address(), "/pulls");
 }
+
+#[test]
+fn the_comments_view_groups_conversations_by_review_in_the_links_order() {
+    use rb_app::model::{Route, View};
+    let (fake, mut store) = open();
+    store.send(
+        Action::Navigate(Route::parse("/pulls/comments?q=jira:&order=6,99,7,six", "")),
+        |s| assert_eq!(s.view, View::Comments),
+    );
+    store.receive_matching("CommentsLoaded", |a| matches!(a, Action::CommentsLoaded(Ok(_))), |_| {});
+    let page = store.state().comments.clone().unwrap().unwrap();
+    let order: Vec<u64> = page.reviews.iter().map(|r| r.number).collect();
+    // #6 and #7 as the link asks, then the rest; 99 isn't there, and "six"
+    // isn't a number, and neither hides anything.
+    assert_eq!(order, vec![6, 7, 8]);
+    assert_eq!(page.order.skipped, vec![99]);
+    assert_eq!(page.order.unread, 1);
+    assert_eq!(store.state().route().address(), "/pulls/comments?q=jira:&order=6,99,7");
+    // Unresolved ones, each with its hunk.
+    let sync = &page.reviews[1];
+    assert_eq!(sync.conversations.len(), 3, "the resolved one is left out");
+    let first = &sync.conversations[0];
+    assert!(first.hunk.in_diff && first.hunk.lines.iter().any(|l| l.kind == "+"));
+    assert!(page.reviews[0].conversations.iter().all(|c| c.pending));
+    // More lines below a hunk, from rb web.
+    let before = first.hunk.lines.len();
+    assert!(first.hunk.below > 0);
+    store.send(Action::MoreLines(7, first.comment.id, false), |_| {});
+    store.receive_matching("HunkLoaded", |a| matches!(a, Action::HunkLoaded(_, _, Ok(_))), |_| {});
+    let more = store.state().more_lines[&(7, first.comment.id)].2.clone().unwrap();
+    assert!(more.lines.len() > before && more.below < first.hunk.below, "{more:?}");
+    // Folding.
+    store.send(Action::FoldAll(false), |s| assert_eq!(s.comments_folded.len(), 3));
+    store.send(Action::FoldReview(7), |s| assert!(!s.comments_folded.contains(&7)));
+    store.send(Action::FoldThread(7, 1), |s| {
+        assert!(s.threads_folded.contains(&(7, 1)))
+    });
+    store.send(Action::FoldAll(true), |s| {
+        assert!(s.comments_folded.is_empty() && s.threads_folded.is_empty())
+    });
+    // A reply and a resolve, in place.
+    store.send(Action::ReplyIn(Some((7, 3))), |_| {});
+    store.send(Action::ReplyInText("It doesn't.".into()), |_| {});
+    store.send(Action::SendReplyIn, |s| assert_eq!(s.reply_in, None));
+    store.receive_matching("ChangedIn", |a| matches!(a, Action::ChangedIn(Ok(_))), |_| {});
+    store.receive_matching("CommentsLoaded", |a| matches!(a, Action::CommentsLoaded(Ok(_))), |_| {});
+    store.send(Action::ResolveIn(7, 3, true), |_| {});
+    store.receive_matching("ChangedIn", |a| matches!(a, Action::ChangedIn(Ok(_))), |_| {});
+    store.receive_matching("CommentsLoaded", |a| matches!(a, Action::CommentsLoaded(Ok(_))), |_| {});
+    let page = store.state().comments.clone().unwrap().unwrap();
+    let sync = page.reviews.iter().find(|r| r.number == 7).unwrap();
+    assert_eq!(sync.conversations.len(), 2, "the resolved one leaves the list");
+    assert!(fake.calls().contains(&"POST /api/reply".to_string()));
+    assert!(fake.calls().contains(&"POST /api/resolve".to_string()));
+    // The usual order drops the link's.
+    store.send(Action::UsualOrder, |s| assert_eq!(s.pulls_order, None));
+    store.receive_matching("CommentsLoaded", |a| matches!(a, Action::CommentsLoaded(Ok(_))), |_| {});
+    // Resolved ones, and back to the reviews.
+    store.send(Action::PullsQuery("jira: is:resolved".into()), |_| {});
+    store.receive_matching("CommentsLoaded", |a| matches!(a, Action::CommentsLoaded(Ok(_))), |_| {});
+    let page = store.state().comments.clone().unwrap().unwrap();
+    assert_eq!(page.reviews.iter().map(|r| r.conversations.len()).sum::<usize>(), 2);
+    store.send(Action::ShowComments(false), |s| assert_eq!(s.view, View::Pulls));
+}
+
+#[test]
+fn the_list_of_reviews_takes_an_order_too() {
+    use rb_app::model::Route;
+    let (_, mut store) = open();
+    store.send(
+        Action::Navigate(Route::parse("/pulls?q=is:open+is:external&order=8,5", "")),
+        |_| {},
+    );
+    assert_eq!(shown(&store), ["partner-export", "sync-41"]);
+    let (placed, skipped, unread) = store.state().pulls_order_note().unwrap();
+    assert_eq!((placed, skipped, unread), (vec![8], vec![5], 0));
+    store.send(Action::UsualOrder, |_| {});
+    assert_eq!(shown(&store), ["sync-41", "partner-export"]);
+}

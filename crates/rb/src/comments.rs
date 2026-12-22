@@ -452,7 +452,7 @@ fn place(comment: &Comment, lines: &[String]) -> (u32, bool) {
     }
 }
 
-fn file_lines(review: &Review, path: &str, side: Side) -> Result<Vec<String>, Error> {
+pub(crate) fn file_lines(review: &Review, path: &str, side: Side) -> Result<Vec<String>, Error> {
     let bytes = match side {
         Side::Base => review::base_file(review, path)?,
         Side::Head => {

@@ -30,6 +30,8 @@ rb link                                 # the review's link in rb web, like http
 rb link 7 --file src/sync.rs --line 9   # a link to one line of one file
 rb link 7 8 9                           # one link to a list of several reviews
 rb link --filter "is:external jira:SYNC-412"   # one link to every review a filter keeps
+rb --json comments jira:SYNC-412        # every open conversation in those reviews, with its diff hunk
+rb link --comments --filter jira:SYNC-412 --order 12,11   # one link to those conversations, reviews in your order
 rb tag 7 jira:SYNC-412 kb:"Rate limiting"   # tag a review: any key:value; case doesn't matter
 rb --json ls is:external jira:SYNC-412  # reviews a filter keeps, as rb web's search bar takes it
 rb stack view 7                         # the stack a review is in, bottom to top
@@ -76,7 +78,11 @@ Tag reviews with what they're about, such as `jira:SYNC-412` or `kb:<note
 name>`, so the user can filter by it; pass your session so they see who
 tagged it. Filters: `is:open`, `is:closed`, `is:archived`, `is:self`,
 `is:external`, `is:pending`, `repo:owner/name`, `number:7,8`, `session:ID`,
-any `key:value` tag, or a bare word.
+any `key:value` tag, or a bare word. `rb comments FILTER` and its link
+(`rb link --comments`) also take `is:resolved`, `is:pending`, `is:posted`,
+`is:self-review`, `author:`, `session:` and `path:` for the conversations.
+`--order 12,11,9` on either link puts those reviews first, in that order;
+a wrong entry is skipped, never an error, so the user still sees everything.
 
 ## Tag your work (strongly encouraged)
 

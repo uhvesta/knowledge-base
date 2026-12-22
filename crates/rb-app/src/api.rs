@@ -52,6 +52,92 @@ pub struct ReviewRow {
     pub stack: Option<StackRow>,
 }
 
+/// Every conversation a filter keeps, grouped by review: rb web's
+/// `/api/comments`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct CommentsPage {
+    pub query: String,
+    pub reviews: Vec<CommentsReview>,
+    pub counts: CommentCounts,
+    pub order: OrderNote,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct CommentCounts {
+    pub unresolved: usize,
+    pub pending: usize,
+    pub resolved: usize,
+}
+
+/// What an order in the address did.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct OrderNote {
+    /// The address had one.
+    pub asked: bool,
+    /// How many reviews it placed.
+    pub placed: usize,
+    /// Numbers it named that aren't in the list.
+    pub skipped: Vec<u64>,
+    /// Words in it that weren't review numbers.
+    pub unread: usize,
+}
+
+/// A review in the comments view, with its conversations.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct CommentsReview {
+    pub name: String,
+    pub number: u64,
+    pub title: Option<String>,
+    pub repo: Option<String>,
+    pub pr: Option<u64>,
+    pub slug: String,
+    pub kind: String,
+    pub status: String,
+    pub tags: Vec<TagRow>,
+    pub stack: Option<StackRow>,
+    pub conversations: Vec<Conversation>,
+}
+
+/// A conversation with its diff hunk.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Conversation {
+    #[serde(flatten)]
+    pub comment: Comment,
+    #[serde(default)]
+    pub pending: bool,
+    #[serde(default)]
+    pub hunk: Hunk,
+}
+
+/// The lines of a diff around a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Hunk {
+    /// `@@ -10,9 +10,14 @@ …`, or the lines it shows, outside the diff.
+    pub header: String,
+    pub lines: Vec<HunkLine>,
+    /// Lines of the file hidden above it, and below.
+    pub above: u32,
+    pub below: u32,
+    /// It's a change; otherwise lines of a file around a comment off the
+    /// diff.
+    pub in_diff: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct HunkLine {
+    /// " ", "+" or "-".
+    pub kind: String,
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+    pub text: String,
+}
+
 /// A tag on a review.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
@@ -824,6 +910,19 @@ impl Api {
 
     /// Adds a review from a pull request's address or number, or a folder
     /// on this computer, to one list or the other.
+    /// Every conversation a filter keeps, with the reviews in an order.
+    pub fn comments(&self, query: &str, order: &str) -> Reply<CommentsPage> {
+        self.get(format!("/api/comments?q={}&order={}", encode(query), encode(order)))
+    }
+
+    /// A conversation's hunk with more lines above and below it.
+    pub fn hunk(&self, review: &str, id: u64, above: u32, below: u32) -> Reply<Hunk> {
+        self.get(format!(
+            "/api/hunk?r={}&id={id}&above={above}&below={below}",
+            encode(review)
+        ))
+    }
+
     pub fn add_review(&self, target: &str, kind: &str) -> Reply<Value> {
         let body = json!({ "target": target, "kind": kind });
         let reply = self.transport.post(

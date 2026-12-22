@@ -7,6 +7,7 @@
 
 mod comments;
 mod context;
+mod conversations;
 mod full;
 mod git;
 mod github;
@@ -220,6 +221,14 @@ enum Command {
         /// With --filter, keep to one repository: owner/name, or local/folder.
         #[arg(long, value_name = "OWNER/NAME")]
         repo: Option<String>,
+        /// A link to every conversation in those reviews, as one list,
+        /// instead of the reviews.
+        #[arg(long, conflicts_with = "file")]
+        comments: bool,
+        /// Put the list's reviews in this order: their numbers or names,
+        /// such as 12,11,9. Reviews it leaves out follow in the usual order.
+        #[arg(long, value_name = "REVIEWS", conflicts_with = "file")]
+        order: Option<String>,
         /// A file in the review.
         #[arg(long)]
         file: Option<String>,
@@ -330,8 +339,18 @@ enum Command {
         #[arg(long, value_name = "REVIEW", global = true)]
         r#in: Option<String>,
     },
-    /// List the review's comments that aren't resolved.
+    /// List the review's comments that aren't resolved. With a filter,
+    /// every conversation in the reviews it keeps instead, as one list
+    /// grouped by review: it takes rb ls's words, and is:resolved,
+    /// is:pending, is:posted, is:self-review, author:, session: and path:
+    /// for the conversations themselves.
     Comments {
+        /// A filter, such as jira:SYNC-412 or is:external is:pending.
+        filter: Vec<String>,
+        /// With a filter, put the reviews in this order: their numbers or
+        /// names, such as 12,11,9. Ones it leaves out follow.
+        #[arg(long, value_name = "REVIEWS")]
+        order: Option<String>,
         /// Include resolved ones.
         #[arg(long)]
         all: bool,
@@ -909,10 +928,21 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             reviews,
             filter,
             repo,
+            comments,
+            order,
             file,
             line,
         } => {
-            if filter.is_some() || reviews.len() > 1 || (repo.is_some() && reviews.is_empty()) {
+            let (order, unknown) = lists::order_numbers(&state, &order.into_iter().collect::<Vec<_>>());
+            for word in unknown {
+                eprintln!("rb: left {word} out of the order: there's no such review.");
+            }
+            if filter.is_some()
+                || reviews.len() > 1
+                || (repo.is_some() && reviews.is_empty())
+                || comments
+                || !order.is_empty()
+            {
                 let mut query = filter.unwrap_or_default();
                 if reviews.len() > 1 {
                     let numbers: Vec<String> = reviews
@@ -921,12 +951,23 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                         .collect::<Result<_, _>>()?;
                     query = format!("number:{} {query}", numbers.join(","));
                 }
-                let parsed = rb_query::Query::parse(&query);
-                if parsed.status().is_none() {
-                    query = format!("is:open {query}");
-                }
-                let query = rb_query::Query::parse(&query).to_string();
-                let link = review::list_link(repo.as_deref(), &query);
+                let query = if comments {
+                    let mut query = query.trim().to_string();
+                    if !query.split_whitespace().any(|w| {
+                        let w = w.to_ascii_lowercase();
+                        w == "is:resolved" || w == "is:unresolved"
+                    }) {
+                        query = format!("{query} is:unresolved");
+                    }
+                    query.trim().to_string()
+                } else {
+                    let parsed = rb_query::Query::parse(&query);
+                    if parsed.status().is_none() {
+                        query = format!("is:open {query}");
+                    }
+                    rb_query::Query::parse(&query).to_string()
+                };
+                let link = review::order_link(repo.as_deref(), &query, &order, comments);
                 let count = lists::filter(&state, &query)
                     .into_iter()
                     .filter(|i| {
@@ -1142,6 +1183,14 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                 say(pretty(&json!({ "id": id })));
             } else {
                 say(format!("Replied to comment {id}."));
+            }
+        }
+        Command::Comments { filter, order, .. } if !filter.is_empty() || order.is_some() => {
+            let page = conversations::page(&state, &filter.join(" "), order.as_deref().unwrap_or(""));
+            if json {
+                say(pretty(&page));
+            } else {
+                say(conversations::text(&page).trim_end().to_string());
             }
         }
         Command::Comments { prompt: true, r#in, .. } | Command::Pull { r#in } => {

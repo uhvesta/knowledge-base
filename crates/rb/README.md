@@ -89,6 +89,8 @@ cd "$(rb path 7)"             # review 7; owner/repo#12 is GitHub's pull request
 rb link 7                     # http://localhost:7420/owner/repo/pull/7
 rb link 7 --file src/sync.rs --line 9   # .../pull/7/files#src/sync.rs:9
 rb link --filter "is:external jira:SYNC-412"   # a link to a filtered list
+rb comments jira:SYNC-412     # every conversation in those reviews, by review
+rb link --comments --filter jira:SYNC-412 --order 12,11   # a link to that, in an order
 
 rb ls is:external jira:SYNC-412   # filter as rb web's search bar does
 rb tag 7 jira:SYNC-412        # tag a review; rb tag 7 --rm jira: takes it off
@@ -157,7 +159,23 @@ read like GitHub's search: `is:open`, `is:closed`, `is:archived`,
 out. rb web's addresses carry them: `/pulls?q=is:open+jira:SYNC-412` for
 every repository, `/owner/repo/pulls` for one, `/owner/repo/pull/7` for a
 review; a folder with no GitHub remote is `local/<folder>`, and `/pull/7`
-still works. It clones over HTTPS unless you're in a checkout of the
+still works.
+
+The Comments view, beside the list of reviews, shows every conversation in
+the reviews a filter keeps as one list: grouped by review, each with its
+whole diff hunk, folding by review or by conversation, with more lines
+above and below on a click, and reply and resolve in place. It shows
+unresolved ones unless the filter says `is:resolved`, and reads
+`is:pending`, `is:posted`, `is:self-review`, `author:`, `session:` and
+`path:` about the conversations themselves. Its address is
+`/pulls/comments?q=…`, and `rb comments FILTER` prints the same list.
+Either list takes `&order=12,11,9`: rb's review numbers, unique across
+repositories, first to last. An order only sorts: numbers that aren't in
+the list are skipped and named on the page, words that aren't numbers are
+ignored, a number given twice keeps its first place, reviews it leaves out
+follow in the usual order, and only its first 500 count.
+
+It clones over HTTPS unless you're in a checkout of the
 repository, when it uses that checkout's `origin`; `--remote` names any
 other address, such as an SSH one. Every git step is your own `git`, with
 your credentials.

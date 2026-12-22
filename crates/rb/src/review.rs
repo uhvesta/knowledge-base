@@ -764,9 +764,9 @@ pub fn link_for(review: &Review, file: Option<(&str, Option<u32>)>) -> String {
     page(&format!("/{}/pull/{}", review.slug(), review.number), file)
 }
 
-/// A list's link: every repository's reviews, or one's, with a filter.
-pub fn list_link(repo: Option<&str>, query: &str) -> String {
-    format!("{}{}", web_base(), rb_query::list_address(repo, query))
+/// The link to a list, or to its comments, with the reviews in an order.
+pub fn order_link(repo: Option<&str>, query: &str, order: &[u64], comments: bool) -> String {
+    format!("{}{}", web_base(), rb_query::address(repo, query, order, comments))
 }
 
 /// Where rb web is, as the person opens it: `RB_WEB_URL`, or

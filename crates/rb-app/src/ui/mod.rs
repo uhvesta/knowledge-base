@@ -255,6 +255,10 @@ pub struct Workbench {
     new_review_input: Entity<InputState>,
     /// Finish your review's summary.
     finish_input: Entity<TextareaState>,
+    /// A reply written in the comments view.
+    reply_in_input: Entity<TextareaState>,
+    /// The conversation it was last for.
+    reply_in_for: Option<(u64, u64)>,
     /// The list's menu a press outside it just closed, and where.
     pulls_menu_closed: std::cell::Cell<Option<(crate::model::PullsMenu, Point<Pixels>)>>,
     /// Whether the tag box and Finish your review showed when last drawn,
@@ -396,6 +400,15 @@ impl Workbench {
                 }
             }),
         );
+        let reply_in_input = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).placeholder("Reply"));
+        subscriptions.push(
+            cx.subscribe_in(&reply_in_input, window, |this, input, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    let text = input.read(cx).value().to_string();
+                    this.send(Action::ReplyInText(text), cx);
+                }
+            }),
+        );
         store.send(Action::Load);
         let files_scrolled = std::rc::Rc::new(std::cell::Cell::new(false));
         let focus = cx.focus_handle();
@@ -440,6 +453,8 @@ impl Workbench {
             tag_input,
             new_review_input,
             finish_input,
+            reply_in_input,
+            reply_in_for: None,
             pulls_menu_closed: Default::default(),
             tag_shown: false,
             finish_shown: false,
@@ -704,6 +719,16 @@ impl Workbench {
         {
             let body = body.clone();
             self.finish_input.update(cx, |f, cx| f.set_value(body, window, cx));
+        }
+        let reply = self.read(|s| s.reply_in.as_ref().map(|(n, id, _)| (*n, *id)));
+        if reply != self.reply_in_for {
+            self.reply_in_for = reply;
+            if reply.is_some() {
+                self.reply_in_input.update(cx, |f, cx| {
+                    f.set_value("", window, cx);
+                    f.focus(window, cx);
+                });
+            }
         }
         if finish.is_some() != self.finish_shown {
             self.finish_shown = finish.is_some();

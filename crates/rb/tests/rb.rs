@@ -943,6 +943,35 @@ fn external_reviews_are_tagged_stacked_posted_closed_and_archived_through_gh() {
         "http://localhost:7420/pulls?q=is:open+number:1,2"
     );
 
+    // Every conversation for a filter, grouped by review, each with its
+    // diff hunk, in an order that skips what it can't use.
+    let page: Value = serde_json::from_str(&ok(&["comments", "jira:SYNC-1", "--order", "2,1", "--json"])).unwrap();
+    let listed = page["reviews"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "only #1 has conversations: {page}");
+    assert_eq!(listed[0]["number"], 1);
+    assert_eq!(page["order"]["skipped"], json!([2]), "#2 has none, so it's skipped");
+    let talks = listed[0]["conversations"].as_array().unwrap();
+    assert_eq!(talks.len(), 2);
+    let on_diff = talks.iter().find(|c| c["path"] == "change.txt").unwrap();
+    assert_eq!(on_diff["hunk"]["in_diff"], true);
+    assert!(
+        on_diff["hunk"]["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["kind"] == "+" && l["text"] == "and more"),
+        "{on_diff}"
+    );
+    let off = talks.iter().find(|c| c["path"] == "keep.txt").unwrap();
+    assert_eq!(off["hunk"]["in_diff"], false);
+    let by_path: Value = serde_json::from_str(&ok(&["comments", "jira:SYNC-1", "path:keep", "--json"])).unwrap();
+    assert_eq!(by_path["reviews"][0]["conversations"].as_array().unwrap().len(), 1);
+    assert!(ok(&["comments", "jira:SYNC-1"]).contains("change.txt:2"));
+    assert_eq!(
+        ok(&["link", "--comments", "--filter", "jira:SYNC-1", "--order", "1,2"]).trim(),
+        "http://localhost:7420/pulls/comments?q=jira:SYNC-1+is:unresolved&order=1,2"
+    );
+
     // Closing a pull request closes it on GitHub; archiving is rb's alone.
     assert!(ok(&["close", "1"]).contains("Closed acme/widgets#9 on GitHub"));
     assert!(

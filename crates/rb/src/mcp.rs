@@ -276,7 +276,14 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             };
             let filter = text(args, "filter");
             let repo = text(args, "repo");
-            if filter.is_some() || !several.is_empty() || (repo.is_some() && text(args, "review").is_none()) {
+            let comments = args.get("comments").and_then(Value::as_bool).unwrap_or(false);
+            let (order, unknown) = crate::lists::order_numbers(&state, &order_words(args));
+            if filter.is_some()
+                || !several.is_empty()
+                || (repo.is_some() && text(args, "review").is_none())
+                || comments
+                || !order.is_empty()
+            {
                 let mut query = filter.unwrap_or_default();
                 if !several.is_empty() {
                     let numbers: Vec<String> = several
@@ -284,6 +291,32 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                         .map(|r| state.find(r).map(|i| state.reviews[i].number.to_string()))
                         .collect::<Result<_, _>>()?;
                     query = format!("number:{} {query}", numbers.join(","));
+                }
+                if comments {
+                    let said = query.split_whitespace().any(|w| {
+                        let w = w.to_ascii_lowercase();
+                        w == "is:resolved" || w == "is:unresolved"
+                    });
+                    if !said {
+                        query = format!("{} is:unresolved", query.trim());
+                    }
+                    let query = query.trim().to_string();
+                    let page = crate::conversations::page(&state, &query, "");
+                    let count: usize = page["reviews"]
+                        .as_array()
+                        .map(|r| {
+                            r.iter()
+                                .map(|r| r["conversations"].as_array().map_or(0, Vec::len))
+                                .sum()
+                        })
+                        .unwrap_or(0);
+                    return Ok(json!({
+                        "link": review::order_link(repo.as_deref(), &query, &order, true),
+                        "filter": query,
+                        "repo": repo,
+                        "conversations": count,
+                        "left_out_of_order": unknown,
+                    }));
                 }
                 if rb_query::Query::parse(&query).status().is_none() {
                     query = format!("is:open {query}");
@@ -296,9 +329,13 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                             .is_none_or(|r| state.reviews[*i].slug().eq_ignore_ascii_case(r))
                     })
                     .count();
-                return Ok(
-                    json!({ "link": review::list_link(repo.as_deref(), &query), "filter": query, "repo": repo, "reviews": count }),
-                );
+                return Ok(json!({
+                    "link": review::order_link(repo.as_deref(), &query, &order, false),
+                    "filter": query,
+                    "repo": repo,
+                    "reviews": count,
+                    "left_out_of_order": unknown,
+                }));
             }
             let i = state.find(&need(args, "review")?)?;
             let r = &state.reviews[i];
@@ -448,6 +485,14 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             store.save(&state)?;
             Ok(json!({ "removed": id }))
         }
+        "list_comments"
+            if text(args, "review").is_none() && (text(args, "filter").is_some() || args.get("order").is_some()) =>
+        {
+            let query = text(args, "filter").unwrap_or_default();
+            let (order, _) = crate::lists::order_numbers(&state, &order_words(args));
+            let order: Vec<String> = order.iter().map(u64::to_string).collect();
+            Ok(crate::conversations::page(&state, &query, &order.join(",")))
+        }
         "list_comments" => {
             let i = state.find(&need(args, "review")?)?;
             let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
@@ -585,7 +630,9 @@ fn tools() -> Value {
                 "line": { "type": "integer", "description": "A line in that file." },
                 "reviews": { "type": "array", "items": { "type": "string" }, "description": "Several reviews, for one link to a list of them." },
                 "filter": { "type": "string", "description": filter_help },
-                "repo": { "type": "string", "description": "Keep the list to one repository: owner/name, or local/folder." }
+                "repo": { "type": "string", "description": "Keep the list to one repository: owner/name, or local/folder." },
+                "comments": { "type": "boolean", "description": "A link to every conversation in those reviews as one list, grouped by review with each diff hunk, instead of the reviews." },
+                "order": { "type": "array", "items": { "type": ["integer", "string"] }, "description": "Put the list's reviews in this order, by number or name. Ones it leaves out follow in the usual order, and ones that aren't there are skipped, so a wrong entry never hides a review." }
             }},
             "annotations": { "readOnlyHint": true }
         },
@@ -702,10 +749,12 @@ fn tools() -> Value {
         {
             "name": "list_comments",
             "title": "Comments",
-            "description": "The review's comments with their replies, each on the line it's on now. Resolved ones only with all.",
-            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+            "description": "The review's comments with their replies, each on the line it's on now; resolved ones only with all. Or, with filter instead of review, every conversation in the reviews the filter keeps, such as jira:SYNC-412, grouped by review with each one's diff hunk: unresolved ones unless the filter says is:resolved. With a filter it also takes is:pending, is:posted, is:self-review, author:, session: and path: for the conversations. review_link with comments: true gives the person the same list.",
+            "inputSchema": { "type": "object", "properties": {
                 "review": review,
-                "all": { "type": "boolean", "description": "Include resolved comments." }
+                "all": { "type": "boolean", "description": "Include resolved comments." },
+                "filter": { "type": "string", "description": filter_help },
+                "order": { "type": "array", "items": { "type": ["integer", "string"] }, "description": "With filter, put the reviews in this order, by number or name. Ones it leaves out follow." }
             }},
             "annotations": { "readOnlyHint": true }
         },
@@ -757,4 +806,16 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": true }
         }
     ])
+}
+
+/// An order's words, from a list of numbers or names, or one string.
+fn order_words(args: &Value) -> Vec<String> {
+    match args.get("order") {
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+            .collect(),
+        Some(Value::String(one)) => vec![one.clone()],
+        _ => Vec::new(),
+    }
 }

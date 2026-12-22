@@ -79,6 +79,27 @@ pub fn filter(state: &State, query: &str) -> Vec<usize> {
         .collect()
 }
 
+/// An order of reviews as their numbers: each word a review's number or
+/// name. Words that name no review come back apart, since an order only
+/// sorts and a list's page skips them too.
+pub fn order_numbers(state: &State, words: &[String]) -> (Vec<u64>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut unknown = Vec::new();
+    for word in words
+        .iter()
+        .flat_map(|w| w.split([',', ' ']))
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+    {
+        match state.find(word.trim_start_matches('#')) {
+            Ok(i) if !out.contains(&state.reviews[i].number) => out.push(state.reviews[i].number),
+            Ok(_) => {}
+            Err(_) => unknown.push(word.to_string()),
+        }
+    }
+    (out, unknown)
+}
+
 /// Adds and takes off tags. A tag it has already, in any case, isn't added
 /// twice. Returns its tags after.
 pub fn tag(

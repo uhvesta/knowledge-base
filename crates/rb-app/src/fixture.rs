@@ -410,6 +410,25 @@ impl Fake {
                 }));
                 ok(json!({ "number": number, "name": name }))
             }
+            ("GET", "/api/comments") => {
+                let query = param("q").unwrap_or_default();
+                let order = param("order").unwrap_or_default();
+                ok(comments_page(&review, &query, &order))
+            }
+            ("GET", "/api/hunk") => {
+                let id: u64 = param("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let n = |k: &str| param(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+                match conversations_of(&review, param("r").as_deref().unwrap_or(""))
+                    .into_iter()
+                    .find(|c| c["id"] == id)
+                {
+                    Some(c) => ok(hunk(&review, &c, n("above"), n("below"))),
+                    None => Response {
+                        status: 404,
+                        body: json!({ "error": "No such comment." }).to_string().into_bytes(),
+                    },
+                }
+            }
             ("GET", "/api/self-review") => ok(json!({ "prompt": "Review your own change." })),
             ("POST", "/api/clear") => {
                 let paths: Vec<String> = body["paths"]
@@ -451,6 +470,158 @@ impl Transport for Fake {
         let response = self.answer("POST", &path, &body);
         Box::pin(async move { Ok(response) })
     }
+}
+
+/// A review's conversations in the comments view: sync-42's are the ones
+/// the page writes to; the others are fixed.
+fn conversations_of(review: &Review, name: &str) -> Vec<Value> {
+    match name {
+        "sync-42" => review.comments.clone(),
+        "sync-41" => vec![
+            json!({ "id": 21, "path": "src/sync.rs", "line": 14, "author": "jeff", "at": AT - 3600,
+                    "body": "Does `scan` follow symlinks into another drive? That could copy a whole disk." }),
+            json!({ "id": 22, "path": "src/retry.rs", "line": 11, "author": "Claude", "at": AT - 3000,
+                    "meta": session_a(),
+                    "body": "`left -= 1` before the sleep means the last try never waits. Fine, but worth a note." }),
+        ],
+        "partner-export" => vec![json!({ "id": 31, "path": "src/lib.rs", "line": 2, "author": "jeff",
+                    "at": AT - 7200, "body": "Keep this module private to the crate?", "posted": AT - 7000 })],
+        _ => Vec::new(),
+    }
+}
+
+/// What rb web's `/api/comments` answers, worked out over the fake's
+/// reviews with rb's own filter and order.
+fn comments_page(review: &Review, query: &str, order: &str) -> Value {
+    let filter = rb_query::Conversations::parse(query);
+    let both =
+        |resolved: bool| rb_query::Conversations::parse(&rb_query::Conversations::with_resolved(query, Some(resolved)));
+    let (open, done) = (both(false), both(true));
+    let mut counts = (0, 0, 0);
+    let mut groups: Vec<(u64, Value)> = Vec::new();
+    for row in &review.rows {
+        let parsed: crate::api::ReviewRow = serde_json::from_value(row.clone()).unwrap_or_default();
+        if review.removed.contains(&parsed.name) || !filter.reviews.matches(&parsed.item()) {
+            continue;
+        }
+        let mut shown = Vec::new();
+        for c in conversations_of(review, &parsed.name) {
+            let external = parsed.external() && !parsed.local;
+            let resolved = c["resolved"] == true;
+            let suggested = c["suggested"] == true;
+            let posted = !c["posted"].is_null();
+            let pending = external && !posted && !resolved && !suggested;
+            let mut people = vec![c["author"].as_str().unwrap_or_default()];
+            for r in c["replies"].as_array().into_iter().flatten() {
+                people.push(r["author"].as_str().unwrap_or_default());
+            }
+            let note = rb_query::Note {
+                path: c["path"].as_str().unwrap_or_default(),
+                people,
+                resolved,
+                posted,
+                pending,
+                self_review: suggested,
+                ..rb_query::Note::default()
+            };
+            if open.matches(&note) {
+                counts.0 += 1;
+                if pending {
+                    counts.1 += 1;
+                }
+            }
+            if done.matches(&note) {
+                counts.2 += 1;
+            }
+            if filter.matches(&note) {
+                let mut c = c.clone();
+                c["pending"] = json!(pending);
+                c["new"] = json!(fresh(&c));
+                c["hunk"] = hunk(review, &c, 0, 0);
+                shown.push(c);
+            }
+        }
+        if shown.is_empty() {
+            continue;
+        }
+        let mut about = row.clone();
+        about["conversations"] = Value::Array(shown);
+        groups.push((parsed.number, about));
+    }
+    let numbers: Vec<u64> = groups.iter().map(|(n, _)| *n).collect();
+    let (wanted, unread) = rb_query::parse_order(order);
+    let arranged = rb_query::arrange(&numbers, &wanted);
+    let mut slots: Vec<Option<Value>> = groups.into_iter().map(|(_, g)| Some(g)).collect();
+    let reviews: Vec<Value> = arranged.order.iter().filter_map(|i| slots[*i].take()).collect();
+    json!({
+        "query": query,
+        "reviews": reviews,
+        "counts": { "unresolved": counts.0, "pending": counts.1, "resolved": counts.2 },
+        "order": { "asked": !order.trim().is_empty(), "placed": arranged.placed,
+                   "skipped": arranged.skipped, "unread": unread },
+    })
+}
+
+/// A conversation's hunk from the fake's files, as rb web makes it: the
+/// change around its line with three lines either side, and more when
+/// asked.
+fn hunk(review: &Review, c: &Value, above: u32, below: u32) -> Value {
+    let path = c["path"].as_str().unwrap_or_default();
+    let line = c["line"].as_u64().unwrap_or(1) as u32;
+    let base = review.base.get(path).cloned().unwrap_or_default();
+    let head = review.head.get(path).cloned().unwrap_or_default();
+    let diff = similar::TextDiff::from_lines(&base, &head);
+    let (head_len, base_len) = (head.lines().count() as u32, base.lines().count() as u32);
+    for group in diff.grouped_ops((3 + above.max(below)) as usize) {
+        let mut lines: Vec<(char, Option<u32>, Option<u32>, String)> = Vec::new();
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                let kind = match change.tag() {
+                    similar::ChangeTag::Insert => '+',
+                    similar::ChangeTag::Delete => '-',
+                    similar::ChangeTag::Equal => ' ',
+                };
+                lines.push((
+                    kind,
+                    change.old_index().map(|i| i as u32 + 1),
+                    change.new_index().map(|i| i as u32 + 1),
+                    change.value().trim_end_matches('\n').to_string(),
+                ));
+            }
+        }
+        if !lines.iter().any(|l| l.2 == Some(line)) {
+            continue;
+        }
+        let first = lines.iter().position(|l| l.0 != ' ').unwrap_or(0);
+        let last = lines.iter().rposition(|l| l.0 != ' ').unwrap_or(0);
+        let from = first.saturating_sub((3 + above) as usize);
+        let to = (last + 1 + (3 + below) as usize).min(lines.len());
+        let lines = &lines[from..to];
+        let top_new = lines.iter().find_map(|l| l.2).unwrap_or(1);
+        let top_old = lines.iter().find_map(|l| l.1).unwrap_or(1);
+        let end_new = lines.iter().rev().find_map(|l| l.2).unwrap_or(top_new);
+        let end_old = lines.iter().rev().find_map(|l| l.1).unwrap_or(top_old);
+        let olds = lines.iter().filter(|l| l.1.is_some()).count();
+        let news = lines.iter().filter(|l| l.2.is_some()).count();
+        return json!({
+            "header": format!("@@ -{top_old},{olds} +{top_new},{news} @@"),
+            "lines": lines.iter().map(|l| json!({ "kind": l.0.to_string(), "old": l.1, "new": l.2, "text": l.3 })).collect::<Vec<_>>(),
+            "above": (top_new - 1).min(top_old.saturating_sub(1)),
+            "below": head_len.saturating_sub(end_new).min(base_len.saturating_sub(end_old)),
+            "in_diff": true,
+        });
+    }
+    let text: Vec<&str> = head.lines().collect();
+    let start = line.saturating_sub(3 + above).max(1);
+    let end = (line + 3 + below).min(text.len() as u32);
+    json!({
+        "header": format!("Lines {start} to {end}"),
+        "lines": (start..=end).filter_map(|n| Some(json!({ "kind": " ", "old": null, "new": n,
+                    "text": text.get(n as usize - 1)? }))).collect::<Vec<_>>(),
+        "above": start - 1,
+        "below": (text.len() as u32).saturating_sub(end),
+        "in_diff": false,
+    })
 }
 
 /// Every review the fake rb web lists: two stacked self reviews, external

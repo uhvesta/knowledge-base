@@ -11,6 +11,14 @@
 //! - A bare word matches titles, names, branches and tag values.
 //! - `-` before a word leaves out what it matches.
 //!
+//! The comments view reads a few more, about conversations rather than
+//! reviews: `is:unresolved` (its default), `is:resolved`, `is:pending`,
+//! `is:posted`, `is:self-review`, `author:`, `session:` and `path:`.
+//!
+//! A list's `order=` puts reviews in an order an agent chose, by their
+//! numbers. It only sorts, so nothing in it can hide a review: numbers it
+//! can't use are skipped and named, and reviews it leaves out follow.
+//!
 //! Keys and values ignore case everywhere: `Jira:sync-412` is
 //! `jira:SYNC-412`.
 
@@ -74,7 +82,7 @@ impl Status {
 }
 
 /// Keys rb reads itself, which a tag can't use.
-pub const RESERVED: [&str; 6] = ["is", "repo", "number", "author", "session", "sort"];
+pub const RESERVED: [&str; 7] = ["is", "repo", "number", "author", "session", "sort", "path"];
 
 /// What filters look at in a review.
 #[derive(Debug, Clone, Default)]
@@ -294,7 +302,8 @@ fn term(word: &str) -> Option<Term> {
         ),
         "author" => Term::Author(value),
         "session" => Term::Session(value),
-        "sort" => return None,
+        // Conversations' words: the comments view reads them.
+        "sort" | "path" => return None,
         _ => Term::Tag(key.to_string(), value),
     })
 }
@@ -611,6 +620,229 @@ pub fn query_of(search: &str) -> Option<String> {
         .map(decode)
 }
 
+/// A list's address with its filter and an order: `?q=…&order=12,11,9`.
+pub fn address(repo: Option<&str>, query: &str, order: &[u64], comments: bool) -> String {
+    let mut path = match repo {
+        Some(r) => format!("/{r}/pulls"),
+        None => "/pulls".to_string(),
+    };
+    if comments {
+        path.push_str("/comments");
+    }
+    let mut params = Vec::new();
+    let query = query.trim();
+    if !query.is_empty() {
+        params.push(format!("q={}", encode(query)));
+    }
+    if !order.is_empty() {
+        let numbers: Vec<String> = order.iter().map(u64::to_string).collect();
+        params.push(format!("order={}", numbers.join(",")));
+    }
+    if params.is_empty() {
+        path
+    } else {
+        format!("{path}?{}", params.join("&"))
+    }
+}
+
+/// An address's `order=`, as written.
+pub fn order_of(search: &str) -> Option<String> {
+    search
+        .trim_start_matches('?')
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("order="))
+        .map(decode)
+}
+
+/// The most numbers an order reads; the rest of its reviews follow in the
+/// usual order.
+pub const ORDER_LIMIT: usize = 500;
+
+/// An order as numbers, failing open: words that aren't review numbers are
+/// counted and dropped, a number written twice keeps its first place, and
+/// only the first [`ORDER_LIMIT`] count.
+pub fn parse_order(text: &str) -> (Vec<u64>, usize) {
+    let mut numbers = Vec::new();
+    let mut junk = 0;
+    for word in text
+        .split([',', ' ', '+', ';', '\n'])
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+    {
+        match word.trim_start_matches('#').parse::<u64>() {
+            Ok(n) if !numbers.contains(&n) => numbers.push(n),
+            Ok(_) => {}
+            Err(_) => junk += 1,
+        }
+    }
+    if numbers.len() > ORDER_LIMIT {
+        junk += numbers.len() - ORDER_LIMIT;
+        numbers.truncate(ORDER_LIMIT);
+    }
+    (numbers, junk)
+}
+
+/// What an order did to a list.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Arranged {
+    /// Indexes into the list, in their new order.
+    pub order: Vec<usize>,
+    /// Numbers the order named that the list doesn't have.
+    pub skipped: Vec<u64>,
+    /// How many of the list's reviews the order placed.
+    pub placed: usize,
+}
+
+/// Puts a list's reviews, by number, in an order: the ones it names first,
+/// in its order, then the rest as they were. Never drops one.
+pub fn arrange(numbers: &[u64], order: &[u64]) -> Arranged {
+    let mut out = Arranged::default();
+    for n in order {
+        match numbers.iter().position(|m| m == n) {
+            Some(i) if !out.order.contains(&i) => out.order.push(i),
+            Some(_) => {}
+            None => out.skipped.push(*n),
+        }
+    }
+    out.placed = out.order.len();
+    for i in 0..numbers.len() {
+        if !out.order.contains(&i) {
+            out.order.push(i);
+        }
+    }
+    out
+}
+
+/// What the comments view's filters look at in a conversation.
+#[derive(Debug, Clone, Default)]
+pub struct Note<'a> {
+    pub path: &'a str,
+    /// Who started it and who answered.
+    pub people: Vec<&'a str>,
+    pub sessions: Vec<&'a str>,
+    pub resolved: bool,
+    pub posted: bool,
+    /// Waiting to be posted with an external review.
+    pub pending: bool,
+    /// An agent's note on its own change.
+    pub self_review: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NoteTerm {
+    Resolved(bool),
+    Pending,
+    Posted,
+    SelfReview,
+    Author(String),
+    Session(String),
+    Path(String),
+}
+
+/// The comments view's filter: which reviews, and which of their
+/// conversations.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Conversations {
+    pub reviews: Query,
+    terms: Vec<(bool, NoteTerm)>,
+}
+
+impl Conversations {
+    pub fn parse(text: &str) -> Conversations {
+        let mut rest = Vec::new();
+        let mut terms = Vec::new();
+        for word in words(text) {
+            let (negated, bare) = match word.strip_prefix('-') {
+                Some(r) if !r.is_empty() => (true, r.to_string()),
+                _ => (false, word.clone()),
+            };
+            let term = split_tag(&bare).and_then(|(key, value)| {
+                let value = unquote(value);
+                match (key.to_ascii_lowercase().as_str(), value.to_ascii_lowercase().as_str()) {
+                    ("is", "resolved") => Some(NoteTerm::Resolved(true)),
+                    ("is", "unresolved") => Some(NoteTerm::Resolved(false)),
+                    ("is", "pending") => Some(NoteTerm::Pending),
+                    ("is", "posted") => Some(NoteTerm::Posted),
+                    ("is", "self-review") => Some(NoteTerm::SelfReview),
+                    ("author", _) if !value.is_empty() => Some(NoteTerm::Author(value)),
+                    ("session", _) if !value.is_empty() => Some(NoteTerm::Session(value)),
+                    ("path", _) if !value.is_empty() => Some(NoteTerm::Path(value)),
+                    _ => None,
+                }
+            });
+            match term {
+                Some(t) => terms.push((negated, t)),
+                None => rest.push(word),
+            }
+        }
+        Conversations {
+            reviews: Query::parse(&rest.join(" ")),
+            terms,
+        }
+    }
+
+    /// Whether it asks for resolved conversations, unresolved ones, or both.
+    /// Unresolved unless it says.
+    pub fn resolved(&self) -> Option<bool> {
+        let wanted: Vec<bool> = self
+            .terms
+            .iter()
+            .filter_map(|(n, t)| match t {
+                NoteTerm::Resolved(r) => Some(*r != *n),
+                _ => None,
+            })
+            .collect();
+        match wanted.as_slice() {
+            [] => Some(false),
+            [one] => Some(*one),
+            many if many.iter().all(|w| *w == many[0]) => Some(many[0]),
+            _ => None,
+        }
+    }
+
+    pub fn matches(&self, note: &Note) -> bool {
+        if let Some(r) = self.resolved()
+            && note.resolved != r
+        {
+            return false;
+        }
+        self.terms.iter().all(|(negated, term)| {
+            let holds = match term {
+                NoteTerm::Resolved(_) => return true,
+                NoteTerm::Pending => note.pending,
+                NoteTerm::Posted => note.posted,
+                NoteTerm::SelfReview => note.self_review,
+                NoteTerm::Author(a) => note.people.iter().any(|p| contains(p, a)),
+                NoteTerm::Session(s) => note.sessions.iter().any(|x| starts(x, s)),
+                NoteTerm::Path(p) => contains(note.path, p),
+            };
+            holds != *negated
+        })
+    }
+
+    /// The filter with its resolved word set: `is:resolved`,
+    /// `is:unresolved`, or neither for both.
+    pub fn with_resolved(text: &str, resolved: Option<bool>) -> String {
+        let mut kept: Vec<String> = words(text)
+            .into_iter()
+            .filter(|w| {
+                let w = w.trim_start_matches('-').to_ascii_lowercase();
+                w != "is:resolved" && w != "is:unresolved"
+            })
+            .collect();
+        match resolved {
+            Some(true) => kept.push("is:resolved".into()),
+            Some(false) => kept.push("is:unresolved".into()),
+            None => kept.push("is:resolved".into()),
+        }
+        if resolved.is_none() {
+            // Both: an explicit either-or reads as both.
+            kept.push("is:unresolved".into());
+        }
+        kept.join(" ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -704,5 +936,50 @@ mod tests {
     fn folders_without_github_are_local() {
         assert_eq!(slug(Some("acme/api"), "/x"), "acme/api");
         assert_eq!(slug(None, "/home/j/src/partner-export/"), "local/partner-export");
+    }
+
+    #[test]
+    fn an_order_fails_open() {
+        let (order, junk) = parse_order("12, 11,#9,9, 40, x, ");
+        assert_eq!(order, vec![12, 11, 9, 40]);
+        assert_eq!(junk, 1);
+        let arranged = arrange(&[9, 10, 11, 12], &order);
+        assert_eq!(arranged.order, vec![3, 2, 0, 1]);
+        assert_eq!(arranged.skipped, vec![40]);
+        assert_eq!(arranged.placed, 3);
+        // Nothing readable: the usual order.
+        assert_eq!(arrange(&[1, 2], &parse_order("nonsense").0).order, vec![0, 1]);
+        let long: Vec<String> = (1..=600).map(|n| n.to_string()).collect();
+        let (order, junk) = parse_order(&long.join(","));
+        assert_eq!((order.len(), junk), (ORDER_LIMIT, 100));
+        assert_eq!(order_of("?q=is:open&order=3,1").as_deref(), Some("3,1"));
+        assert_eq!(
+            address(Some("acme/api"), "jira:SYNC-412", &[12, 11], true),
+            "/acme/api/pulls/comments?q=jira:SYNC-412&order=12,11"
+        );
+    }
+
+    #[test]
+    fn conversations_filter_their_own_words() {
+        let c = Conversations::parse("jira:SYNC-412 is:pending author:ada path:src/");
+        assert_eq!(c.reviews, Query::parse("jira:SYNC-412"));
+        let note = Note {
+            path: "src/limit.rs",
+            people: vec!["Ada"],
+            pending: true,
+            ..Note::default()
+        };
+        assert!(c.matches(&note));
+        assert!(!c.matches(&Note {
+            resolved: true,
+            ..note.clone()
+        }));
+        assert!(Conversations::parse("is:resolved").matches(&Note {
+            resolved: true,
+            ..note.clone()
+        }));
+        let both = Conversations::with_resolved("jira:SYNC-412 is:unresolved", None);
+        assert_eq!(Conversations::parse(&both).resolved(), None);
+        assert!(!Conversations::parse("-path:src").matches(&note));
     }
 }

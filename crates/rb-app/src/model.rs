@@ -2,7 +2,7 @@
 //! and send actions; nothing here knows about GPUI, so it's tested with
 //! tca-rust's TestStore.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use tca::{Effect, Reducer};
@@ -24,6 +24,9 @@ pub enum View {
     Commits,
     /// Its files changed, at `/pull/7/files`.
     Files,
+    /// Every conversation in the reviews the list's filter keeps, grouped
+    /// by review, at `/pulls/comments`.
+    Comments,
 }
 
 /// A file's kind for the File filter menu: its extension, as GitHub
@@ -59,6 +62,8 @@ pub struct Route {
     pub repo: Option<String>,
     /// A list's filter, from `?q=`.
     pub query: Option<String>,
+    /// A list's order, from `?order=`: review numbers, first to last.
+    pub order: Option<String>,
 }
 
 impl Route {
@@ -68,9 +73,9 @@ impl Route {
     /// the editor.
     pub fn parse(path: &str, hash: &str) -> Route {
         // `/pulls?q=is:open`: the filter after the path.
-        let (path, query) = match path.split_once('?') {
-            Some((path, search)) => (path, rb_query::query_of(search)),
-            None => (path, None),
+        let (path, query, order) = match path.split_once('?') {
+            Some((path, search)) => (path, rb_query::query_of(search), rb_query::order_of(search)),
+            None => (path, None, None),
         };
         let parts: Vec<&str> = path.trim_matches('/').split('/').filter(|p| !p.is_empty()).collect();
         // `/acme/api/pulls` and `/acme/api/pull/7`: the same with the
@@ -91,6 +96,14 @@ impl Route {
                 view: View::Pulls,
                 repo,
                 query,
+                order,
+                ..Route::default()
+            },
+            ["pulls", "comments"] => Route {
+                view: View::Comments,
+                repo,
+                query,
+                order,
                 ..Route::default()
             },
             ["pull", n, ..] if n.parse::<u64>().is_ok() => Route {
@@ -105,6 +118,7 @@ impl Route {
                 line,
                 repo,
                 query: None,
+                order: None,
             },
             _ => Route::default(),
         }
@@ -120,7 +134,12 @@ impl Route {
         let mut address = match self.view {
             View::Editor if self.number.is_some() => format!("{at}/code"),
             View::Editor => "/".to_string(),
-            View::Pulls => rb_query::list_address(self.repo.as_deref(), self.query.as_deref().unwrap_or("")),
+            View::Pulls | View::Comments => rb_query::address(
+                self.repo.as_deref(),
+                self.query.as_deref().unwrap_or(""),
+                &rb_query::parse_order(self.order.as_deref().unwrap_or("")).0,
+                self.view == View::Comments,
+            ),
             View::Conversation => at,
             View::Commits => format!("{at}/commits"),
             View::Files => format!("{at}/files"),
@@ -426,6 +445,19 @@ pub struct State {
     pub finish: Option<Finish>,
     /// A step on GitHub or the stack, waiting for a yes.
     pub pull_confirm: Option<PullConfirm>,
+    /// The lists' order from the address: review numbers, first to last.
+    pub pulls_order: Option<String>,
+    /// The comments view's conversations, as last read.
+    pub comments: Option<Result<crate::api::CommentsPage, String>>,
+    /// Reviews folded in the comments view, by number.
+    pub comments_folded: HashSet<u64>,
+    /// Conversations folded there, by review number and comment.
+    pub threads_folded: HashSet<(u64, u64)>,
+    /// Conversations shown with more lines: above and below, and the hunk
+    /// read with them.
+    pub more_lines: HashMap<(u64, u64), (u32, u32, Option<crate::api::Hunk>)>,
+    /// A reply being written in the comments view: review, comment, text.
+    pub reply_in: Option<(u64, u64, String)>,
 }
 
 /// A menu over the list of reviews.
@@ -600,10 +632,37 @@ impl State {
             .collect()
     }
 
-    /// The reviews the list shows.
+    /// The reviews the list shows, in the address's order when it has one.
     pub fn pulls_shown(&self) -> Vec<&crate::api::ReviewRow> {
         let query = rb_query::Query::parse(&self.pulls_filter());
-        self.scoped().into_iter().filter(|r| query.matches(&r.item())).collect()
+        let shown: Vec<&crate::api::ReviewRow> =
+            self.scoped().into_iter().filter(|r| query.matches(&r.item())).collect();
+        match self.pulls_arranged(&shown) {
+            Some(arranged) => arranged.order.iter().map(|i| shown[*i]).collect(),
+            None => shown,
+        }
+    }
+
+    /// What the address's order does to a list, when it has one.
+    fn pulls_arranged(&self, shown: &[&crate::api::ReviewRow]) -> Option<rb_query::Arranged> {
+        let order = self.pulls_order.as_deref()?;
+        let numbers: Vec<u64> = shown.iter().map(|r| r.number).collect();
+        Some(rb_query::arrange(&numbers, &rb_query::parse_order(order).0))
+    }
+
+    /// The order the list of reviews is in, when the address gave one: the
+    /// numbers it placed, and those it skipped.
+    pub fn pulls_order_note(&self) -> Option<(Vec<u64>, Vec<u64>, usize)> {
+        let order = self.pulls_order.as_deref()?;
+        let query = rb_query::Query::parse(&self.pulls_filter());
+        let shown: Vec<&crate::api::ReviewRow> =
+            self.scoped().into_iter().filter(|r| query.matches(&r.item())).collect();
+        let arranged = self.pulls_arranged(&shown)?;
+        let placed = arranged.order[..arranged.placed]
+            .iter()
+            .map(|i| shown[*i].number)
+            .collect();
+        Some((placed, arranged.skipped, rb_query::parse_order(order).1))
     }
 
     /// The tabs' counts, open reviews of each list, and how many each place
@@ -657,11 +716,13 @@ impl State {
                 line: None,
                 repo,
                 query: None,
+                order: None,
             },
-            View::Pulls => Route {
-                view: View::Pulls,
+            View::Pulls | View::Comments => Route {
+                view: self.view,
                 repo: self.pulls_repo.clone(),
                 query: self.pulls_query.clone(),
+                order: self.pulls_order.clone(),
                 ..Route::default()
             },
             View::Editor => Route {
@@ -676,6 +737,7 @@ impl State {
                     line: self.at_file.as_ref().and_then(|(_, l)| *l),
                     repo,
                     query: None,
+                    order: None,
                 },
                 None => Route::default(),
             },
@@ -1015,6 +1077,28 @@ pub enum Action {
     StackMove(i32),
     /// A change rb web made, and what to say when it worked.
     Said(Result<serde_json::Value, String>, String),
+    /// The comments view, or back to the list of reviews.
+    ShowComments(bool),
+    CommentsLoaded(Result<crate::api::CommentsPage, String>),
+    /// Folds a review in the comments view, or opens it.
+    FoldReview(u64),
+    /// Folds a conversation there, or opens it.
+    FoldThread(u64, u64),
+    /// Opens every review and conversation there, or folds them all.
+    FoldAll(bool),
+    /// Shows more lines above a conversation's hunk, or below it.
+    MoreLines(u64, u64, bool),
+    HunkLoaded(u64, u64, Result<crate::api::Hunk, String>),
+    /// Drops the order the address gave.
+    UsualOrder,
+    /// Starts a reply in the comments view, or stops.
+    ReplyIn(Option<(u64, u64)>),
+    ReplyInText(String),
+    SendReplyIn,
+    /// Resolves a conversation in the comments view, or opens it again.
+    ResolveIn(u64, u64, bool),
+    /// A change from the comments view, done.
+    ChangedIn(Result<serde_json::Value, String>),
     Load,
     Loaded(Result<Reviews, String>),
     /// rb web says a review changed.
@@ -1110,6 +1194,19 @@ pub struct Editor {
 impl Editor {
     pub fn new(api: Api) -> Editor {
         Editor { api }
+    }
+
+    /// The comments view's conversations, for the list's filter, its
+    /// repository and its order.
+    fn load_comments(&self, state: &State) -> Effect<Action> {
+        let mut query = state.pulls_filter();
+        if let Some(repo) = &state.pulls_repo {
+            query = format!("{query} repo:{repo}");
+        }
+        let order = state.pulls_order.clone().unwrap_or_default();
+        let api = self.api.clone();
+        Effect::future(async move { Action::CommentsLoaded(api.comments(&query, &order).await) })
+            .cancellable("comments", true)
     }
 
     fn load_reviews(&self) -> Effect<Action> {
@@ -1371,9 +1468,10 @@ impl Editor {
         match action {
             Action::Navigate(route) => {
                 state.overlay = None;
-                if route.view == View::Pulls {
+                if matches!(route.view, View::Pulls | View::Comments) {
                     state.pulls_repo = route.repo.clone();
                     state.pulls_query = route.query.clone();
+                    state.pulls_order = route.order.clone();
                     state.pulls_suggest = false;
                 }
                 let Some(number) = route.number else {
@@ -1382,6 +1480,9 @@ impl Editor {
                     }
                     state.view = route.view;
                     state.wanted = None;
+                    if route.view == View::Comments {
+                        return self.load_comments(state);
+                    }
                     return Effect::none();
                 };
                 // The number is found once the list of reviews is read.
@@ -1425,16 +1526,129 @@ impl Editor {
                     state.at_file = None;
                 }
                 state.view = view;
-                if view == View::Pulls {
-                    self.load_reviews()
-                } else {
-                    self.read_shown(state)
+                match view {
+                    View::Pulls => self.load_reviews(),
+                    View::Comments => self.load_comments(state),
+                    _ => self.read_shown(state),
                 }
             }
             Action::PullsQuery(text) => {
                 state.pulls_suggest = state.pulls_query.as_deref() != Some(text.as_str()) || state.pulls_suggest;
                 state.pulls_query = Some(text);
+                if state.view == View::Comments {
+                    self.load_comments(state)
+                } else {
+                    Effect::none()
+                }
+            }
+            Action::ShowComments(on) => {
+                if state.pulls_query.is_none() {
+                    state.pulls_query = Some(state.pulls_filter());
+                }
+                state.pulls_suggest = false;
+                state.pulls_menu = None;
+                state.view = if on { View::Comments } else { View::Pulls };
+                if on {
+                    self.load_comments(state)
+                } else {
+                    self.load_reviews()
+                }
+            }
+            Action::CommentsLoaded(page) => {
+                state.comments = Some(page);
                 Effect::none()
+            }
+            Action::FoldReview(n) => {
+                if !state.comments_folded.remove(&n) {
+                    state.comments_folded.insert(n);
+                }
+                Effect::none()
+            }
+            Action::FoldThread(n, id) => {
+                if !state.threads_folded.remove(&(n, id)) {
+                    state.threads_folded.insert((n, id));
+                }
+                Effect::none()
+            }
+            Action::FoldAll(open) => {
+                state.comments_folded.clear();
+                state.threads_folded.clear();
+                if !open && let Some(Ok(page)) = &state.comments {
+                    state.comments_folded = page.reviews.iter().map(|r| r.number).collect();
+                }
+                Effect::none()
+            }
+            Action::MoreLines(n, id, up) => {
+                let Some(name) = state.numbered(n).map(|r| r.name.clone()) else {
+                    return Effect::none();
+                };
+                let entry = state.more_lines.entry((n, id)).or_insert((0, 0, None));
+                if up {
+                    entry.0 += 20;
+                } else {
+                    entry.1 += 20;
+                }
+                let (above, below) = (entry.0, entry.1);
+                let api = self.api.clone();
+                Effect::future(async move { Action::HunkLoaded(n, id, api.hunk(&name, id, above, below).await) })
+            }
+            Action::HunkLoaded(n, id, hunk) => {
+                match hunk {
+                    Ok(hunk) => {
+                        if let Some(entry) = state.more_lines.get_mut(&(n, id)) {
+                            entry.2 = Some(hunk);
+                        }
+                    }
+                    Err(e) => state.notice = Some(e),
+                }
+                Effect::none()
+            }
+            Action::UsualOrder => {
+                state.pulls_order = None;
+                if state.view == View::Comments {
+                    self.load_comments(state)
+                } else {
+                    Effect::none()
+                }
+            }
+            Action::ReplyIn(at) => {
+                state.reply_in = at.map(|(n, id)| (n, id, String::new()));
+                Effect::none()
+            }
+            Action::ReplyInText(text) => {
+                if let Some(reply) = &mut state.reply_in {
+                    reply.2 = text;
+                }
+                Effect::none()
+            }
+            Action::SendReplyIn => {
+                let Some((n, id, text)) = state.reply_in.clone() else {
+                    return Effect::none();
+                };
+                let Some(name) = state.numbered(n).map(|r| r.name.clone()) else {
+                    return Effect::none();
+                };
+                if text.trim().is_empty() {
+                    return Effect::none();
+                }
+                state.reply_in = None;
+                let api = self.api.clone();
+                let write = Write::Reply { id, body: text };
+                Effect::future(async move { Action::ChangedIn(api.write(&name, &write).await) })
+            }
+            Action::ResolveIn(n, id, resolved) => {
+                let Some(name) = state.numbered(n).map(|r| r.name.clone()) else {
+                    return Effect::none();
+                };
+                let api = self.api.clone();
+                let write = Write::Resolve { id, resolved };
+                Effect::future(async move { Action::ChangedIn(api.write(&name, &write).await) })
+            }
+            Action::ChangedIn(result) => {
+                if let Err(e) = result {
+                    state.notice = Some(e);
+                }
+                self.load_comments(state).and(self.load_reviews())
             }
             Action::PullsPick(suggestion) => match suggestion {
                 rb_query::Suggestion::Review { number, .. } => {
@@ -1457,10 +1671,20 @@ impl Editor {
                 Effect::none()
             }
             Action::PullsKind(kind) => {
-                let q = rb_query::Query::parse(&state.pulls_filter()).with_kind(Some(kind));
-                state.pulls_query = Some(q.to_string());
                 state.pulls_suggest = false;
                 state.menu = None;
+                if state.view == View::Comments {
+                    // The words about conversations stay as they are.
+                    let mut words: Vec<String> = rb_query::words(&state.pulls_filter())
+                        .into_iter()
+                        .filter(|w| !matches!(w.to_ascii_lowercase().as_str(), "is:self" | "is:external"))
+                        .collect();
+                    words.push(format!("is:{}", kind.word()));
+                    state.pulls_query = Some(words.join(" "));
+                    return self.load_comments(state);
+                }
+                let q = rb_query::Query::parse(&state.pulls_filter()).with_kind(Some(kind));
+                state.pulls_query = Some(q.to_string());
                 state.view = View::Pulls;
                 self.load_reviews()
             }
@@ -1473,6 +1697,9 @@ impl Editor {
             Action::PullsRepo(repo) => {
                 state.pulls_repo = repo;
                 state.pulls_menu = None;
+                if state.view == View::Comments {
+                    return self.load_comments(state);
+                }
                 state.view = View::Pulls;
                 Effect::none()
             }
@@ -1743,6 +1970,7 @@ impl Editor {
                                     .and_then(|n| state.review_row(n))
                                     .map(crate::api::ReviewRow::slug),
                                 query: None,
+                                order: None,
                             }
                             .address(),
                         );
