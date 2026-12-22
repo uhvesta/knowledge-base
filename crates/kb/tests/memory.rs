@@ -139,7 +139,16 @@ fn remembers_and_recalls_and_says_when_the_code_changed() {
     let fact = "Pasting into the terminal needs bracketed paste switched on first.";
     let dry = kb.ok(&["remember", fact, "--kind", "gotcha", "--dry-run"]);
     assert!(dry.contains("dry run"), "{dry}");
-    let saved = kb.json(&["remember", fact, "--kind", "gotcha", "--code", "src/term.rs:2-3"]);
+    let saved = kb.json(&[
+        "remember",
+        fact,
+        "--kind",
+        "gotcha",
+        "--code",
+        "src/term.rs:2-3",
+        "--about",
+        "-M",
+    ]);
     let id = saved["fact"]["id"].as_str().unwrap();
     assert_eq!(saved["fact"]["repo"], "o/app");
     assert_eq!(saved["fact"]["commit"].as_str().unwrap().len(), 7);

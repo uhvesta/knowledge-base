@@ -7,11 +7,11 @@
 //! undo work on it as they do on notes. Longer explanations stay in notes,
 //! which a fact can point to.
 //!
-//! Recall is a word search with a bar: a fact is recalled only when it has
-//! a name in common with what was asked (a file, an error, a test) or
-//! enough uncommon words. Otherwise nothing is, so an agent isn't handed
-//! facts that don't bear on its work. No model runs, and each result says
-//! what matched.
+//! Recall is a word search with a bar: a fact is recalled only when the
+//! words they share are telling (names and rare words more than everyday
+//! ones) and make up enough of what was asked. Otherwise nothing is, so an
+//! agent isn't handed facts that don't bear on its work. No model runs, and
+//! each result says what matched.
 
 mod code;
 mod fact;

@@ -263,3 +263,23 @@ fn a_short_plain_question_finds_its_fact() {
         assert!(recall(&vault, asked).is_empty(), "{asked}");
     }
 }
+
+/// A few words in common with a long prompt about something else say
+/// nothing, however everyday or rare each one is.
+#[test]
+fn a_long_prompt_about_something_else_recalls_nothing() {
+    let folder = Folder::new();
+    let vault = folder.open(person());
+    saved(vault.remember(new(
+        Kind::Decision,
+        "release.yml runs one release at a time and never cancels one, so two pushes can't publish the same version.",
+    )));
+    let other = "Switch our GitHub Actions deploy off the long-lived AWS keys and onto OIDC. The role should only be \
+                 assumable from the production environment. Write the trust policy, and keep the old secrets until a \
+                 release has gone through.";
+    assert!(recall(&vault, other).is_empty());
+    assert_eq!(
+        recall(&vault, "two releases at the same time, did one cancel the other?").len(),
+        1
+    );
+}

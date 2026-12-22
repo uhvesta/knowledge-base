@@ -160,7 +160,7 @@ kb memory wrong m_k3x9p1 --reason "It has one now."
 ```
 
 - **A fact** is one statement of up to 280 characters. It applies in the repository you're in, or everywhere with `--everywhere`. Longer explanations stay in notes, which `--note` points to, and `--about` adds other words to find it by.
-- **Recall** looks for shared names (files, errors, commands) and uncommon words, says what matched, and says nothing when nothing fits. It runs on your computer, with no model.
+- **Recall** weighs the words a fact shares with your question, names and rare words most, and how much of the question they cover. It says what matched, and says nothing when nothing fits. It runs on your computer, with no model.
 - **Code** that a fact cites with `--code` is checked when it's recalled, so you're told when it has changed since.
 - **Agents** on `kb mcp` get `recall` and `remember` as tools while memory is on, and don't see them while it's off. A rule from an agent is only a suggestion until you run `kb memory confirm <id>`.
 - **It's all files:** each fact is a small markdown file in the vault's `.kb/memory/` and each change a commit, so `kb undo` works. Anything that looks like a password or a token is refused. `kb memory off` keeps the facts, and `kb memory clear` deletes them.

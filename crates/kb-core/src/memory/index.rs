@@ -1,7 +1,7 @@
 //! The search table: which facts have which words. A cache of the fact
 //! files, in the vault's `.kb/cache/`, made when it's first needed.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -152,15 +152,11 @@ impl Index {
         let found = self
             .candidates(&asked, query.repo.as_deref(), &[State::Current])
             .map_err(|e| broken(&self.folder, e))?;
-        let need = needed(&asked, &found);
+        let weights = found.weights(&asked);
         let mut hits: Vec<(f64, Candidate)> = found
             .shared
             .into_iter()
-            .filter(|(_, c)| c.points(&asked, &found.common) >= need)
-            .map(|(id, c)| {
-                let score = c.score(&asked, &found.counts, found.total);
-                (score, Candidate { id, ..c })
-            })
+            .filter_map(|(id, c)| Some((c.fit(&asked, &weights)?, Candidate { id, ..c })))
             .collect();
         hits.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
         let mut out = Vec::new();
@@ -277,11 +273,6 @@ impl Index {
                     candidate.words.push((word.clone(), row.get(4)?));
                 }
             }
-            // With enough facts to tell, a word in many of them is common
-            // here, whatever it is elsewhere.
-            if count >= 5.0 && count > found.total * 0.1 {
-                found.common.insert(word.clone());
-            }
             found.counts.insert(word.clone(), count);
         }
         Ok(found)
@@ -294,8 +285,6 @@ struct Found {
     total: f64,
     /// How many facts have each word.
     counts: HashMap<String, f64>,
-    /// Words too many facts have.
-    common: BTreeSet<String>,
     shared: HashMap<String, Candidate>,
 }
 
@@ -310,69 +299,55 @@ struct Candidate {
     length: usize,
 }
 
-/// What a word a fact is only filed under counts for, next to one it says.
-/// Such words are often picked wide.
+/// How well a fact has to fit a question to be recalled. Set on questions
+/// and unrelated prompts written for it, to stay quiet when nothing fits.
+const BAR: f64 = 0.7;
+
+/// What an everyday word counts for, next to one that says more.
+const EVERYDAY: f64 = 0.65;
+
+/// What a word counts for when a fact is only filed under it, next to one
+/// the fact says. Such words are often picked wide.
 const FILED_UNDER: f64 = 0.7;
 
-/// What sharing a word says, in points: a name settles it.
-fn worth(word: &str, class: Class, common: &BTreeSet<String>) -> f64 {
-    match class {
-        Class::Common => 0.5,
-        _ if common.contains(word) => 0.5,
-        Class::Word => 1.0,
-        Class::Name => 3.0,
-    }
-}
+/// What a word of the question that no fact has counts for: more than
+/// others, since it's a sign the question is about something else.
+const UNKNOWN: f64 = 1.3;
 
-/// How many points a fact needs to be recalled. A long text has more words
-/// to match by chance, so it needs more.
-fn needed(asked: &Terms, found: &Found) -> f64 {
-    let there: f64 = asked
-        .iter()
-        .map(|(w, (class, _))| worth(w, *class, &found.common).min(1.0))
-        .sum();
-    if there <= 1.5 {
-        // A few everyday words: most of them, since that's all there is.
-        (there * 2.0 / 3.0).max(0.5)
-    } else if there <= 5.0 {
-        1.5
-    } else if there <= 10.0 {
-        2.0
-    } else if there <= 20.0 {
-        2.5
-    } else {
-        3.5
+impl Found {
+    /// What each word of a question counts for: the fewer facts have it,
+    /// the more it says.
+    fn weights<'a>(&self, asked: &'a Terms) -> HashMap<&'a str, f64> {
+        let weight = |(word, (class, _)): (&'a String, &(Class, String))| {
+            let count = self.counts.get(word).copied().unwrap_or(0.0);
+            let rare = (1.0 + self.total / count.max(1.0)).ln().sqrt();
+            let known = if count > 0.0 { 1.0 } else { UNKNOWN };
+            let class = if *class == Class::Common { EVERYDAY } else { 1.0 };
+            (word.as_str(), rare * known * class)
+        };
+        asked.iter().map(weight).collect()
     }
 }
 
 impl Candidate {
-    fn points(&self, asked: &Terms, common: &BTreeSet<String>) -> f64 {
-        self.words
-            .iter()
-            .map(|(w, extra)| {
-                let worth = worth(w, asked[w].0, common);
-                if *extra { worth * FILED_UNDER } else { worth }
-            })
-            .sum()
-    }
-
-    /// How well it fits: rare words count for more than frequent ones, and
-    /// a short fact that's all about them for more than a long one.
-    fn score(&self, asked: &Terms, counts: &HashMap<String, f64>, total: f64) -> f64 {
-        let sum: f64 = self
+    /// How well the fact fits the question, if well enough: what the words
+    /// they share count for, and how much of the question that is. A long
+    /// prompt shares a few words with most facts by chance, but only a
+    /// small part of it.
+    fn fit(&self, asked: &Terms, weights: &HashMap<&str, f64>) -> Option<f64> {
+        // Two everyday words say nothing, unless they're all that was asked.
+        let everyday = self.words.iter().all(|(w, _)| asked[w].0 == Class::Common);
+        if everyday && self.words.len() < 3 && self.words.len() < asked.len() {
+            return None;
+        }
+        let shared: f64 = self
             .words
             .iter()
-            .map(|(w, _)| {
-                let count = counts.get(w).copied().unwrap_or(1.0).max(1.0);
-                let rare = (1.0 + total / count).ln();
-                rare * match asked[w].0 {
-                    Class::Common => 0.5,
-                    Class::Word => 1.0,
-                    Class::Name => 1.5,
-                }
-            })
+            .map(|(w, extra)| weights[w.as_str()] * if *extra { FILED_UNDER } else { 1.0 })
             .sum();
-        sum / (1.0 + self.length as f64 / 40.0)
+        let whole: f64 = weights.values().sum();
+        let fit = shared * (shared / whole).powf(1.5);
+        (fit > BAR).then_some(fit)
     }
 
     /// The words that matched as they were asked, the telling ones first.

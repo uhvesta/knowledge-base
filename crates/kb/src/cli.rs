@@ -769,7 +769,7 @@ pub(crate) struct RememberArgs {
     #[arg(long)]
     pub(crate) everywhere: bool,
     /// Another word or name to find it by. Repeat for more.
-    #[arg(long, value_name = "WORDS")]
+    #[arg(long, value_name = "WORDS", allow_hyphen_values = true)]
     pub(crate) about: Vec<String>,
     /// The note it comes from.
     #[arg(long)]
