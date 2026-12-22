@@ -30,9 +30,51 @@ pub(crate) struct FileDiff {
     pub lines: Vec<DiffLine>,
     language: String,
     paint: RefCell<Vec<Option<Paint>>>,
+    split: std::cell::OnceCell<Vec<Pair>>,
+}
+
+/// One row of a diff side by side: the line on the left, from the old
+/// file, and the one on the right, from the new, by their place in the
+/// diff's lines. An unchanged line and a hunk's header are on both sides.
+pub(crate) type Pair = (Option<u32>, Option<u32>);
+
+/// A diff's lines side by side, as GitHub's Split view lines them up:
+/// removed lines on the left beside the added lines that follow them,
+/// and unchanged lines on both sides.
+pub(crate) fn pair(lines: &[DiffLine]) -> Vec<Pair> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if matches!(lines[i].kind, LineKind::Same | LineKind::Hunk) {
+            out.push((Some(i as u32), Some(i as u32)));
+            i += 1;
+            continue;
+        }
+        let removed = i;
+        while i < lines.len() && lines[i].kind == LineKind::Removed {
+            i += 1;
+        }
+        let added = i;
+        while i < lines.len() && lines[i].kind == LineKind::Added {
+            i += 1;
+        }
+        let (r, a) = (added - removed, i - added);
+        for k in 0..r.max(a) {
+            out.push((
+                (k < r).then(|| (removed + k) as u32),
+                (k < a).then(|| (added + k) as u32),
+            ));
+        }
+    }
+    out
 }
 
 impl FileDiff {
+    /// The diff side by side, worked out the first time it's asked for.
+    pub(crate) fn split(&self) -> &[Pair] {
+        self.split.get_or_init(|| pair(&self.lines))
+    }
+
     fn paint(&self, i: usize) -> Rc<[(Range<usize>, HighlightStyle)]> {
         if let Some(Some(p)) = self.paint.borrow().get(i) {
             return p.clone();
@@ -86,6 +128,7 @@ pub(super) fn diff(state: &State, change: Option<&Change>) -> Option<Rc<FileDiff
         let lines = unified(base, head);
         let diff = Rc::new(FileDiff {
             paint: RefCell::new(vec![None; lines.len()]),
+            split: std::cell::OnceCell::new(),
             lines,
             language: language(&change.path),
         });
@@ -112,10 +155,13 @@ pub(crate) enum Row {
     Note {
         file: u32,
     },
+    /// A line of the diff, or with `split` a row of it side by side,
+    /// by its place in the diff's lines or its pairs.
     Line {
         file: u32,
         line: u32,
         last: bool,
+        split: bool,
     },
     Thread {
         file: u32,
@@ -179,18 +225,9 @@ fn rows(state: &State, detail: &Detail) -> Vec<Row> {
         if !folded {
             match diff(state, Some(change)) {
                 Some(d) if !d.lines.is_empty() => {
-                    for (i, l) in d.lines.iter().enumerate() {
-                        rows.push(Row::Line {
-                            file,
-                            line: i as u32,
-                            last: false,
-                        });
-                        let (head, n) = match l.kind {
-                            LineKind::Hunk => continue,
-                            LineKind::Removed => (false, l.old),
-                            _ => (true, l.new),
-                        };
-                        let Some(n) = n else { continue };
+                    // The comments under a line: its open threads, then the
+                    // comment being written on it.
+                    let under = |rows: &mut Vec<Row>, head: bool, n: u32| {
                         for t in threads.get(&(change.path.as_str(), head, n)).into_iter().flatten() {
                             rows.push(Row::Thread {
                                 file,
@@ -211,6 +248,42 @@ fn rows(state: &State, detail: &Detail) -> Vec<Row> {
                                 sig: h.finish(),
                                 last: false,
                             });
+                        }
+                    };
+                    // Where a line's comments go: a removed line's on the
+                    // old file, the rest on the new.
+                    let place = |l: &DiffLine| match l.kind {
+                        LineKind::Hunk => None,
+                        LineKind::Removed => l.old.map(|n| (false, n)),
+                        _ => l.new.map(|n| (true, n)),
+                    };
+                    if state.diff.split {
+                        for (i, &(left, right)) in d.split().iter().enumerate() {
+                            rows.push(Row::Line {
+                                file,
+                                line: i as u32,
+                                last: false,
+                                split: true,
+                            });
+                            // An unchanged line's comments go under it once.
+                            let left = left.filter(|l| Some(*l) != right);
+                            for at in [left, right].into_iter().flatten() {
+                                if let Some((head, n)) = place(&d.lines[at as usize]) {
+                                    under(&mut rows, head, n);
+                                }
+                            }
+                        }
+                    } else {
+                        for (i, l) in d.lines.iter().enumerate() {
+                            rows.push(Row::Line {
+                                file,
+                                line: i as u32,
+                                last: false,
+                                split: false,
+                            });
+                            if let Some((head, n)) = place(l) {
+                                under(&mut rows, head, n);
+                            }
                         }
                     }
                     if let Some(Row::Line { last, .. } | Row::Thread { last, .. } | Row::Composer { last, .. }) =
@@ -348,6 +421,7 @@ pub(super) fn page(
                             )])),
                     )
                     .child(menu_button(state, detail, Menu::JumpTo, "sticky-", send, &me))
+                    .child(diff_view(state, "sticky-", send))
                     .child(viewed_count(viewed, total))
                     .map(|d| {
                         if manage::can_post(row) {
@@ -434,9 +508,16 @@ fn jump(workbench: &Workbench, state: &State, detail: &Detail, rows: &[Row], cx:
         && let Some(d) = diff(state, detail.files.get(file as usize))
     {
         let at = rows.iter().position(|r| match r {
-            Row::Line { file: f, line, .. } if *f == file => {
-                let l = &d.lines[*line as usize];
-                l.new == Some(n) && l.kind != LineKind::Removed
+            Row::Line {
+                file: f, line, split, ..
+            } if *f == file => {
+                let i = if *split {
+                    d.split().get(*line as usize).and_then(|p| p.1)
+                } else {
+                    Some(*line)
+                };
+                i.map(|i| &d.lines[i as usize])
+                    .is_some_and(|l| l.new == Some(n) && l.kind != LineKind::Removed)
             }
             _ => false,
         });
@@ -595,7 +676,12 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
                     .into_any_element(),
             )
         }
-        Row::Line { file, line, last } => {
+        Row::Line {
+            file,
+            line,
+            last,
+            split,
+        } => {
             let Some(change) = detail.files.get(file as usize) else {
                 return div().into_any_element();
             };
@@ -606,8 +692,17 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
                 .hover_line
                 .borrow()
                 .as_ref()
-                .is_some_and(|(p, i)| *p == change.path && *i == line as usize);
-            diff_row(state, change, &d, line as usize, (left, edge(file), last), hovered, me)
+                .filter(|(p, _)| *p == change.path)
+                .map(|(_, i)| *i);
+            if split {
+                let Some(&pair) = d.split().get(line as usize) else {
+                    return div().h(px(20.)).into_any_element();
+                };
+                split_row(state, change, &d, pair, (left, edge(file), last), hovered, me)
+            } else {
+                let hovered = hovered == Some(line as usize);
+                diff_row(state, change, &d, line as usize, (left, edge(file), last), hovered, me)
+            }
         }
         Row::Thread { file, id, last, .. } => {
             let Some(comment) = detail.comments.iter().find(|c| c.id == id) else {
@@ -712,6 +807,7 @@ fn head(state: &State, detail: &Detail, send: &Send, me: &WeakEntity<Workbench>)
                             .child(menu_button(state, detail, Menu::Conversations, "", send, me))
                             .child(menu_button(state, detail, Menu::JumpTo, "", send, me))
                             .child(div().flex_1())
+                            .child(diff_view(state, "", send))
                             .child(viewed_count(viewed, total))
                             .map(|d| {
                                 if manage::can_post(row) {
@@ -751,6 +847,50 @@ fn tree_toggle(state: &State, send: &Send) -> impl IntoElement {
         },
         send(Action::ToggleFileTree),
     )
+}
+
+/// Unified or Split, as GitHub's toolbar offers: the diff in one column,
+/// or the old file beside the new. It's the editor's choice too, so a
+/// change shows the same way in both.
+fn diff_view(state: &State, prefix: &'static str, send: &Send) -> impl IntoElement {
+    let choice = |id: &'static str, text: &'static str, split: bool| {
+        let on = state.diff.split == split;
+        div()
+            .id(SharedString::from(format!("{prefix}{id}")))
+            .test_support()
+            .role(Role::RadioButton)
+            .aria_label(if on {
+                format!("{text}, chosen")
+            } else {
+                text.to_string()
+            })
+            .h_full()
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .text_size(px(12.))
+            .text_color(ink(if on { FG } else { FG_MUTED }))
+            .when(split, |d| d.border_l_1().border_color(ink(BORDER)))
+            .when(on, |d| d.bg(ink(CONTROL)).font_weight(FontWeight::SEMIBOLD))
+            .cursor_pointer()
+            .hover(|s| s.bg(ink(CONTROL_HOVER)))
+            .on_click(send(Action::SetDiff(crate::model::DiffOptions { split, ..state.diff })))
+            .child(text)
+    };
+    div()
+        .id(SharedString::from(format!("{prefix}diff-view")))
+        .test_support()
+        .role(Role::RadioGroup)
+        .aria_label("Diff view")
+        .flex_none()
+        .h(px(28.))
+        .flex()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(ink(BORDER))
+        .overflow_hidden()
+        .child(choice("diff-unified", "Unified", false))
+        .child(choice("diff-split", "Split", true))
 }
 
 fn viewed_count(viewed: usize, total: usize) -> impl IntoElement {
@@ -1347,12 +1487,7 @@ fn diff_row(
 ) -> AnyElement {
     let (left, edge, last) = frame;
     let line = &d.lines[i];
-    let (row_bg, number_bg, marker) = match line.kind {
-        LineKind::Added => (tint(0x2EA043, 0.15), tint(0x3FB950, 0.3), "+ "),
-        LineKind::Removed => (tint(0xF85149, 0.1), tint(0xF85149, 0.3), "- "),
-        LineKind::Hunk => (tint(0x388BFD, 0.1), tint(0x388BFD, 0.15), ""),
-        LineKind::Same => (tint(0x000000, 0.0), tint(0x000000, 0.0), "  "),
-    };
+    let (row_bg, number_bg, marker) = line_colours(line.kind);
     let target = match line.kind {
         LineKind::Hunk => None,
         LineKind::Removed => line.old.map(|n| (Side::Base, n)),
@@ -1404,52 +1539,9 @@ fn diff_row(
             .into_any_element()
     };
     // The + shows on the line under the pointer, and on the lines picked.
-    let add = target.filter(|_| hovered || picked).map(|(side, n)| {
-        let me = me.clone();
-        let path = change.path.clone();
-        div()
-            .id(SharedString::from(format!(
-                "add-comment-{}-{}-{n}",
-                change.path,
-                side_name(side)
-            )))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(format!("Comment on line {n}"))
-            .absolute()
-            .left(px(94.))
-            .top(px(1.))
-            .size(px(18.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.))
-            .bg(ink(ACCENT))
-            .cursor_pointer()
-            .on_click(move |e: &ClickEvent, _: &mut Window, cx: &mut App| {
-                cx.stop_propagation();
-                let shift = e.modifiers().shift;
-                me.update(cx, |this, cx| {
-                    let from = this.read(|s| {
-                        s.composer
-                            .as_ref()
-                            .filter(|c| shift && c.reply_to.is_none() && c.path == path && c.side == side)
-                            .map(|c| c.from)
-                    });
-                    this.send(
-                        Action::StartComment {
-                            path: path.clone(),
-                            side,
-                            from: from.unwrap_or(n),
-                            line: n,
-                        },
-                        cx,
-                    );
-                })
-                .ok();
-            })
-            .child(octicon("plus", 0xFFFFFF).size(px(14.)))
-    });
+    let add = target
+        .filter(|_| hovered || picked)
+        .map(|(side, n)| add_comment(change, side, n, 94., me));
     let id = match target {
         Some((side, n)) => format!("line-{}-{}-{n}", change.path, side_name(side)),
         None => format!("hunk-{}-{i}", change.path),
@@ -1471,25 +1563,7 @@ fn diff_row(
         .text_size(px(12.))
         .line_height(px(20.))
         .whitespace_nowrap()
-        .when(target.is_some(), |d| {
-            d.on_hover(move |on: &bool, _: &mut Window, cx: &mut App| {
-                let on = *on;
-                me.update(cx, |this, cx| {
-                    let mut at = this.hover_line.borrow_mut();
-                    let was = at.as_ref() == Some(&hover_key);
-                    if on && !was {
-                        *at = Some(hover_key.clone());
-                    } else if !on && was {
-                        *at = None;
-                    } else {
-                        return;
-                    }
-                    drop(at);
-                    cx.notify();
-                })
-                .ok();
-            })
-        })
+        .when(target.is_some(), |d| d.on_hover(track_hover(&me, hover_key)))
         .map(|d| {
             if line.kind == LineKind::Hunk {
                 d.child(
@@ -1513,6 +1587,228 @@ fn diff_row(
     div().pl(px(left)).pr(px(MARGIN)).child(row).into_any_element()
 }
 
+/// The + that starts a comment on a line, or with Shift held, on the
+/// lines from the comment's first down to this one.
+fn add_comment(change: &Change, side: Side, n: u32, left: f32, me: &WeakEntity<Workbench>) -> impl IntoElement {
+    let me = me.clone();
+    let path = change.path.clone();
+    div()
+        .id(SharedString::from(format!(
+            "add-comment-{}-{}-{n}",
+            change.path,
+            side_name(side)
+        )))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(format!("Comment on line {n}"))
+        .absolute()
+        .left(px(left))
+        .top(px(1.))
+        .size(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .bg(ink(ACCENT))
+        .cursor_pointer()
+        .on_click(move |e: &ClickEvent, _: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            let shift = e.modifiers().shift;
+            me.update(cx, |this, cx| {
+                let from = this.read(|s| {
+                    s.composer
+                        .as_ref()
+                        .filter(|c| shift && c.reply_to.is_none() && c.path == path && c.side == side)
+                        .map(|c| c.from)
+                });
+                this.send(
+                    Action::StartComment {
+                        path: path.clone(),
+                        side,
+                        from: from.unwrap_or(n),
+                        line: n,
+                    },
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .child(octicon("plus", 0xFFFFFF).size(px(14.)))
+}
+
+/// A line's colours: its row, its number and the marker before its text.
+fn line_colours(kind: LineKind) -> (Hsla, Hsla, &'static str) {
+    match kind {
+        LineKind::Added => (tint(0x2EA043, 0.15), tint(0x3FB950, 0.3), "+ "),
+        LineKind::Removed => (tint(0xF85149, 0.1), tint(0xF85149, 0.3), "- "),
+        LineKind::Hunk => (tint(0x388BFD, 0.1), tint(0x388BFD, 0.15), ""),
+        LineKind::Same => (tint(0x000000, 0.0), tint(0x000000, 0.0), "  "),
+    }
+}
+
+/// Keeps which line the pointer is over, for its +.
+fn track_hover(me: &WeakEntity<Workbench>, key: (String, usize)) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    let me = me.clone();
+    move |on: &bool, _: &mut Window, cx: &mut App| {
+        let on = *on;
+        me.update(cx, |this, cx| {
+            let mut at = this.hover_line.borrow_mut();
+            let was = at.as_ref() == Some(&key);
+            if on && !was {
+                *at = Some(key.clone());
+            } else if !on && was {
+                *at = None;
+            } else {
+                return;
+            }
+            drop(at);
+            cx.notify();
+        })
+        .ok();
+    }
+}
+
+/// One row of a diff side by side, as GitHub's Split view draws it: the
+/// old file's line on the left with its number, the new file's on the
+/// right, and an empty side where a line was only removed or only added.
+/// A hunk's header runs across both.
+fn split_row(
+    state: &State,
+    change: &Change,
+    d: &FileDiff,
+    pair: Pair,
+    frame: (f32, Rgba, bool),
+    hovered: Option<usize>,
+    me: &WeakEntity<Workbench>,
+) -> AnyElement {
+    let (left, edge, last) = frame;
+    let row = |id: String| {
+        div()
+            .id(SharedString::from(id))
+            .test_support()
+            .relative()
+            .h(px(if last { 21. } else { 20. }))
+            .flex()
+            .border_l_1()
+            .border_r_1()
+            .border_color(edge)
+            .when(last, |d| d.border_b_1().rounded_b(px(6.)).overflow_hidden())
+            .font_family(kb_app::theme::mono())
+            .text_size(px(12.))
+            .line_height(px(20.))
+            .whitespace_nowrap()
+    };
+    // A hunk's header, across both sides.
+    if let (Some(l), Some(r)) = pair
+        && l == r
+        && d.lines[l as usize].kind == LineKind::Hunk
+    {
+        let (row_bg, number_bg, _) = line_colours(LineKind::Hunk);
+        let element = row(format!("hunk-{}-{l}", change.path))
+            .bg(row_bg)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(52.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(number_bg)
+                    .child(octicon("unfold", ACCENT)),
+            )
+            .child(
+                div()
+                    .pl(px(22.))
+                    .text_color(ink(FG_MUTED))
+                    .child(d.lines[l as usize].text.clone()),
+            );
+        return div().pl(px(left)).pr(px(MARGIN)).child(element).into_any_element();
+    }
+    let half = |at: Option<u32>, right: bool| -> AnyElement {
+        let Some(i) = at.map(|i| i as usize) else {
+            // Nothing on this side: the line was only added, or only removed.
+            return div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(tint(NEUTRAL_MUTED, 0.1))
+                .when(!right, |d| d.border_r_1().border_color(ink(BORDER)))
+                .into_any_element();
+        };
+        let line = &d.lines[i];
+        let (row_bg, number_bg, marker) = line_colours(line.kind);
+        // The right side comments on the new file, the left on lines only
+        // the old file has; an unchanged line takes comments on the right.
+        let target = match (right, line.kind) {
+            (false, LineKind::Removed) => line.old.map(|n| (Side::Base, n)),
+            (true, LineKind::Added | LineKind::Same) => line.new.map(|n| (Side::Head, n)),
+            _ => None,
+        };
+        let picked = target.is_some_and(|(side, n)| {
+            state.composer.as_ref().is_some_and(|c| {
+                c.reply_to.is_none() && c.path == change.path && c.side == side && (c.from..=c.line).contains(&n)
+            })
+        });
+        let (row_bg, number_bg) = if picked {
+            (tint(0xBB8009, 0.15), tint(0xBB8009, 0.4))
+        } else {
+            (row_bg, number_bg)
+        };
+        let number = if right { line.new } else { line.old };
+        let text = SharedString::from(format!("{marker}{}", line.text));
+        let shift = marker.len();
+        let paint = d.paint(i);
+        let id = match target {
+            Some((side, n)) => format!("line-{}-{}-{n}", change.path, side_name(side)),
+            None => format!("line-{}-{}-{i}", change.path, if right { "right" } else { "left" }),
+        };
+        let add = target
+            .filter(|_| hovered == Some(i) || picked)
+            .map(|(side, n)| add_comment(change, side, n, 42., me));
+        div()
+            .id(SharedString::from(id))
+            .test_support()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .bg(row_bg)
+            .when(!right, |d| d.border_r_1().border_color(ink(BORDER)))
+            .when(target.is_some(), |d| {
+                d.on_hover(track_hover(me, (change.path.clone(), i)))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(52.))
+                    .pr(px(10.))
+                    .text_right()
+                    .bg(number_bg)
+                    .text_color(ink(FG_MUTED))
+                    .child(number.map(|n| SharedString::from(n.to_string())).unwrap_or_default()),
+            )
+            .child(
+                div().flex_1().min_w_0().pl(px(8.)).overflow_hidden().child(
+                    StyledText::new(text)
+                        .with_highlights(paint.iter().map(|(r, style)| (r.start + shift..r.end + shift, *style))),
+                ),
+            )
+            .children(add)
+            .into_any_element()
+    };
+    let (l, r) = pair;
+    let element = row(format!(
+        "split-{}-{}-{}",
+        change.path,
+        l.map_or(-1, i64::from),
+        r.map_or(-1, i64::from)
+    ))
+    .child(half(l, false))
+    .child(half(r, true));
+    div().pl(px(left)).pr(px(MARGIN)).child(element).into_any_element()
+}
+
 fn side_name(side: Side) -> &'static str {
     match side {
         Side::Head => "head",
@@ -1534,6 +1830,7 @@ mod tests {
                 file,
                 line,
                 last: line + 1 == lines,
+                split: false,
             });
         }
         rows.push(Row::Gap);

@@ -517,6 +517,14 @@ fn screens() {
         "/acme/sync/pull/7/files#src/sync.rs"
     );
     screen.shoot(&mut snapshots, "pull-files-sync");
+    // Split shows the old file beside the new, threads under their lines.
+    screen.act(|window, cx| window.click("sticky-diff-split", cx));
+    screen.settle();
+    assert!(screen.state(|s| s.diff.split));
+    screen.shoot(&mut snapshots, "pull-files-split");
+    screen.act(|window, cx| window.click("sticky-diff-unified", cx));
+    screen.settle();
+    assert!(screen.state(|s| !s.diff.split));
     // Viewed is Mark as Seen.
     screen.act(|window, cx| window.click("viewed-src/sync.rs", cx));
     let seen = |s: &State| s.detail().and_then(|d| d.change("src/sync.rs")).is_some_and(|c| c.seen);
