@@ -391,7 +391,7 @@ fn pulls(text: &str) -> Vec<String> {
 
 /// The lines of a command's output that say what went wrong, the most
 /// telling first.
-fn error_lines(output: &str) -> Vec<String> {
+pub(super) fn error_lines(output: &str) -> Vec<String> {
     const SIGNS: &[&[&str]] = &[
         &["panicked at", "error[", "fatal:", "timed out", "timeout"],
         &[
@@ -438,7 +438,10 @@ fn error_lines(output: &str) -> Vec<String> {
             .split(|c: char| !c.is_alphabetic())
             .filter(|w| !w.is_empty())
             .count();
-        words < 2
+        // `1 failed, 2 passed in 1.30s`.
+        let tally = lower.contains(" passed") && lower.contains(" failed") && words <= 6;
+        tally
+            || words < 2
             || ["0 failed", "0 errors", "process completed with exit code"]
                 .iter()
                 .any(|n| lower.contains(n))

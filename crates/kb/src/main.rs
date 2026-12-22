@@ -1,6 +1,7 @@
 mod cli;
 mod history;
 mod hook;
+mod lesson;
 mod mcp;
 mod memory;
 mod output;

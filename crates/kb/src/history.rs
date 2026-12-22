@@ -12,12 +12,13 @@ use std::path::{Path, PathBuf};
 use kb_core::clock::{SignedDuration, Timestamp};
 use kb_core::due::Date;
 use kb_core::global::{self, Global, Location};
-use kb_core::sessions::{self, Answer, Ask, CommitMade, Problem, Reader, Session, Show, Shown, Ticket};
+use kb_core::sessions::{self, Answer, Ask, CommitMade, Problem, Reader, Related, Session, Show, Shown, Ticket};
 use kb_core::{Error, Vault};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cli::{Cli, Command, HistoryArgs};
+use crate::lesson::Lead;
 use crate::output;
 use crate::run::{CliError, Target};
 
@@ -47,7 +48,7 @@ struct Draft {
     reader: Reader,
 }
 
-fn drafts() -> Option<PathBuf> {
+pub(crate) fn drafts() -> Option<PathBuf> {
     global::dir().map(|d| d.join("sessions"))
 }
 
@@ -60,26 +61,37 @@ pub(crate) fn drop_drafts() {
 
 /// Brings a session's record up to date from what Claude Code gave a hook.
 /// Problems are only warned about: they're no reason to hold up an agent.
-pub(crate) fn hook(cli: &Cli, input: &str, ended: bool) {
-    if !global::settings().history {
-        return;
+/// Returns the record when it may have a lesson to ask about.
+pub(crate) fn hook(cli: &Cli, input: &str, ended: bool) -> Option<Lead> {
+    let settings = global::settings();
+    if !settings.history {
+        return None;
     }
-    if let Err(err) = follow(cli, input, ended) {
-        output::warn(format_args!("kb: couldn't record this session: {err}"));
-    }
+    let input: Value = serde_json::from_str(input).ok()?;
+    let lead = match follow(cli, &input, ended) {
+        Ok(lead) => lead?,
+        Err(err) => {
+            output::warn(format_args!("kb: couldn't record this session: {err}"));
+            return None;
+        }
+    };
+    // Already going on because of a Stop hook: asking again would never let
+    // it finish.
+    let again = input.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
+    (settings.memory && !ended && !again && crate::lesson::someone_is_there()).then_some(lead)
 }
 
-fn follow(cli: &Cli, input: &str, ended: bool) -> Result<(), CliError> {
-    let (Some(folder), Ok(input)) = (drafts(), serde_json::from_str::<Value>(input)) else {
-        return Ok(());
+fn follow(cli: &Cli, input: &Value, ended: bool) -> Result<Option<Lead>, CliError> {
+    let Some(folder) = drafts() else {
+        return Ok(None);
     };
     let text = |key: &str| input.get(key).and_then(Value::as_str);
     let (Some(session), Some(transcript)) = (text("session_id"), text("transcript_path")) else {
-        return Ok(());
+        return Ok(None);
     };
     // It names a file.
     if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Ok(());
+        return Ok(None);
     }
     let io = |path: &Path, source| {
         CliError::from(Error::Io {
@@ -118,7 +130,81 @@ fn follow(cli: &Cli, input: &str, ended: bool) -> Result<(), CliError> {
         write_draft(&own, &draft).map_err(|e| io(&own, e))?;
     }
     sweep(&folder, &own, now);
-    Ok(())
+    Ok(Some(Lead {
+        vault: draft.vault,
+        record: draft.reader.record,
+    }))
+}
+
+/// What to tell the agent about the prompt it was just given: an earlier
+/// session that it picks up, once in a session. Most often nothing.
+pub(crate) fn speak(cli: &Cli, input: &str) -> Option<String> {
+    let settings = global::settings();
+    if !settings.history || !settings.speak {
+        return None;
+    }
+    let input: Value = serde_json::from_str(input).ok()?;
+    let text = |key: &str| input.get(key).and_then(Value::as_str);
+    let (prompt, session) = (text("prompt")?, text("session_id")?);
+    if prompt.starts_with('/') {
+        return None;
+    }
+    let folder = std::env::current_dir().ok()?;
+    let repo = kb_core::memory::Place::of(&folder).map(|p| p.repo);
+    let global = Global::open().ok();
+    let vault = crate::run::locate(cli, global.as_ref()).ok()?.to_string();
+    let found = match open_vault(&vault).ok()? {
+        Target::Folder(vault) => vault.related_session(prompt, repo.as_deref(), session).ok()?,
+        Target::Http(client) => client
+            .ask(Command::History(HistoryArgs {
+                prompt: Some((prompt.into(), repo, session.into())),
+                ..HistoryArgs::default()
+            }))
+            .ok()?,
+    }?;
+    let told = drafts()?.join("told");
+    let line = format!("{session} {}", found.shown.id);
+    let before = std::fs::read_to_string(&told).unwrap_or_default();
+    if before.lines().any(|l| l == line) {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(told.parent()?);
+    let kept: Vec<&str> = before.lines().rev().take(200).collect();
+    let kept: Vec<&str> = kept.into_iter().rev().chain([line.as_str()]).collect();
+    let _ = std::fs::write(&told, kept.join("\n"));
+    Some(remark(&found))
+}
+
+/// Two lines about an earlier session.
+fn remark(found: &Related) -> String {
+    const LONG: usize = 280;
+    let short = |text: &str| {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cut: String = text.chars().take(LONG).collect();
+        if cut.len() < text.len() {
+            format!("{cut}…")
+        } else {
+            cut
+        }
+    };
+    let Shown { id, session, .. } = &found.shown;
+    let mut out = format!(
+        "Knowledge Base history: a session on {}{} may bear on this ({}).",
+        days(session.started, session.ended),
+        session.repo.as_ref().map(|r| format!(" in {r}")).unwrap_or_default(),
+        short(&found.because),
+    );
+    if let Some(said) = &session.said {
+        out.push_str(&format!(" It ended: \"{}\"", short(said)));
+    }
+    let more = match found.more {
+        0 => String::new(),
+        n => format!(" {} like it.", count(n, "more session")),
+    };
+    out.push_str(&format!(
+        "\n`kb history --show {id}` has the rest.{more} Check it before you rely on it."
+    ));
+    out
 }
 
 /// Reads what a session's file has gained.
@@ -163,8 +249,8 @@ fn sweep(folder: &Path, own: &Path, now: Timestamp) {
     }
 }
 
-/// Saves records in a vault. Says how many were new or changed.
-fn save(vault: &str, records: &[Session]) -> Result<usize, CliError> {
+/// Opens the vault a draft goes to.
+pub(crate) fn open_vault(vault: &str) -> Result<Target, CliError> {
     let global = Global::open().ok();
     let known = global.as_ref().and_then(|g| g.find(vault).ok().flatten());
     let location = known.map_or_else(
@@ -181,7 +267,12 @@ fn save(vault: &str, records: &[Session]) -> Result<usize, CliError> {
         |v| v.location,
     );
     let actor = crate::run::actor(Some(CLAUDE));
-    match crate::run::open_at(location, global.as_ref(), false, actor)? {
+    crate::run::open_at(location, global.as_ref(), false, actor)
+}
+
+/// Saves records in a vault. Says how many were new or changed.
+fn save(vault: &str, records: &[Session]) -> Result<usize, CliError> {
+    match open_vault(vault)? {
         Target::Folder(vault) => Ok(vault.record_sessions(records)?),
         Target::Http(client) => {
             let mut saved = 0;
@@ -223,7 +314,7 @@ pub(crate) fn command(cli: &Cli) -> Result<(), CliError> {
     match crate::run::open(&cli, crate::memory::actor(&cli))? {
         Target::Folder(vault) => crate::run::with_vault(&vault, &cli.command, cli.json),
         Target::Http(client) if answers && !cli.json => {
-            print(&client.ask::<Answer>(&cli)?);
+            print(&client.ask::<Answer>(cli.command.clone())?);
             Ok(())
         }
         Target::Http(client) => client.run(&cli),
@@ -265,6 +356,10 @@ pub(crate) fn on_vault(vault: &Vault, args: &HistoryArgs, json: bool) -> Result<
     if !args.keep.is_empty() {
         let recorded = vault.record_sessions(&args.keep)?;
         output::json(&json!({ "recorded": recorded }));
+    } else if let Some((prompt, repo, own)) = &args.prompt {
+        output::json(&vault.related_session(prompt, repo.as_deref(), own)?);
+    } else if !args.same.is_empty() {
+        output::json(&vault.same_errors(&args.same)?);
     } else if let Some(id) = &args.delete {
         let id = vault.forget_session(id)?;
         if json {
@@ -305,7 +400,7 @@ fn date(at: Timestamp) -> Date {
 }
 
 /// `Dec 19`, with the year when it isn't this one.
-fn day(date: Date) -> String {
+pub(crate) fn day(date: Date) -> String {
     let form = if date.year() == today().year() {
         "%b %-d"
     } else {

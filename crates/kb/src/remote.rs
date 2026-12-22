@@ -52,8 +52,8 @@ impl Client {
     /// A command's answer as data. Recalled facts come this way, to be
     /// checked against the code on this computer and printed here, and so
     /// do history's answers, to show days in this computer's time zone.
-    pub(crate) fn ask<T: serde::de::DeserializeOwned>(&self, cli: &Cli) -> Result<T, CliError> {
-        let reply = self.send(cli.command.clone(), true, cli.dry_run, Vec::new())?;
+    pub(crate) fn ask<T: serde::de::DeserializeOwned>(&self, command: Command) -> Result<T, CliError> {
+        let reply = self.send(command, true, false, Vec::new())?;
         if !reply.stderr.is_empty() {
             output::warn(reply.stderr.trim_end());
         }

@@ -25,6 +25,10 @@ pub struct Settings {
     /// `sessions`). Off until someone turns it on.
     #[serde(default)]
     pub history: bool,
+    /// Whether kb tells an agent about an earlier session that a prompt
+    /// picks up, unasked. Needs `history`.
+    #[serde(default)]
+    pub speak: bool,
 }
 
 fn on() -> bool {
@@ -38,12 +42,13 @@ impl Default for Settings {
             plugin: true,
             memory: false,
             history: false,
+            speak: false,
         }
     }
 }
 
 /// The settings' names, as `kb config` takes them.
-pub const KEYS: [&str; 4] = ["todos", "plugin", "memory", "history"];
+pub const KEYS: [&str; 5] = ["todos", "plugin", "memory", "history", "speak"];
 
 /// The setting `key` names, allowing for other spellings.
 pub fn canonical(key: &str) -> Option<&'static str> {
@@ -52,6 +57,7 @@ pub fn canonical(key: &str) -> Option<&'static str> {
         "plugin" | "plugins" => Some("plugin"),
         "memory" => Some("memory"),
         "history" => Some("history"),
+        "speak" | "speak-up" => Some("speak"),
         _ => None,
     }
 }
@@ -73,6 +79,7 @@ impl Settings {
             Some("plugin") => self.plugin = flag,
             Some("memory") => self.memory = flag,
             Some("history") => self.history = flag,
+            Some("speak") => self.speak = flag,
             _ => {
                 return Err(Error::Invalid(format!(
                     "there's no setting called `{key}`. The settings are: {}.",
@@ -91,6 +98,7 @@ impl Settings {
             ("plugin", word(self.plugin)),
             ("memory", word(self.memory)),
             ("history", word(self.history)),
+            ("speak", word(self.speak)),
         ]
     }
 

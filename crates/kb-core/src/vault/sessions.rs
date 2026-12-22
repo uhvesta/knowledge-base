@@ -6,13 +6,25 @@ use std::fs;
 use super::{Vault, write_file};
 use crate::error::Error;
 use crate::history::RECORDS;
-use crate::sessions::{Answer, Ask, Index, SESSIONS_DIR, Session, answer};
+use crate::sessions::{Answer, Ask, Index, Problem, Related, SESSIONS_DIR, Session, answer, related, same_errors};
 
 impl Vault {
     /// Answers a question from the records.
     pub fn ask_history(&self, ask: &Ask) -> Result<Answer, Error> {
         self.settings.check_history()?;
         Ok(answer(&Index::open(&self.root)?.all()?, ask))
+    }
+
+    /// Errors that came up in recorded sessions, by their `same_as`.
+    pub fn same_errors(&self, signatures: &[String]) -> Result<Vec<Problem>, Error> {
+        self.settings.check_history()?;
+        Ok(same_errors(Index::open(&self.root)?.all()?, signatures))
+    }
+
+    /// The session that a prompt typed in session `own` picks up, if any.
+    pub fn related_session(&self, prompt: &str, repo: Option<&str>, own: &str) -> Result<Option<Related>, Error> {
+        self.settings.check_history()?;
+        Ok(related(&Index::open(&self.root)?.all()?, prompt, repo, own))
     }
 
     /// One record, by its id or the start or end of it.

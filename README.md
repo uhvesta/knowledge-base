@@ -165,6 +165,25 @@ kb memory wrong m_k3x9p1 --reason "It has one now."
 - **Agents** on `kb mcp` get `recall` and `remember` as tools while memory is on, and don't see them while it's off. A rule from an agent is only a suggestion until you run `kb memory confirm <id>`.
 - **It's all files:** each fact is a small markdown file in the vault's `.kb/memory/` and each change a commit, so `kb undo` works. Anything that looks like a password or a token is refused. `kb memory off` keeps the facts, and `kb memory clear` deletes them.
 
+### History
+
+History is a second part of memory, with a switch of its own: `kb memory on history`. While it's on, the kb plugin keeps a short record of each Claude Code session in the vault: what you asked, the commits, tickets and pull requests, and the errors commands gave. Then ask:
+
+```sh
+kb history what was that infra ci bazel bug
+kb history dec 19                 # what was done that day
+kb history --failures --topic infra
+kb history the jira tickets
+kb history import                 # what older sessions there are to record
+```
+
+- **Answers come only from the records.** No model writes or sums up anything. When nothing fits, it says so and how far back history goes.
+- **Agents** on `kb mcp` get a `past_sessions` tool while history is on, so you can ask in your own words.
+- **Secrets are taken out** before a record is saved: tokens, keys, passwords after a word like "password". Records hold what you typed, though, so think of who can read the vault.
+- **It's all files** in the vault's `.kb/sessions/`, and they go wherever the vault goes. `kb log` and `kb undo` pass over them. `kb history --delete <id>` takes one out, though git keeps what was committed.
+- **Errors that come back:** with memory on too, when an error returns on another day and no fact covers it, the agent shows you a lesson and asks before it saves one.
+- **Unasked:** `kb config speak on` lets kb point the agent to an earlier session when your prompt picks one up, such as "back to the flaky deploy". It's off unless you turn it on, and says nothing most of the time.
+
 ### Another computer over SSH
 
 `kb ssh devbox` makes this computer's vault the default vault on `devbox`:

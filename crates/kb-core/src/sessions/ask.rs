@@ -132,6 +132,8 @@ pub struct Problem {
     pub times: usize,
     pub first: Timestamp,
     pub last: Timestamp,
+    /// The days it came up on, by the clock here, oldest first.
+    pub days: Vec<Date>,
     pub repos: Vec<String>,
     /// The sessions it came up in, newest first.
     pub sessions: Vec<String>,
@@ -141,6 +143,8 @@ pub struct Problem {
     /// How the latest of them ended, in its agent's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_with: Option<String>,
+    /// What makes it the same error: see `Failure`.
+    pub same_as: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -300,9 +304,8 @@ fn read(ask: &Ask, today: Date, total: usize, has: impl Fn(&str) -> usize, keys:
     (terms, understood)
 }
 
-pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
-    let zone = crate::clock::time_zone();
-    let day = |at: Timestamp| at.to_zoned(zone.clone()).date();
+/// Reads a question against the records.
+fn read_for(records: &[Found], ask: &Ask) -> (Terms, Understood) {
     let mut keys: Vec<&str> = records
         .iter()
         .flat_map(|r| r.session.tickets.iter().filter_map(|t| t.split('-').next()))
@@ -310,7 +313,33 @@ pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
     keys.sort_unstable();
     keys.dedup();
     let having = |word: &str| records.iter().filter(|r| r.has(word)).count();
-    let (looked_for, mut understood) = read(ask, crate::clock::zoned_now().date(), records.len(), having, &keys);
+    read(ask, crate::clock::zoned_now().date(), records.len(), having, &keys)
+}
+
+/// What a text would be looked for by, everyday words aside, where the
+/// records have it.
+pub(super) fn looks_for(records: &[Found], ask: &Ask) -> Vec<String> {
+    let (terms, _) = read_for(records, ask);
+    let known = |t: &String| records.iter().any(|r| r.session.topics.contains(t));
+    let words = terms.words.into_iter();
+    let words = words.filter(|(key, _, weight)| *weight >= 0.4 && records.iter().any(|r| r.has(key)));
+    let mut out: Vec<String> = if terms.topics.len() == 1 && terms.topics[0] == "infra" {
+        terms.topics
+    } else {
+        terms.topics.into_iter().filter(known).collect()
+    };
+    out.extend(words.map(|(_, written, _)| written));
+    out
+}
+
+pub(super) fn is_problem_word(word: &str) -> bool {
+    lists(PROBLEMS, word) || lists(WENT_WRONG, word) && word != "up"
+}
+
+pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
+    let zone = crate::clock::time_zone();
+    let day = |at: Timestamp| at.to_zoned(zone.clone()).date();
+    let (looked_for, mut understood) = read_for(records, ask);
     let topic_known = |t: &str| records.iter().any(|r| r.session.topics.iter().any(|s| s == t));
     let word_known = |w: &str| records.iter().any(|r| r.has(w));
     understood.in_no_record = looked_for
@@ -412,6 +441,7 @@ pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
 fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Shown>) {
     let mut found: BTreeMap<String, (f64, Problem)> = BTreeMap::new();
     let mut without = Vec::new();
+    let zone = crate::clock::time_zone();
     for shown in sessions {
         let mut any = false;
         for failure in &shown.session.failures {
@@ -442,15 +472,18 @@ fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Show
                         times: 0,
                         first: failure.at,
                         last: failure.at,
+                        days: Vec::new(),
                         repos: Vec::new(),
                         sessions: Vec::new(),
                         committed_after: after(),
                         ended_with: shown.session.said.clone(),
+                        same_as: failure.same_as.clone(),
                     },
                 )
             });
             *best = best.max(share);
             problem.times += failure.times;
+            problem.days.push(failure.at.to_zoned(zone.clone()).date());
             problem.first = problem.first.min(failure.at);
             if failure.at > problem.last {
                 problem.last = failure.at;
@@ -470,6 +503,10 @@ fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Show
         }
     }
     let mut found: Vec<(f64, Problem)> = found.into_values().collect();
+    for (_, problem) in &mut found {
+        problem.days.sort_unstable();
+        problem.days.dedup();
+    }
     found.sort_by(|(a, x), (b, y)| b.total_cmp(a).then(y.last.cmp(&x.last)));
     (found.into_iter().map(|(_, p)| p).collect(), without)
 }
@@ -485,6 +522,18 @@ fn is_ticket(ticket: &str, asked: &str) -> bool {
     ticket
         .strip_prefix(asked)
         .is_some_and(|rest| rest.is_empty() || !asked.contains('-') && rest.starts_with('-'))
+}
+
+/// The errors whose `same_as` is one of `signatures`, wherever they came up.
+pub(crate) fn same_errors(records: Vec<Found>, signatures: &[String]) -> Vec<Problem> {
+    let shown = records.into_iter().map(|r| Shown::new(r.id, r.session)).collect();
+    let anything = Terms {
+        topics: Vec::new(),
+        words: Vec::new(),
+    };
+    let (mut found, _) = problems(shown, &anything);
+    found.retain(|p| signatures.contains(&p.same_as));
+    found
 }
 
 fn tickets_in(sessions: &[Shown], only: &[String]) -> Vec<Ticket> {

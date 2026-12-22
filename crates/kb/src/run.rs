@@ -315,11 +315,19 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
             if !global::settings().plugin {
                 return Ok(());
             }
+            if matches!(hook, HookCommand::Prompt) {
+                if let Some(said) = crate::history::speak(&cli, &input) {
+                    output::line(said);
+                }
+                return Ok(());
+            }
             let ended = matches!(hook, HookCommand::End);
-            if !ended && let Some(decision) = crate::hook::stop(&input) {
+            let decision = if ended { None } else { crate::hook::stop(&input) };
+            let lesson = crate::history::hook(&cli, &input, ended);
+            // One thing at a time: the lesson can wait for the next stop.
+            if let Some(decision) = decision.or_else(|| crate::lesson::ask(lesson?)) {
                 output::line(decision);
             }
-            crate::history::hook(&cli, &input, ended);
         }
         Command::Skill(command) => skill(command, cli.dry_run, json)?,
         Command::InstallSkills(args) => install_skills(args, cli.dry_run, json)?,
@@ -356,7 +364,7 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
                     crate::memory::show(&vault.recall(&crate::memory::query(args))?, json)?;
                 }
                 (Command::Recall(_), Target::Http(client)) => {
-                    crate::memory::show(&client.ask::<Vec<_>>(&cli)?, json)?;
+                    crate::memory::show(&client.ask::<Vec<_>>(cli.command.clone())?, json)?;
                 }
                 (command, Target::Folder(vault)) => with_vault(vault, command, json)?,
                 (_, Target::Http(client)) => client.run(&cli)?,

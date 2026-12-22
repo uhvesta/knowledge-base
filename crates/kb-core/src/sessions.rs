@@ -16,14 +16,18 @@ mod dates;
 mod index;
 mod read;
 mod record;
+mod related;
 mod topics;
 
-pub(crate) use ask::answer;
 pub use ask::{Answer, Ask, Problem, Show, Shown, Ticket, Understood};
+pub(crate) use ask::{answer, same_errors};
 pub use dates::{Days, days, take as take_days};
 pub use read::Reader;
 pub use record::{Asked, CommitMade, Failure, Session};
 pub use topics::all as all_topics;
+
+pub use related::Related;
+pub(crate) use related::related;
 
 pub(crate) use index::Index;
 

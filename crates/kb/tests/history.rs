@@ -100,6 +100,10 @@ impl Setup {
     }
 
     fn hook(&self, event: &str, id: &str, transcript: &Path) {
+        assert_eq!(self.hook_says(event, id, transcript), "");
+    }
+
+    fn hook_says(&self, event: &str, id: &str, transcript: &Path) -> String {
         let mut child = self
             .command(&["hook", event])
             .stdin(Stdio::piped())
@@ -115,10 +119,8 @@ impl Setup {
             .write_all(input.to_string().as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
-            "{out:?}"
-        );
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
     }
 }
 
@@ -316,4 +318,118 @@ fn agents_get_a_tool_while_its_on() {
             .starts_with("Nothing recorded about kafka")
     );
     assert_eq!(answers[4]["isError"], true);
+}
+
+#[test]
+fn an_error_that_comes_back_is_asked_about_once() {
+    let kb = Setup::new();
+    let again = BAZEL.2.replace("1.2.3", "1.2.4");
+    let first = kb.session("aaaa-1", "2026-12-04", "why is bazel red in CI", BAZEL.1, BAZEL.2);
+    kb.hook("end", "aaaa-1", &first);
+    let second = kb.session("aaaa-2", "2026-12-19", "bazel again", BAZEL.1, &again);
+    // Only with lessons on too.
+    kb.hook("stop", "aaaa-2", &second);
+    kb.ok(&["memory", "on"]);
+    let said: Value = serde_json::from_str(&kb.hook_says("stop", "aaaa-2", &second)).unwrap();
+    let reason = said["reason"].as_str().unwrap();
+    assert_eq!(said["decision"], "block");
+    for part in [
+        "on 2 days (Dec 4 and Dec 19)",
+        "connect timed out",
+        "Save this lesson?",
+        "only once they've said yes",
+    ] {
+        assert!(reason.contains(part), "{part}: {reason}");
+    }
+    kb.hook("stop", "aaaa-2", &second);
+    assert_eq!(
+        kb.ok(&["memory", "ls"]),
+        "There's nothing in memory yet.\n",
+        "nothing is saved by asking"
+    );
+    // A third day says nothing, and a fourth asks again.
+    let third = kb.session("aaaa-3", "2026-12-20", "bazel again", BAZEL.1, &again);
+    kb.hook("stop", "aaaa-3", &third);
+    let fourth = kb.session("aaaa-4", "2026-12-21", "bazel again", BAZEL.1, &again);
+    assert!(kb.hook_says("stop", "aaaa-4", &fourth).contains("on 4 days"));
+}
+
+#[test]
+fn a_lesson_that_covers_it_ends_the_asking() {
+    let kb = Setup::new();
+    kb.ok(&["memory", "on"]);
+    kb.ok(&[
+        "remember",
+        "The runner can't reach musl's site. Rerun the job, or use the mirror.",
+        "--kind",
+        "fix",
+        "--about",
+        "error error downloading musltargz connect timed out",
+    ]);
+    for (id, day) in [("aaaa-1", "2026-12-04"), ("aaaa-2", "2026-12-19")] {
+        let file = kb.session(id, day, "why is bazel red in CI", BAZEL.1, BAZEL.2);
+        kb.hook("stop", id, &file);
+    }
+    // And a file that wasn't there twice is no lesson.
+    for (id, day) in [("bbbb-1", "2026-12-04"), ("bbbb-2", "2026-12-19")] {
+        let file = kb.session(
+            id,
+            day,
+            "look",
+            "cat notes.txt",
+            "cat: notes.txt: No such file or directory",
+        );
+        kb.hook("stop", id, &file);
+    }
+}
+
+#[test]
+fn speaks_up_only_when_a_prompt_picks_something_up() {
+    let kb = Setup::new();
+    let file = kb.session(
+        "aaaa-1",
+        "2026-12-19",
+        "the bazel job in CI is flaky, SYNC-412",
+        BAZEL.1,
+        BAZEL.2,
+    );
+    kb.hook("end", "aaaa-1", &file);
+    let says = |session: &str, prompt: &str| {
+        let mut child = kb
+            .command(&["hook", "prompt"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = json!({ "session_id": session, "prompt": prompt });
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let flakes = "continue fixing infra flake issues";
+    assert_eq!(says("b", flakes), "", "off unless it's turned on");
+    kb.ok(&["config", "speak", "on"]);
+    let said = says("b", flakes);
+    assert!(
+        said.contains("a session on Dec 19") && said.lines().count() == 2,
+        "{said}"
+    );
+    assert_eq!(says("b", flakes), "", "once in a session");
+    assert_eq!(says("aaaa-1", flakes), "", "not about the session itself");
+    for prompt in [
+        "ok continue",
+        "still failing",
+        "yes",
+        "add a bazel target for the docs",
+        "SYNC-999 please",
+    ] {
+        assert_eq!(says("c", prompt), "", "{prompt}");
+    }
+    assert!(says("d", "what's left on sync-412").contains("(SYNC-412)"));
+    let pasted = "got this\nERROR: Error downloading musl-1.9.9.tar.gz: connect timed out";
+    assert!(says("e", pasted).contains("Dec 19"));
 }

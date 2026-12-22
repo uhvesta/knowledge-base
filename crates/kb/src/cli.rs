@@ -304,7 +304,7 @@ pub(crate) enum Command {
     /// Settings for every vault on this computer: `kb config` lists them,
     /// `kb config todos off` switches to-do lists off.
     Config {
-        /// The setting: todos, plugin, memory or history.
+        /// The setting: todos, plugin, memory, history or speak.
         key: Option<String>,
         /// on or off.
         value: Option<String>,
@@ -382,6 +382,9 @@ pub(crate) enum HookCommand {
     /// Claude Code's SessionEnd hook: with history on, saves the session's
     /// record.
     End,
+    /// Claude Code's UserPromptSubmit hook: with history and speak on, tells
+    /// the agent of an earlier session that the prompt picks up.
+    Prompt,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
@@ -825,6 +828,14 @@ pub(crate) struct HistoryArgs {
     #[arg(skip)]
     #[serde(default)]
     pub(crate) keep: Vec<kb_core::sessions::Session>,
+    /// Errors another computer asks about, by what makes them the same.
+    #[arg(skip)]
+    #[serde(default)]
+    pub(crate) same: Vec<String>,
+    /// A prompt typed on another computer, with its repository and session.
+    #[arg(skip)]
+    #[serde(default)]
+    pub(crate) prompt: Option<(String, Option<String>, String)>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
