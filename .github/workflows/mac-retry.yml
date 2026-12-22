@@ -1,0 +1,43 @@
+name: Retry Mac tests GitHub didn't run
+
+# GitHub is often short of Mac runners. A job that waits too long for one is
+# cancelled with "The job was not acquired by Runner of type hosted", before
+# any of it runs. This runs such jobs again, up to three more times. A job
+# that ran and failed is left as it is.
+on:
+  workflow_run:
+    workflows: [Mac tests]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run again the jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          unrun=0
+          ran_and_failed=0
+          for url in $(gh api "repos/$REPO/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .check_run_url'); do
+            notes=$(gh api "$url/annotations" --jq '.[].message')
+            if [[ "$notes" == *"not acquired by Runner"* ]]; then
+              unrun=$((unrun + 1))
+            else
+              ran_and_failed=$((ran_and_failed + 1))
+            fi
+          done
+          echo "Jobs that never got a runner: $unrun. Jobs that ran and failed: $ran_and_failed."
+          if [ "$unrun" -gt 0 ] && [ "$ran_and_failed" -eq 0 ]; then
+            sleep 120
+            gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun-failed-jobs"
+            echo "Asked GitHub to run them again."
+          fi
