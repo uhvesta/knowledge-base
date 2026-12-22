@@ -67,6 +67,20 @@ fn day(then: &Zoned, now: &Zoned) -> String {
     }
 }
 
+/// The day something was done, as a phrase: "today", "yesterday", "Dec 3".
+pub fn since(at: Timestamp, now: &Zoned) -> String {
+    let then = at.to_zoned(now.time_zone().clone()).date();
+    if then == now.date() {
+        "today".into()
+    } else if now.date().yesterday().is_ok_and(|y| y == then) {
+        "yesterday".into()
+    } else if then.year() == now.date().year() {
+        then.strftime("%b %-d").to_string()
+    } else {
+        then.strftime("%b %-d, %Y").to_string()
+    }
+}
+
 /// Now, in the computer's time zone.
 pub fn now() -> Zoned {
     kb_core::clock::zoned_now()

@@ -1,6 +1,6 @@
 ---
 name: kb
-description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base", or to set or check a note's status (todo, active, shelved, blocked, done, archived). Also use it before starting work that may already have notes, to check what is recorded. For specific jobs, the specialist kb skills build on this one. They are kb-push (put a doc into kb), kb-pull (read a note and what changed), kb-design-review (review a doc and leave comments), kb-comments (work through comments left on a note), kb-capture (notes for the future), kb-goal (turn a trace, a bug report or a rough idea into a goal), kb-child (child sessions), kb-handoff (pause and resume work) and kb-compact (compact part of a note into a pill, like compacting a chat).
+description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base", or to set or check a note's status (todo, active, shelved, blocked, done, archived). Also use it before starting work that may already have notes, to check what is recorded, and when the user asks what was done before, such as "what was that bazel bug we hit", "what did the agent do on Tuesday" or "which tickets were there". For specific jobs, the specialist kb skills build on this one. They are kb-push (put a doc into kb), kb-pull (read a note and what changed), kb-design-review (review a doc and leave comments), kb-comments (work through comments left on a note), kb-capture (notes for the future), kb-goal (turn a trace, a bug report or a rough idea into a goal), kb-child (child sessions), kb-handoff (pause and resume work) and kb-compact (compact part of a note into a pill, like compacting a chat).
 ---
 
 # Knowledge Base (`kb`)
@@ -86,6 +86,21 @@ Attach a web link the same way: `kb attach <note> https://github.com/owner/repo/
 ## Pruning attachments
 
 When the user asks you to clean up or prune a note's attachments, do it with `kb detach`; it asks nothing first. Check `kb attachments <note> --json`, then remove what they asked for in one command so it is one change: `kb detach <note> old.log stale.diff https://example.com/old --agent <name>`. `--links` removes every link and keeps the files; `--all` removes everything. History keeps every removed file: `kb undo --agent <name>` (or `kb undo <commit>`) brings them back, and so does restoring the note to an earlier version with `kb restore <note> --at <commit>`. Tell the user what you removed.
+
+## Lessons and history
+
+The user can have kb remember things between sessions. `kb memory --json` says what's on in the vault that agents in this folder save to. Each part is off unless the user turned it on, and a part that's off refuses. Don't turn one on yourself: say that it's off, and that `kb memory on` or `kb memory on history` turns it on.
+
+| Task | Command |
+|---|---|
+| Look before a task, and when you hit an error | `kb recall "<file names, error text, key words>" --json` (most often there's nothing, and that's fine) |
+| Save what would have saved time | `kb remember "<one plain statement>" --kind fix\|decision\|dead-end\|gotcha --agent <name>`, with `--code path:lines` for the code it's about |
+| What was done, asked, hit or fixed before | `kb history <the user's words> --json`, with `--day "dec 19"`, `--topic infra`, `--failures` or `--tickets` to narrow it |
+| One session in full | `kb history --show <id> --json` |
+
+- **Answer only from what history prints,** with the days. When it prints nothing, say that nothing is recorded. Never fill the gap from what you think happened.
+- **Ask before saving a fix for a problem that came back.** Show the user the lesson as you'd save it, and save it when they say yes.
+- **A rule is the user's to make.** `--kind rule` from an agent is only a suggestion until they confirm it.
 
 ## Pushing a document
 

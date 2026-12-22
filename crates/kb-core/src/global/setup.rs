@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::{Global, KnownVault, Location, layers::place};
 use crate::Error;
-use crate::layers::{AgentMemory, Reach, SavesTo, Setup, SetupChange, VaultMemory};
+use crate::layers::{AgentMemory, Reach, SavesTo, Setup, SetupChange, VaultMemory, short_path};
 use crate::memory::{Index, MEMORY_DIR, State};
 use crate::sessions::SESSIONS_DIR;
 use crate::skills::{self, Agent, Home, Outcome};
@@ -13,19 +13,35 @@ use crate::skills::{self, Agent, Home, Outcome};
 impl Global {
     /// Everything there is to show. Vaults whose folders are gone are left
     /// out.
-    pub fn memory_setup(&self, home: &Home) -> Result<Setup, Error> {
+    pub fn memory_setup(&self, open: Option<&Path>, home: &Home) -> Result<Setup, Error> {
+        let near = home.dir.canonicalize().unwrap_or_else(|_| home.dir.clone());
         let known: Vec<KnownVault> = self.vaults()?.into_iter().filter(|v| !v.missing).collect();
         let vaults = known
             .iter()
-            .map(|v| self.vault_memory(&v.location, &v.name))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|v| {
+                let mut memory = self.vault_memory(&v.location, &v.name)?;
+                if v.location.root().is_some() {
+                    memory.shown = short_path(Path::new(&memory.place), &near);
+                }
+                Ok(memory)
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
         let mut folders = self.save_folders()?;
         if folders.last().is_none_or(|f| f.folder.is_some()) {
             // What kb would use there: the vault set as the default.
             let vault = known.iter().find(|v| v.default).map(|v| place(&v.location));
-            folders.push(SavesTo { folder: None, vault });
+            folders.push(SavesTo {
+                folder: None,
+                shown: String::new(),
+                unset: vault.is_none(),
+                vault,
+            });
+        }
+        for saves in &mut folders {
+            saves.shown = short_path(Path::new(&saves.shown), &near);
         }
         Ok(Setup {
+            open: open.map(|root| place(&Location::Folder { root: root.into() })),
             vaults,
             folders,
             agents: agents(home),
@@ -54,6 +70,7 @@ impl Global {
         Ok(VaultMemory {
             name: name.to_string(),
             place: place(vault),
+            shown: place(vault),
             reach,
             switches,
             facts,
@@ -80,7 +97,17 @@ impl Global {
                     .into_iter()
                     .find(|a| a.id() == agent)
                     .ok_or_else(|| Error::Invalid(format!("kb doesn't know the agent {agent}.")))?;
-                skills::install_at(home, &[agent], false, false).map_err(|e| Error::Invalid(e.to_string()))?;
+                let steps =
+                    skills::install_at(home, &[agent], false, false).map_err(|e| Error::Invalid(e.to_string()))?;
+                // Its files are there, but it may still need its own command
+                // to turn them on, and the steps say how.
+                if !agents(home).iter().any(|a| a.id == agent.id() && a.connected) {
+                    let notes: Vec<String> = steps.into_iter().flat_map(|s| s.notes).collect();
+                    return Err(Error::Invalid(format!(
+                        "{agent} isn't connected yet. {}",
+                        notes.join(" ")
+                    )));
+                }
             }
         }
         Ok(())
@@ -106,11 +133,12 @@ fn agents(home: &Home) -> Vec<AgentMemory> {
         .into_iter()
         .filter(|a| a.is_here(&home.dir))
         .map(|agent| {
-            let mut own = steps.iter().filter(|s| s.agents.contains(&agent));
+            let own: Vec<_> = steps.iter().filter(|s| s.agents.contains(&agent)).collect();
             AgentMemory {
                 id: agent.id().into(),
                 name: agent.to_string(),
-                connected: own.any(|s| {
+                outdated: own.iter().any(|s| s.outcome == Outcome::Outdated),
+                connected: own.iter().any(|s| {
                     s.outcome != Outcome::NotInstalled && s.notes.iter().all(|n| !n.starts_with("Not turned on"))
                 }),
                 records: agent == Agent::Claude,

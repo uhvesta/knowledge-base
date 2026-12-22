@@ -129,8 +129,10 @@ impl Global {
             .query_map([], |r| {
                 let folder: String = r.get(0)?;
                 Ok(SavesTo {
+                    shown: folder.clone(),
                     folder: Some(folder).filter(|f| f != ANY),
                     vault: r.get(1)?,
+                    unset: false,
                 })
             })
             .map_err(&fail)?;

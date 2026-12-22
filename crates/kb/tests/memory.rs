@@ -291,10 +291,17 @@ fn works_on_a_vault_behind_a_server() {
     let fact = "Pasting into the terminal needs bracketed paste switched on first.";
     // This computer has a switch of its own for it.
     let off = remote(&["remember", fact, "--kind", "gotcha"]);
-    assert!(off.0 == Some(5) && off.2.contains("memory is off for the vault at"), "{off:?}");
-    assert_eq!(remote(&["memory", "on"]).0, Some(0));
+    assert!(
+        off.0 == Some(5) && off.2.contains("memory is off for the vault at"),
+        "{off:?}"
+    );
+    let on = remote(&["memory", "on"]);
+    assert_eq!(on.0, Some(0), "{on:?}");
     let refused = remote(&["memory", "on", "history", "--yes"]);
-    assert!(refused.0 == Some(5) && refused.2.contains("on the computer that serves it"), "{refused:?}");
+    assert!(
+        refused.0 == Some(5) && refused.2.contains("on the computer that serves it"),
+        "{refused:?}"
+    );
     let saved = remote(&["remember", fact, "--kind", "gotcha", "--code", "src/term.rs:2-3"]);
     assert_eq!(saved.0, Some(0), "{}", saved.2);
     let shown = remote(&["recall", "pasting in the terminal"]);
@@ -306,7 +313,7 @@ fn works_on_a_vault_behind_a_server() {
     kb.ok(&["memory", "off"]);
     let refused = remote(&["recall", "pasting in the terminal"]);
     assert_eq!(refused.0, Some(5));
-    assert!(refused.2.contains("computer that serves this vault"), "{refused:?}");
+    assert!(refused.2.contains("on the computer that serves it"), "{refused:?}");
 }
 
 /// Stops a server when the test ends, however it ends.

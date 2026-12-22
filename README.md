@@ -150,7 +150,34 @@ A vault can also be another computer's: `kb vaults add http://devbox:7777 --toke
 
 ### Memory
 
-Memory is optional and off until you run `kb memory on`, for this computer. It holds short facts that you and your agents can recall later: rules, decisions, fixes, dead ends and gotchas.
+Memory is optional. It has three parts, each off until you turn it on, for one vault at a time:
+
+- **Lessons:** short facts that you and your agents can recall later: rules, decisions, fixes, dead ends and gotchas.
+- **History:** a short record of each agent session, so you can ask what was done and what broke.
+- **Speak up:** kb points the agent to an earlier session when your prompt picks one up.
+
+```bash
+kb memory                         # what's on, for the vault agents here save to
+kb memory on                      # lessons
+kb memory on history              # says where its records will go first
+kb memory on speak                # needs history
+kb memory off history             # what's saved stays in the vault
+```
+
+In the desktop app, **Memory settings…** in the palette has the same switches.
+
+**Where agents save** goes by the folder they work in. In a vault's folder that's the vault, and elsewhere it's your default vault, unless you pick one. A choice holds for the folders inside it too:
+
+```bash
+cd ~/work && kb memory save-to Work     # agents in ~/work save to the vault Work
+kb memory save-to none                  # agents here save nothing
+kb memory save-to --any Notes           # every folder without a choice of its own
+kb memory save-to --forget              # take this folder's choice away
+```
+
+A vault on another computer has a switch there too, and both have to be on.
+
+#### Lessons
 
 ```bash
 kb remember "The runner has no keychain, so sign on a Mac." --kind gotcha --code scripts/sign.sh:10-24
@@ -162,12 +189,12 @@ kb memory wrong m_k3x9p1 --reason "It has one now."
 - **A fact** is one statement of up to 280 characters. It applies in the repository you're in, or everywhere with `--everywhere`. Longer explanations stay in notes, which `--note` points to, and `--about` adds other words to find it by.
 - **Recall** weighs the words a fact shares with your question, names and rare words most, and how much of the question they cover. It says what matched, and says nothing when nothing fits. It runs on your computer, with no model.
 - **Code** that a fact cites with `--code` is checked when it's recalled, so you're told when it has changed since.
-- **Agents** on `kb mcp` get `recall` and `remember` as tools while memory is on, and don't see them while it's off. A rule from an agent is only a suggestion until you run `kb memory confirm <id>`.
+- **Agents** on `kb mcp` get `recall` and `remember` as tools while lessons are on, and don't see them while they're off. A rule from an agent is only a suggestion until you run `kb memory confirm <id>`.
 - **It's all files:** each fact is a small markdown file in the vault's `.kb/memory/` and each change a commit, so `kb undo` works. Anything that looks like a password or a token is refused. `kb memory off` keeps the facts, and `kb memory clear` deletes them.
 
-### History
+#### History
 
-History is a second part of memory, with a switch of its own: `kb memory on history`. While it's on, the kb plugin keeps a short record of each Claude Code session in the vault: what you asked, the commits, tickets and pull requests, and the errors commands gave. Then ask:
+With `kb memory on history`, the kb plugin keeps a short record of each Claude Code session in the vault: what you asked, the commits, tickets and pull requests, and the errors commands gave. Other agents can read history but don't record theirs yet. Then ask:
 
 ```sh
 kb history what was that infra ci bazel bug
@@ -178,11 +205,11 @@ kb history import                 # what older sessions there are to record
 ```
 
 - **Answers come only from the records.** No model writes or sums up anything. When nothing fits, it says so and how far back history goes.
-- **Agents** on `kb mcp` get a `past_sessions` tool while history is on, so you can ask in your own words.
+- **Agents** on `kb mcp` get a `past_sessions` tool while history is on, and Claude Code is told of `kb history` when a session starts, so you can ask in your own words.
 - **Secrets are taken out** before a record is saved: tokens, keys, passwords after a word like "password". Records hold what you typed, though, so think of who can read the vault.
-- **It's all files** in the vault's `.kb/sessions/`, and they go wherever the vault goes. `kb log` and `kb undo` pass over them. `kb history --delete <id>` takes one out, though git keeps what was committed.
-- **Errors that come back:** with memory on too, when an error returns on another day and no fact covers it, the agent shows you a lesson and asks before it saves one.
-- **Unasked:** `kb config speak on` lets kb point the agent to an earlier session when your prompt picks one up, such as "back to the flaky deploy". It's off unless you turn it on, and says nothing most of the time.
+- **It's all files** in the vault's `.kb/sessions/`, and they go wherever the vault goes, which is why turning it on asks for `--yes` when the vault syncs to a remote. `kb log` and `kb undo` pass over them. `kb history --delete <id>` takes one out, though git keeps what was committed.
+- **Errors that come back:** with lessons on too, when an error returns on another day and no fact covers it, the agent shows you a lesson and asks before it saves one.
+- **Unasked:** `kb memory on speak` lets kb point the agent to an earlier session when your prompt picks one up, such as "back to the flaky deploy". It's off unless you turn it on, and says nothing most of the time.
 
 ### Another computer over SSH
 
@@ -340,6 +367,7 @@ The window has the library and the note tree on the left, the note in the middle
 - **Three ways to show a note**, switched at the top right of it. **Rendered** is for reading and commenting: select text to comment on it. **Source preview** (**⌘⇧E**) draws the note the same way, but click a paragraph, heading, list item, quote or code block to edit its markdown where it is, or click under the last block to add a paragraph, and tasks tick. It saves when you click away, on **⌘Enter** or **⌘S**; **Escape** puts it back as it was. **Source** (**⌘E**, or **Edit source** under a flowchart) is the whole file, frontmatter and all; it saves when you pause typing, on **⌘S**, and when you switch away. These work in the web app too.
 - **Compacting:** **Compact** at the top of the note compacts everything so far into a pill at the bottom of the note. To compact any text where it is, select it: in Rendered, press **Compact** beside **Comment** over the selection; in Source or Source preview, press Cmd-Shift-K (Ctrl-Shift-K elsewhere) or run **Compact selection** from the palette. The selection becomes a pill right where it was. Click it to open its text in place, and again to close it; pills inside it open the same way. **Uncompact** in an open pill puts the text back in the note. To move a pill, move its `{{compacted:…}}` line in Source or Source preview.
 - **Due dates** show under the status in the inspector: **Add due date** (or **Set due date…** in the palette) lets you type a day, like `fri`, `tomorrow`, `+3d` or `2027-01-15`, or pick one, and **Clear** takes it away. A late date shows in red until the note is done.
+- **Memory settings…** (`>memory` in the palette) turns lessons, history and speaking up on or off for a vault, picks which vault the agents in a folder save to, and connects an agent. Turning history on says first where its records will go. This is in the desktop app; the terminal has `kb memory`.
 - **To-do lists** can be switched off for every vault on this computer from the palette (**Turn off to-do lists**), or with `kb config todos off`. The inspector and the board then hide them; the lists stay in the notes.
 - **The inspector** on the right folds: click a section's name (Attachments, Status, Type and tags, To-do, Parent, Links, Backlinks, History) to fold it away, and the app remembers. **To-do** is the note's optional checklist: **Add…** adds an item, a click ticks one, and **Compact done** squashes the ticked ones into one pill at the top of the list, which opens in place like any pill. **Links** lists every note this one links to; the ones under its Links heading can be removed there, and the ones in its sentences go when you edit the sentence.
 - **⌘B** (or `⌘\`): hide or show the sidebar, and **⌘I** the inspector. Drag the sidebar's edge to widen it, or double click the edge to put it back; the app keeps its width, which sections are folded and what's hidden for next time.

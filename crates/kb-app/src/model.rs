@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use kb_core::layers::{Layer, Setup, SetupChange, VaultMemory};
 use kb_core::ops::Op;
 use kb_core::{SearchHit, Status, ThreadState, TreeNode};
 use tca::{Effect, Reducer};
@@ -280,6 +281,41 @@ impl Review {
     }
 }
 
+/// The Memory sheet, open over the window.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MemorySheet {
+    /// How memory is set up, once it's read.
+    pub setup: Option<Setup>,
+    /// The place of the vault picked, or none for the one that's open.
+    pub vault: Option<String>,
+    pub menu: Option<MemoryMenu>,
+    /// Turning history on for this vault waits for a yes.
+    pub confirm: Option<String>,
+    /// History is to be turned on for the open vault once it's known.
+    pub ask: bool,
+    /// The agent kb is being set up in.
+    pub connecting: Option<String>,
+}
+
+impl MemorySheet {
+    /// The vault it shows: the one picked, else the one that's open, else
+    /// the first there is.
+    pub fn shown(&self) -> Option<&VaultMemory> {
+        let setup = self.setup.as_ref()?;
+        let place = self.vault.as_ref().or(setup.open.as_ref());
+        place.and_then(|p| setup.vault(p)).or(setup.vaults.first())
+    }
+}
+
+/// The menu open on the Memory sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryMenu {
+    /// Which vault to show.
+    Vault,
+    /// Which vault a folder's agents save to, by its row.
+    Folder(usize),
+}
+
 /// The comments panel beside a note.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommentsView {
@@ -324,6 +360,9 @@ pub struct State {
     pub notice: Option<String>,
     /// The palette offers to install kb for the coding agents here.
     pub can_install_skills: bool,
+    /// The palette offers to set memory up on this computer.
+    pub can_set_memory: bool,
+    pub memory: Option<MemorySheet>,
     /// The error is the library failing to load, so the next load that
     /// works clears it. A failed write stays until it's dismissed.
     pub load_failed: bool,
@@ -667,6 +706,8 @@ impl Default for State {
             error: None,
             notice: None,
             can_install_skills: false,
+            can_set_memory: false,
+            memory: None,
             load_failed: false,
             table: false,
             outline: false,
@@ -1017,6 +1058,18 @@ pub enum Action {
     SplitReview(bool),
     /// Starts a comment on lines of the open diff.
     StartCodeComment(kb_core::CodeAnchor),
+    /// Opens the Memory sheet, asking first whether to turn history on
+    /// (true) for the open vault.
+    OpenMemory(bool),
+    CloseMemory,
+    MemoryLoaded(Result<Setup, String>),
+    /// Shows another vault's switches, by its place.
+    ShowMemoryOf(String),
+    OpenMemoryMenu(Option<MemoryMenu>),
+    /// Changes how memory is set up. Turning history on asks first.
+    ChangeMemory(SetupChange),
+    /// Yes or no to turning history on.
+    AnswerMemory(bool),
 }
 
 /// What the palette can do besides opening a note.
@@ -1047,6 +1100,10 @@ pub enum Command {
     AttachUrl(String),
     /// Installs kb for the coding agents on this computer.
     InstallSkills,
+    /// Opens the Memory sheet.
+    Memory,
+    /// Turns a part of memory on or off for the open vault.
+    Switch(Layer, bool),
     /// Compacts the text selected in the open note into a pill where it
     /// is. The window runs it, since it knows the selection.
     CompactSelection,
@@ -1329,6 +1386,9 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
             "todo to-do checklist checkbox tasks disable enable hide show switch setting",
         ));
     }
+    if state.can_set_memory {
+        all.extend(memory_commands(state));
+    }
     if state.can_install_skills {
         all.push((
             Item {
@@ -1352,6 +1412,52 @@ fn commands(state: &State, query: &str) -> Vec<Item> {
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored.into_iter().map(|(_, _, item)| item).collect()
+}
+
+/// What the palette offers for memory: its sheet, and the open vault's
+/// switches.
+fn memory_commands(state: &State) -> Vec<(Item, &'static str)> {
+    let item = |command, label: String, detail: String, shortcut| Item {
+        kind: ItemKind::Command(command),
+        label,
+        detail,
+        shortcut,
+    };
+    let mut out = vec![(
+        item(
+            Command::Memory,
+            "Memory settings…".into(),
+            "Lessons, history, vaults and agents".into(),
+            "",
+        ),
+        "memory settings remember recall agents lessons history speak vault",
+    )];
+    if let Some(library) = &state.library {
+        for (layer, on) in [
+            (Layer::Lessons, library.settings.memory),
+            (Layer::History, library.settings.history),
+        ] {
+            out.push((
+                item(
+                    Command::Switch(layer, !on),
+                    format!("Turn {} {layer}", if on { "off" } else { "on" }),
+                    format!("in {}", library.name),
+                    if on { "on" } else { "off" },
+                ),
+                "memory remember recall agents enable disable switch setting",
+            ));
+        }
+    }
+    out.push((
+        item(
+            Command::Memory,
+            "Choose where agents save…".into(),
+            "a vault for each folder".into(),
+            "",
+        ),
+        "memory save vault folder agents",
+    ));
+    out
 }
 
 /// A typed link's label and the note it names: `blocked by: Sync` is
@@ -1785,11 +1891,29 @@ impl App {
                     value: if on { "on" } else { "off" }.into(),
                 }),
             ),
+            ItemKind::Command(Command::Memory) => self.reduce(state, Action::OpenMemory(false)),
+            ItemKind::Command(Command::Switch(Layer::History, true)) => self.reduce(state, Action::OpenMemory(true)),
+            ItemKind::Command(Command::Switch(layer, on)) => {
+                let change = SetupChange::Turn {
+                    vault: String::new(),
+                    layer,
+                    on,
+                };
+                self.reduce(state, Action::ChangeMemory(change))
+            }
             ItemKind::Command(Command::InstallSkills) => {
                 let backend = self.backend.clone();
                 Effect::future(async move { Action::SkillsInstalled(backend.install_skills().await) })
             }
         }
+    }
+
+    /// Changes how memory is set up, then reads the library again, whose
+    /// settings say what's on in the open vault.
+    fn change_memory(&self, change: SetupChange) -> Effect<Action> {
+        let backend = self.backend.clone();
+        let changed = Effect::future(async move { Action::MemoryLoaded(backend.change_memory(change).await) });
+        Effect::concat([changed, Effect::send(Action::Load)])
     }
 
     fn search(&self, query: String) -> Effect<Action> {
@@ -2703,6 +2827,87 @@ impl Reducer for App {
             Action::SkillsInstalled(Err(e)) => {
                 state.error = Some(e);
                 Effect::none()
+            }
+            Action::OpenMemory(ask) => {
+                state.memory = Some(MemorySheet {
+                    ask,
+                    ..MemorySheet::default()
+                });
+                let backend = self.backend.clone();
+                Effect::future(async move { Action::MemoryLoaded(backend.memory().await) })
+            }
+            Action::CloseMemory => {
+                state.memory = None;
+                Effect::none()
+            }
+            Action::MemoryLoaded(Err(e)) => {
+                state.error = Some(e);
+                if let Some(sheet) = &mut state.memory {
+                    sheet.connecting = None;
+                    // With nothing to show there's no use for it.
+                    if sheet.setup.is_none() {
+                        state.memory = None;
+                    }
+                }
+                Effect::none()
+            }
+            Action::MemoryLoaded(Ok(setup)) => {
+                if let Some(sheet) = &mut state.memory {
+                    sheet.setup = Some(setup);
+                    sheet.connecting = None;
+                    let off = sheet.shown().filter(|v| !v.switches.history).map(|v| v.place.clone());
+                    if std::mem::take(&mut sheet.ask) {
+                        sheet.confirm = off;
+                    }
+                }
+                Effect::none()
+            }
+            Action::ShowMemoryOf(place) => {
+                if let Some(sheet) = &mut state.memory {
+                    sheet.vault = Some(place);
+                    sheet.menu = None;
+                }
+                Effect::none()
+            }
+            Action::OpenMemoryMenu(menu) => {
+                if let Some(sheet) = &mut state.memory {
+                    sheet.menu = menu;
+                }
+                Effect::none()
+            }
+            Action::ChangeMemory(SetupChange::Turn {
+                vault,
+                layer: Layer::History,
+                on: true,
+            }) => {
+                if let Some(sheet) = &mut state.memory {
+                    sheet.confirm = Some(vault);
+                    sheet.menu = None;
+                }
+                Effect::none()
+            }
+            Action::AnswerMemory(yes) => {
+                let vault = state.memory.as_mut().and_then(|sheet| sheet.confirm.take());
+                match vault.filter(|_| yes) {
+                    Some(vault) => self.change_memory(SetupChange::Turn {
+                        vault,
+                        layer: Layer::History,
+                        on: true,
+                    }),
+                    None => Effect::none(),
+                }
+            }
+            Action::ChangeMemory(change) => {
+                if let Some(sheet) = &mut state.memory {
+                    sheet.menu = None;
+                    if let SetupChange::Connect { agent } = &change {
+                        if sheet.connecting.is_some() {
+                            return Effect::none();
+                        }
+                        sheet.connecting = Some(agent.clone());
+                    }
+                }
+                self.change_memory(change)
             }
             Action::ShowHistory(at) => {
                 let Some(note) = state.selected.clone() else {

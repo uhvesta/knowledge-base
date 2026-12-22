@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use kb_core::layers::{Setup, SetupChange};
 use kb_core::ops::Op;
 use kb_core::{Commit, SearchHit};
 
@@ -43,6 +44,19 @@ pub trait Backend: Send + Sync + 'static {
     /// Keeps the window's layout for the next time it opens.
     fn keep_layout(&self, _layout: crate::model::Layout) -> Reply<()> {
         Box::pin(async { Ok(()) })
+    }
+    /// Whether this backend can set memory up on this computer: the desktop
+    /// app can, the web app can't.
+    fn can_set_memory(&self) -> bool {
+        false
+    }
+    /// How memory is set up on this computer.
+    fn memory(&self) -> Reply<Setup> {
+        Box::pin(async { Err("Memory is set up in the desktop app or with `kb memory`.".into()) })
+    }
+    /// Changes how memory is set up, and says how it is then.
+    fn change_memory(&self, _change: SetupChange) -> Reply<Setup> {
+        self.memory()
     }
     /// Whether this backend can install kb for the coding agents on this
     /// computer: the desktop app can, the web app can't.

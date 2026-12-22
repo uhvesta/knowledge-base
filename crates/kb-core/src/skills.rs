@@ -115,6 +115,7 @@ impl Agent {
     }
 
     /// Whether the agent is set up for the user with this home folder.
+    #[cfg(all(feature = "git", not(target_arch = "wasm32")))]
     pub(crate) fn is_here(self, home: &Path) -> bool {
         home.join(self.marker()).is_dir()
     }
@@ -928,6 +929,10 @@ pub fn status_at(home: &Path) -> Result<Vec<Step>, SkillError> {
         match agent {
             Agent::Claude if outcome != Outcome::NotInstalled && !claude_registered(home) => {
                 notes.push("Not turned on in Claude Code yet. `kb install-skills --for claude` turns it on.".into());
+            }
+            // Copilot CLI keeps a copy of its own, and kb's goes once it has it.
+            Agent::Copilot if outcome != Outcome::NotInstalled && !copilot_has_it(home) => {
+                notes.push("Not turned on in Copilot CLI yet. `kb install-skills --for copilot` turns it on.".into());
             }
             Agent::Copilot if outcome == Outcome::NotInstalled && copilot_has_it(home) => {
                 outcome = Outcome::UpToDate;

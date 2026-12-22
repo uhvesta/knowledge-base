@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use kb_core::global::Location;
+use kb_core::layers::{Setup, SetupChange};
 use kb_core::ops::{Op, apply};
 use kb_core::{Actor, SearchHit, Vault, screens};
 
@@ -105,7 +107,7 @@ impl LocalBackend {
                 // store that can't be read leaves the defaults.
                 let settings = store
                     .with(|global| {
-                        global.settings_for(&kb_core::global::Location::Folder {
+                        global.settings_for(&Location::Folder {
                             root: root.to_path_buf(),
                         })
                     })
@@ -118,6 +120,39 @@ impl LocalBackend {
                 Ok(result) => result.map_err(|e| e.to_string()),
                 Err(e) => Err(format!("reading the vault stopped unexpectedly: {e}")),
             }
+        })
+    }
+}
+
+impl LocalBackend {
+    /// Makes a change to how memory is set up, if there is one, and reads
+    /// how it is.
+    fn set_memory(&self, change: Option<SetupChange>) -> Reply<Setup> {
+        let (root, store, home) = (self.root.clone(), self.store.clone(), self.skills_home.clone());
+        Box::pin(async move {
+            let work = move || {
+                let home = match home {
+                    Some(home) => home,
+                    None => kb_core::skills::Home::here().map_err(|e| e.to_string())?,
+                };
+                let done = store.with(|global| {
+                    // The open vault is always one of those to pick from.
+                    let here = global.add(&root, None)?.location;
+                    if let Some(mut change) = change {
+                        if let SetupChange::Turn { vault, .. } = &mut change
+                            && vault.is_empty()
+                        {
+                            *vault = kb_core::global::place(&here);
+                        }
+                        global.change_memory(&change, &home)?;
+                    }
+                    global.memory_setup(Some(&root), &home)
+                });
+                done.map_err(|e| e.to_string())
+            };
+            tokio::task::spawn_blocking(work)
+                .await
+                .map_err(|e| format!("reading how memory is set up stopped unexpectedly: {e}"))?
         })
     }
 }
@@ -175,6 +210,18 @@ impl Backend for LocalBackend {
     fn layout(&self) -> Option<Layout> {
         let text = std::fs::read(self.layout_file()).ok()?;
         serde_json::from_slice(&text).ok()
+    }
+
+    fn can_set_memory(&self) -> bool {
+        true
+    }
+
+    fn memory(&self) -> Reply<Setup> {
+        self.set_memory(None)
+    }
+
+    fn change_memory(&self, change: SetupChange) -> Reply<Setup> {
+        self.set_memory(Some(change))
     }
 
     fn can_install_skills(&self) -> bool {

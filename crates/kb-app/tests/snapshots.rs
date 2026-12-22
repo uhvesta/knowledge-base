@@ -1041,6 +1041,128 @@ fn save_small(image: &RgbaImage, path: &Path) {
         .unwrap();
 }
 
+/// The Memory sheet over two vaults, one of them pushed to a remote, with
+/// two agents on the computer: its menus, and what turning history on asks.
+fn memory(cx: &mut HeadlessAppContext, snapshots: &mut Snapshots, runtime: &tokio::runtime::Runtime) {
+    use kb_app::model::Action;
+    use kb_core::global::{Global, Location};
+    use kb_core::layers::Layer;
+
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path().canonicalize().unwrap();
+    let (notes, work) = (home.join("Notes"), home.join("Documents").join("Work"));
+    let jeff = || Actor::Human("jeff".into());
+    for root in [&notes, &work] {
+        std::fs::create_dir_all(root).unwrap();
+        kb_core::Vault::init(root, jeff()).unwrap();
+    }
+    let remote = std::process::Command::new("git")
+        .args(["remote", "add", "origin", "git@github.com:acme/work-notes.git"])
+        .current_dir(&work)
+        .status()
+        .unwrap();
+    assert!(remote.success());
+    let vault = kb_core::Vault::open(&notes, jeff()).unwrap();
+    vault
+        .create(kb_core::NewNote {
+            title: "Ideas".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    for tool in [".claude", ".codex", ".copilot"] {
+        std::fs::create_dir(home.join(tool)).unwrap();
+    }
+    let agents = kb_core::skills::Home {
+        dir: home.clone(),
+        commands: Some(Vec::new()),
+    };
+    kb_core::skills::install_at(
+        &agents,
+        &[kb_core::skills::Agent::Claude, kb_core::skills::Agent::Codex],
+        false,
+        false,
+    )
+    .unwrap();
+    // As Claude Code writes it once the plugin is on.
+    std::fs::write(
+        home.join(".claude/plugins/installed_plugins.json"),
+        r#"{"plugins": {"kb@kb": []}}"#,
+    )
+    .unwrap();
+    let store = home.join("store");
+    {
+        let global = Global::in_dir(&store).unwrap();
+        global.add(&notes, Some("Notes")).unwrap();
+        global.add(&work, Some("Work")).unwrap();
+        global.set_default(Some("Notes")).unwrap();
+        let here = Location::Folder { root: notes.clone() };
+        global.switch(&here, Layer::Lessons, true).unwrap();
+        let to = Location::Folder { root: work.clone() };
+        global.save_to(Some(&home.join("work")), Some(&to)).unwrap();
+    }
+    let backend = Arc::new(
+        LocalBackend::new(notes, jeff())
+            .with_store(store)
+            .with_skills_home(agents),
+    );
+    let (window, workspace) = open(cx, backend, runtime);
+    let mut screen = Screen {
+        cx,
+        window,
+        workspace,
+        prefix: "desktop",
+    };
+    screen.until("the note", |window, _| window.try_find("note-title").is_some());
+    screen.send(Action::OpenPalette);
+    screen.send(Action::PaletteQuery(">memory".into()));
+    screen.until("the commands", |window, _| window.try_find("palette").is_some());
+    screen.shoot(snapshots, "memory-palette");
+    screen.send(Action::ClosePalette);
+
+    screen.send(Action::OpenMemory(false));
+    screen.until("the switches", |window, _| window.try_find("memory-history").is_some());
+    screen.shoot(snapshots, "memory");
+
+    // Turning history on says where the records stay, or go.
+    screen.click("memory-history");
+    screen.until("the question", |window, _| window.try_find("memory-turn-on").is_some());
+    screen.shoot(snapshots, "memory-turn-on");
+    screen.click("memory-confirm");
+    screen.until("history on", |window, _| {
+        window
+            .try_find("memory-history-state")
+            .is_some_and(|s| s.label() != Some("Off"))
+    });
+    screen.click("memory-speak");
+    screen.until("speaking up on", |window, _| {
+        window
+            .try_find("memory-speak-state")
+            .is_some_and(|s| s.label() == Some("On"))
+    });
+    screen.click("memory-folder-0");
+    screen.until("the vaults", |window, _| window.try_find("memory-menu").is_some());
+    screen.shoot(snapshots, "memory-save-to");
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.until("the menu shut", |window, _| window.try_find("memory-menu").is_none());
+
+    screen.click("memory-vault");
+    screen.until("the vaults", |window, _| window.try_find("memory-vault-1").is_some());
+    screen.click("memory-vault-1");
+    screen.until("the other vault", |window, _| {
+        window
+            .try_find("memory-history-state")
+            .is_some_and(|s| s.label() == Some("Off"))
+    });
+    screen.click("memory-history");
+    screen.until("the question", |window, _| window.try_find("memory-where").is_some());
+    screen.shoot(snapshots, "memory-turn-on-remote");
+    // Escape answers no, then closes the sheet.
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.until("the sheet", |window, _| window.try_find("memory-done").is_some());
+    screen.act(|window, cx| window.press("escape", cx));
+    screen.until("the note alone", |window, _| window.try_find("memory").is_none());
+}
+
 #[test]
 fn screens_match_their_snapshots() {
     pin_fonts();
@@ -1158,5 +1280,7 @@ fn screens_match_their_snapshots() {
         walk(&mut screen, &mut snapshots, false);
     }
 
+    // Last, since a note it makes would move the ids the screens above show.
+    memory(&mut context(), &mut snapshots, &runtime);
     snapshots.finish();
 }

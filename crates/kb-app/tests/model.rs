@@ -9,6 +9,7 @@ use kb_app::model::{
     Action, App, CommentsView, GraphScope, GraphView, HistoryFilter, ItemKind, Layout, PALETTE_LIMIT, PALETTE_ROWS,
     Route, SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, Scope, Section, State, palette_items,
 };
+use kb_core::layers::{Layer, SetupChange};
 use kb_core::{Actor, Status, ThreadState, Vault};
 use tca::TestStore;
 
@@ -793,6 +794,179 @@ fn the_palette_installs_the_agent_skills_on_the_desktop() {
     );
     assert!(home.path().join(".claude/plugins/kb/skills/kb/SKILL.md").is_file());
     store.send(Action::DismissError, |state| state.notice = None);
+}
+
+/// A store over the fixture, with Claude Code and Codex on the computer.
+fn memory_store() -> (tempfile::TempDir, tempfile::TempDir, TestStore<App>) {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join(".claude")).unwrap();
+    std::fs::create_dir(home.path().join(".codex")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    kb_app::fixture::fill(dir.path());
+    let backend = LocalBackend::new(dir.path().to_path_buf(), Actor::Human("jeff".into()))
+        .with_store(home.path().join("store"))
+        .with_skills_home(kb_core::skills::Home {
+            dir: home.path().to_path_buf(),
+            commands: Some(Vec::new()),
+        });
+    let state = State {
+        can_set_memory: backend.can_set_memory(),
+        ..State::default()
+    };
+    let mut store = TestStore::new(state, App::new(Arc::new(backend)))
+        .with_timeout(std::time::Duration::from_secs(15))
+        .non_exhaustive();
+    store.send(Action::Load, |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    (dir, home, store)
+}
+
+fn memory_loaded(store: &mut TestStore<App>) {
+    store.receive_matching("MemoryLoaded", |a| matches!(a, Action::MemoryLoaded(Ok(_))), |_| {});
+}
+
+fn switches(store: &TestStore<App>) -> kb_core::layers::Switches {
+    let sheet = store.state().memory.as_ref().unwrap();
+    sheet.shown().unwrap().switches
+}
+
+#[test]
+fn the_palette_turns_lessons_on_and_off_for_the_open_vault() {
+    let (_dir, _home, mut store) = memory_store();
+    let first = |store: &TestStore<App>, start: &str| {
+        let items = palette_items(store.state());
+        items.into_iter().find(|i| i.label.starts_with(start)).unwrap()
+    };
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">memory".into()), |_| {});
+    let labels: Vec<String> = palette_items(store.state()).into_iter().map(|i| i.label).collect();
+    assert_eq!(
+        labels,
+        [
+            "Memory settings…",
+            "Turn on Lessons",
+            "Turn on History",
+            "Choose where agents save…"
+        ]
+    );
+    store.send(Action::PaletteQuery(">turn on lessons".into()), |_| {});
+    assert_eq!(first(&store, "Turn on Lessons").shortcut, "off");
+    store.send(Action::PaletteRun, |_| {});
+    memory_loaded(&mut store);
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    assert!(store.state().library.as_ref().unwrap().settings.memory);
+    // It's done without opening the sheet, and is offered the other way.
+    assert!(store.state().memory.is_none());
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">turn off lessons".into()), |_| {});
+    assert_eq!(first(&store, "Turn off Lessons").shortcut, "on");
+}
+
+#[test]
+fn turning_history_on_asks_first_and_speaking_up_needs_it() {
+    let (dir, _home, mut store) = memory_store();
+    // From the palette it opens the sheet at the question.
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">turn on history".into()), |_| {});
+    store.send(Action::PaletteRun, |_| {});
+    memory_loaded(&mut store);
+    let sheet = store.state().memory.clone().unwrap();
+    let place = sheet.shown().unwrap().place.clone();
+    assert_eq!(sheet.confirm, Some(place.clone()));
+    // No leaves it off.
+    store.send(Action::AnswerMemory(false), |_| {});
+    assert_eq!(store.state().memory.as_ref().unwrap().confirm, None);
+    assert!(!switches(&store).history);
+    // Yes turns it on, here alone.
+    let turn = |layer, on| {
+        Action::ChangeMemory(SetupChange::Turn {
+            vault: place.clone(),
+            layer,
+            on,
+        })
+    };
+    store.send(turn(Layer::Speak, true), |_| {});
+    memory_loaded(&mut store);
+    assert!(!switches(&store).is_on(Layer::Speak));
+    store.send(turn(Layer::History, true), |_| {});
+    assert!(!switches(&store).history);
+    store.send(Action::AnswerMemory(true), |_| {});
+    memory_loaded(&mut store);
+    assert!(switches(&store).history);
+    assert!(!switches(&store).lessons);
+    store.send(turn(Layer::History, false), |_| {});
+    memory_loaded(&mut store);
+    assert!(!switches(&store).history);
+    // Looking and turning never wrote in the vault.
+    assert!(!dir.path().join(".kb/memory").exists());
+    store.send(Action::CloseMemory, |state| state.memory = None);
+}
+
+#[test]
+fn the_memory_sheet_picks_a_vault_for_a_folder_and_connects_an_agent() {
+    let (_dir, home, mut store) = memory_store();
+    store.send(Action::OpenMemory(false), |_| {});
+    memory_loaded(&mut store);
+    let place = store.state().memory.as_ref().unwrap().shown().unwrap().place.clone();
+    let work = home.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let save = |vault| {
+        Action::ChangeMemory(SetupChange::SaveTo {
+            folder: Some(work.to_string_lossy().into_owned()),
+            vault,
+        })
+    };
+    let folders = |store: &TestStore<App>| {
+        let setup = store.state().memory.as_ref().unwrap().setup.clone().unwrap();
+        setup
+            .folders
+            .into_iter()
+            .map(|f| (f.shown, f.vault))
+            .collect::<Vec<_>>()
+    };
+    store.send(save(Some(place.clone())), |_| {});
+    memory_loaded(&mut store);
+    assert_eq!(folders(&store)[0], ("~/work".into(), Some(place)));
+    store.send(save(None), |_| {});
+    memory_loaded(&mut store);
+    assert_eq!(folders(&store)[0], ("~/work".into(), None));
+    assert_eq!(folders(&store).len(), 2);
+    let folder = store.state().memory.as_ref().unwrap().setup.as_ref().unwrap().folders[0]
+        .folder
+        .clone()
+        .unwrap();
+    store.send(Action::ChangeMemory(SetupChange::Forget { folder }), |_| {});
+    memory_loaded(&mut store);
+    assert_eq!(folders(&store).len(), 1);
+
+    let connected = |store: &TestStore<App>, id: &str| {
+        let setup = store.state().memory.as_ref().unwrap().setup.clone().unwrap();
+        setup.agents.iter().find(|a| a.id == id).unwrap().connected
+    };
+    let connect = |agent: &str| Action::ChangeMemory(SetupChange::Connect { agent: agent.into() });
+    assert!(!connected(&store, "codex"));
+    store.send(connect("codex"), |s| {
+        s.memory.as_mut().unwrap().connecting = Some("codex".into());
+    });
+    memory_loaded(&mut store);
+    assert!(connected(&store, "codex"));
+    assert_eq!(store.state().memory.as_ref().unwrap().connecting, None);
+    // Claude Code turns the plugin on with its own command, which isn't
+    // here: the message says what's left to do.
+    store.send(connect("claude"), |_| {});
+    store.receive_matching("MemoryLoaded", |a| matches!(a, Action::MemoryLoaded(Err(_))), |_| {});
+    let error = store.state().error.clone().unwrap();
+    assert!(error.starts_with("Claude Code isn't connected yet. "), "{error}");
+    assert!(error.contains("claude plugin"), "{error}");
+    assert!(!connected(&store, "claude"));
+}
+
+#[test]
+fn the_web_app_doesnt_offer_to_set_memory_up() {
+    let (_dir, mut store) = store();
+    store.send(Action::OpenPalette, |_| {});
+    store.send(Action::PaletteQuery(">memory".into()), |_| {});
+    assert!(palette_items(store.state()).is_empty());
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use kb_core::Error;
 use kb_core::global::{self, Global, Location};
-use kb_core::layers::{Layer, Reach, VaultMemory};
+use kb_core::layers::{Layer, Reach, VaultMemory, short_path};
 use kb_core::memory;
 use serde_json::json;
 
@@ -65,24 +65,19 @@ fn named(global: &Global, location: Location) -> Result<Named, CliError> {
         Location::Http { url, .. } => global.add_http(url, None, None)?,
     };
     Ok(Named {
-        location: known.location,
+        location: match location {
+            // KB_TOKEN's isn't kept, and is the one to use now.
+            Location::Http { token: Some(_), .. } => location,
+            _ => known.location,
+        },
         name: known.name,
     })
 }
 
 /// `~/notes` rather than the whole of it.
 fn short(path: &Path) -> String {
-    let home = ["HOME", "USERPROFILE"]
-        .iter()
-        .find_map(std::env::var_os)
-        .map(PathBuf::from);
-    let inside = home.filter(|h| !h.as_os_str().is_empty());
-    let inside = inside.and_then(|h| path.strip_prefix(&h).ok().map(Path::to_path_buf));
-    match inside {
-        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
-    }
+    let home = ["HOME", "USERPROFILE"].iter().find_map(std::env::var_os);
+    short_path(path, Path::new(&home.unwrap_or_default()))
 }
 
 fn reaches(reach: &Reach) -> String {

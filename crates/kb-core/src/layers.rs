@@ -4,6 +4,7 @@
 //! so one person's choice doesn't travel with a shared vault.
 
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 
 use jiff::Timestamp;
@@ -104,6 +105,8 @@ pub struct VaultMemory {
     pub name: String,
     /// Its folder, or its server's address.
     pub place: String,
+    /// The same, short: `~/notes`.
+    pub shown: String,
     pub reach: Reach,
     pub switches: Switches,
     /// How many facts it holds, how many of those wait for a person, and
@@ -118,8 +121,13 @@ pub struct VaultMemory {
 pub struct SavesTo {
     /// The folder, or `None` for any other.
     pub folder: Option<String>,
+    /// The folder, short: `~/work`.
+    pub shown: String,
     /// The vault's place, or `None` to save nothing.
     pub vault: Option<String>,
+    /// Nothing was chosen, and there's no default vault either.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unset: bool,
 }
 
 /// An agent, and whether it knows of kb.
@@ -129,6 +137,9 @@ pub struct AgentMemory {
     pub id: String,
     pub name: String,
     pub connected: bool,
+    /// What kb put there is from an older kb, which may not know of all this.
+    #[serde(default)]
+    pub outdated: bool,
     /// It can record its sessions, not only read them.
     pub records: bool,
 }
@@ -136,6 +147,8 @@ pub struct AgentMemory {
 /// Everything the Memory sheet shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setup {
+    /// The place of the vault that's open, if one is.
+    pub open: Option<String>,
     /// Every vault this computer knows and can reach.
     pub vaults: Vec<VaultMemory>,
     /// The folders with a vault of their own, then any other.
@@ -149,12 +162,21 @@ impl Setup {
     }
 }
 
+/// A path with `~` for the home folder.
+pub fn short_path(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
+        _ => path.display().to_string(),
+    }
+}
+
 /// A change made on the Memory sheet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SetupChange {
     Turn {
-        /// The vault's place.
+        /// The vault's place, or nothing for the one that's open.
         vault: String,
         layer: Layer,
         on: bool,

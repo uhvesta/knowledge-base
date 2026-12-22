@@ -15,6 +15,7 @@ mod edits;
 mod graph;
 mod history;
 mod inspector;
+mod memory;
 mod note;
 mod outline;
 mod palette;
@@ -382,6 +383,7 @@ impl Workspace {
     pub fn new(backend: Arc<dyn Backend>, spawn: crate::Spawner, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let layout = backend.layout();
         let can_install_skills = backend.can_install_skills();
+        let can_set_memory = backend.can_set_memory();
         let wake = Arc::new(Notify::new());
         let palette_wake = Arc::new(Notify::new());
         let model = Watched {
@@ -397,6 +399,7 @@ impl Workspace {
             None => State::default(),
         };
         start.can_install_skills = can_install_skills;
+        start.can_set_memory = can_set_memory;
         let sidebar_shown = start.sidebar;
         let store = LocalStore::with_spawner(move |future| spawn(future), start, model);
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes"));
@@ -694,6 +697,30 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             this.update(cx, |this, cx| this.attach_paths(note, paths, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// "Add a folder…" on the Memory sheet: the system's chooser, then the
+    /// folder it picked, saving to the vault the sheet shows until another
+    /// is picked for it.
+    fn add_memory_folder(&mut self, cx: &mut Context<Self>) {
+        let vault = self.read(|s| Some(s.memory.as_ref()?.shown()?.place.clone()));
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(folder) = paths.into_iter().next() else { return };
+            let change = kb_core::layers::SetupChange::SaveTo {
+                folder: Some(folder.to_string_lossy().into_owned()),
+                vault,
+            };
+            this.update(cx, |this, cx| this.send(Action::ChangeMemory(change), cx))
+                .ok();
         })
         .detach();
     }
@@ -1492,7 +1519,18 @@ impl Workspace {
                 // Escape closes whichever small menu is open, or the block
                 // being edited, and otherwise lets the key go on to
                 // whatever else wants it.
-                if this.cancel_block(window, cx) {
+                if let Some((menu, asking)) =
+                    this.read(|s| s.memory.as_ref().map(|m| (m.menu.is_some(), m.confirm.is_some())))
+                {
+                    this.send(
+                        match (menu, asking) {
+                            (true, _) => Action::OpenMemoryMenu(None),
+                            (_, true) => Action::AnswerMemory(false),
+                            _ => Action::CloseMemory,
+                        },
+                        cx,
+                    );
+                } else if this.cancel_block(window, cx) {
                 } else if this.status_menu || this.copy_menu || this.graph_menu.is_some() {
                     this.status_menu = false;
                     this.copy_menu = false;
@@ -1575,6 +1613,7 @@ impl Workspace {
                     .and_then(|s| s.at),
                 |d, at| d.child(selection_toolbar(at, cx)),
             )
+            .when_some(state.memory.as_ref(), |d, sheet| d.child(memory::view(sheet, cx)))
             .when_some(state.error.clone(), |d, error| d.child(error_banner(error, DANGER, cx)))
             .when(state.error.is_none(), |d| {
                 d.when_some(state.notice.clone(), |d, notice| {
