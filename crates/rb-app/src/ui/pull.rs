@@ -11,6 +11,8 @@ use similar::{ChangeTag, TextDiff};
 use super::{Workbench, ago, markdown};
 
 pub(super) mod files;
+pub(super) mod lists;
+pub(super) mod manage;
 pub(super) mod sessions;
 use crate::api::{Change, Comment, Detail, ReviewRow, Side, Status, Verdict};
 use crate::model::{Action, Command, Composer, State, Text, View};
@@ -97,10 +99,10 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         && let (Some(detail), Some(row)) = (state.detail(), &row)
     {
         let page = files::page(workbench, state, detail, row, count, &send, cx);
-        return frame(page, state, &send);
+        return frame(workbench, page, state, &send);
     }
     let body: AnyElement = match state.view {
-        View::Pulls | View::Editor => pulls(state, &send),
+        View::Pulls | View::Editor => lists::page(workbench, state, &send, &cx.entity().downgrade()),
         _ => match (state.detail(), &row) {
             (Some(detail), Some(row)) => pull(workbench, state, detail, row, &send, cx),
             _ => div()
@@ -119,15 +121,15 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         .size_full()
         .overflow_y_scroll()
         .track_scroll(&workbench.pull_scroll)
-        .child(header(state, row.as_ref(), count, &send))
+        .child(header(state, row.as_ref(), &send, &cx.entity().downgrade()))
         .child(body)
         .into_any_element();
-    frame(page, state, &send)
+    frame(workbench, page, state, &send)
 }
 
 /// The page in the view's frame, with a notice over it when there is one,
 /// and an agent session's card when one is open.
-fn frame(page: AnyElement, state: &State, send: &Send) -> AnyElement {
+fn frame(workbench: &Workbench, page: AnyElement, state: &State, send: &Send) -> AnyElement {
     div()
         .id("pull-view")
         .test_support()
@@ -159,16 +161,12 @@ fn frame(page: AnyElement, state: &State, send: &Send) -> AnyElement {
             )
         })
         .children(sessions::card(state, send))
+        .children(manage::dialogs(workbench, state, send))
         .into_any_element()
 }
 
 /// GitHub's header: the bar with the repository's name, and its tabs.
-fn header(state: &State, row: Option<&ReviewRow>, count: usize, send: &Send) -> impl IntoElement {
-    let repository = row.map(ReviewRow::repository).unwrap_or_else(|| "rb".into());
-    let (owner, name) = match repository.split_once('/') {
-        Some((owner, name)) => (Some(owner.to_string()), name.to_string()),
-        None => (None, repository.clone()),
-    };
+fn header(state: &State, row: Option<&ReviewRow>, send: &Send, me: &WeakEntity<Workbench>) -> impl IntoElement {
     let host = match &state.reviews {
         Some(Ok(r)) if !r.host.is_empty() => r.host.clone(),
         _ => "localhost".into(),
@@ -208,26 +206,7 @@ fn header(state: &State, row: Option<&ReviewRow>, count: usize, send: &Send) -> 
                         .text_size(px(13.))
                         .child("rb"),
                 )
-                .child(
-                    div()
-                        .ml(px(4.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(14.))
-                        .when_some(owner, |d, owner| {
-                            d.child(div().px(px(6.)).py(px(2.)).rounded(px(6.)).child(owner))
-                                .child(div().text_color(ink(FG_MUTED)).child("/"))
-                        })
-                        .child(
-                            div()
-                                .px(px(6.))
-                                .py(px(2.))
-                                .rounded(px(6.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(name),
-                        ),
-                )
+                .child(lists::crumb(state, row, send, me))
                 .child(div().flex_1())
                 .child(
                     div()
@@ -291,30 +270,7 @@ fn header(state: &State, row: Option<&ReviewRow>, count: usize, send: &Send) -> 
                         .child(markdown::avatar(&host, 32.)),
                 ),
         )
-        .child(
-            div()
-                .h(px(48.))
-                .px(px(16.))
-                .flex()
-                .items_end()
-                .gap(px(8.))
-                .child(repo_tab(
-                    "tab-code",
-                    "Code",
-                    "code",
-                    None,
-                    state.view == View::Editor,
-                    send(Action::ShowView(View::Editor)),
-                ))
-                .child(repo_tab(
-                    "tab-pulls",
-                    "Pull requests",
-                    "git-pull-request",
-                    Some(count),
-                    state.view != View::Editor,
-                    send(Action::ShowView(View::Pulls)),
-                )),
-        )
+        .child(lists::tabs(state, row, send))
 }
 
 fn kbd(text: &'static str) -> impl IntoElement {
@@ -520,230 +476,6 @@ fn author_of(row: &ReviewRow) -> String {
     row.opened_by.clone().unwrap_or_else(|| "you".into())
 }
 
-/// Every review, as GitHub lists pull requests.
-fn pulls(state: &State, send: &Send) -> AnyElement {
-    let rows: Vec<ReviewRow> = match &state.reviews {
-        Some(Ok(r)) => r.reviews.clone(),
-        _ => Vec::new(),
-    };
-    let new: usize = rows.iter().map(|r| r.new).sum();
-    let copy = send(Action::Run(Command::CopyPrompt));
-    let _ = copy;
-    div()
-        .w_full()
-        .max_w(px(1280.))
-        .mx_auto()
-        .px(px(32.))
-        .py(px(24.))
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .flex_1()
-                        .h(px(32.))
-                        .flex()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(ink(BORDER))
-                        .child(
-                            div()
-                                .px(px(12.))
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .bg(ink(CONTROL))
-                                .border_r_1()
-                                .border_color(ink(BORDER))
-                                .rounded_l(px(6.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("Filters")
-                                .child(octicon("triangle-down", FG_MUTED)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .px(px(12.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .bg(ink(BG))
-                                .rounded_r(px(6.))
-                                .text_color(ink(FG_MUTED))
-                                .child(octicon("search", FG_MUTED))
-                                .child("is:open is:review"),
-                        ),
-                )
-                .child(primary(
-                    "new-review",
-                    "New pull request",
-                    None,
-                    send(Action::Copy {
-                        text: "rb submit --title \"\"".into(),
-                        notice: "Copied rb submit. Run it in a repository, or ask your agent to, and the pull request shows here.".into(),
-                    }),
-                )),
-        )
-        .child(
-            div()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(ink(BORDER))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h(px(52.))
-                        .px(px(16.))
-                        .flex()
-                        .items_center()
-                        .gap(px(16.))
-                        .bg(ink(BG_MUTED))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(octicon("git-pull-request", FG))
-                                .child(format!("{} Open", rows.len())),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .text_color(ink(FG_MUTED))
-                                .child(octicon("comment", FG_MUTED))
-                                .child(crate::model::plural(new, "new comment")),
-                        )
-                        .child(div().flex_1())
-                        .children(["Author", "Source", "Comments", "Sort"].map(|what| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.))
-                                .text_color(ink(FG_MUTED))
-                                .child(what)
-                                .child(octicon("triangle-down", FG_MUTED))
-                        })),
-                )
-                .when(rows.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .py(px(48.))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(8.))
-                            .border_t_1()
-                            .border_color(ink(BORDER))
-                            .child(octicon("git-pull-request", FG_MUTED).size(px(24.)))
-                            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("No reviews yet"))
-                            .child(
-                                div()
-                                    .text_color(ink(FG_MUTED))
-                                    .child("Run rb submit in a repository, or rb pr owner/repo#12, and it shows here."),
-                            ),
-                    )
-                })
-                .children(rows.iter().enumerate().map(|(i, r)| pull_row(i, r, send))),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_center()
-                .gap(px(4.))
-                .text_size(px(14.))
-                .text_color(ink(FG_MUTED))
-                .child(octicon("light-bulb", FG_MUTED))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("ProTip!"))
-                .child("Agents open pull requests here with rb submit, and rb link 7 gives you the link to one."),
-        )
-        .into_any_element()
-}
-
-fn pull_row(i: usize, r: &ReviewRow, send: &Send) -> impl IntoElement {
-    let title = r.title.clone().unwrap_or_else(|| r.name.clone());
-    let mut meta = format!("#{} opened {} by {}", r.number, ago(r.opened_at), author_of(r));
-    if let Some(github) = r.github() {
-        meta.push_str(&format!(" · review of {github}"));
-    } else if let Some(branch) = &r.branch {
-        meta.push_str(&format!(" · {branch} into {}", r.base));
-    }
-    match r.open {
-        Some(0) => meta.push_str(" · every file viewed"),
-        Some(n) => meta.push_str(&format!(" · {} to view", crate::model::plural(n, "file"))),
-        None => {}
-    }
-    div()
-        .id(SharedString::from(format!("pull-row-{i}")))
-        .test_support()
-        .role(Role::Link)
-        .aria_label(title.clone())
-        .px(px(16.))
-        .py(px(8.))
-        .flex()
-        .gap(px(8.))
-        .border_t_1()
-        .border_color(ink(BORDER))
-        .cursor_pointer()
-        .hover(|s| s.bg(ink(BG_MUTED)))
-        .on_click(send(Action::OpenPull(r.name.clone())))
-        .child(div().pt(px(4.)).child(octicon("git-pull-request", SUCCESS)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                        .when(r.new > 0, |d| d.child(label(format!("{} new", r.new), ACCENT)))
-                        .when(r.local, |d| d.child(label("local", 0x8B949E)))
-                        .when(r.github().is_some(), |d| d.child(label("github", DONE)))
-                        .children(sessions::chip(
-                            format!("pull-row-chip-{i}"),
-                            r.opened_meta.as_ref(),
-                            send,
-                        ))
-                        .when(r.sessions > 1, |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(ink(FG_MUTED))
-                                    .child(format!("+{} more", crate::model::plural(r.sessions - 1, "session"))),
-                            )
-                        }),
-                )
-                .child(div().text_size(px(12.)).text_color(ink(FG_MUTED)).child(meta)),
-        )
-        .when(r.comments > 0, |d| {
-            d.child(
-                div()
-                    .flex_none()
-                    .pt(px(4.))
-                    .flex()
-                    .items_start()
-                    .gap(px(4.))
-                    .text_size(px(12.))
-                    .text_color(ink(FG_MUTED))
-                    .child(octicon("comment", FG_MUTED))
-                    .child(r.comments.to_string()),
-            )
-        })
-}
-
 /// One review as a pull request: its title, its tabs, and the page.
 fn pull(
     workbench: &Workbench,
@@ -830,23 +562,8 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .id("state")
-                        .test_support()
-                        .aria_label("Open")
-                        .h(px(32.))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .rounded_full()
-                        .bg(ink(SUCCESS_EMPHASIS))
-                        .text_color(ink(0xFFFFFF))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(octicon("git-pull-request", 0xFFFFFF))
-                        .child("Open"),
-                )
+                .child(manage::state_badge(row))
+                .children(manage::head_marks(row))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(author_of(row)))
                 .child(div().text_color(ink(FG_MUTED)).child(format!(
                     "wants to merge {} into",
@@ -899,6 +616,13 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                     send(Action::ShowView(View::Files)),
                 ))
                 .child(div().flex_1())
+                .when(manage::can_post(row) && !files, |d| {
+                    d.child(
+                        div()
+                            .pb(px(10.))
+                            .child(manage::finish_button("head-finish-review", row, send)),
+                    )
+                })
                 .child(
                     div()
                         .id("diffstat")
@@ -1169,15 +893,16 @@ fn conversation(
         .flex_col()
         .children(sessions::filter_banner(state, send))
         .child(timeline)
+        .children(manage::stack_box(state, row, send))
         .child(merge_box(state, detail, row, send))
-        .child(pull_composer(composer.as_ref(), field, send));
+        .child(pull_composer(composer.as_ref(), field, row, send));
     let _ = cx;
     div()
         .mt(px(24.))
         .flex()
         .gap(px(24.))
         .child(main)
-        .child(sidebar(detail, row, send))
+        .child(sidebar(workbench, state, detail, row, send))
         .into_any_element()
 }
 
@@ -1493,6 +1218,7 @@ fn thread_box(
                                         .when(is_agent(&author) || meta.is_some(), |d| d.child(role("agent")))
                                         .children(sessions::chip(format!("chip-{id}-{n}"), meta.as_ref(), send))
                                         .when(resolves, |d| d.child(label("Resolved this", SUCCESS)))
+                                        .when(n == 0, |d| d.children(manage::pending_mark(state, comment)))
                                         .when(n == last && comment.new, |d| {
                                             d.child(
                                                 div()
@@ -1826,7 +1552,12 @@ fn merge_box(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> im
 
 /// The box at the foot of the conversation, for a comment on the whole
 /// pull request. It's kept with the review as a note.
-fn pull_composer(composer: Option<&Composer>, field: Option<Entity<TextareaState>>, send: &Send) -> impl IntoElement {
+fn pull_composer(
+    composer: Option<&Composer>,
+    field: Option<Entity<TextareaState>>,
+    row: &ReviewRow,
+    send: &Send,
+) -> impl IntoElement {
     let writing = composer.filter(|c| c.path.is_empty() && c.reply_to.is_none());
     div()
         .id("pull-composer")
@@ -1945,6 +1676,7 @@ fn pull_composer(composer: Option<&Composer>, field: Option<Entity<TextareaState
                                 )
                                 .text_color(ink(DANGER)),
                             )
+                            .children(manage::foot_buttons(row, send))
                             .child(primary(
                                 "comment-button",
                                 "Comment",
@@ -1958,7 +1690,7 @@ fn pull_composer(composer: Option<&Composer>, field: Option<Entity<TextareaState
 
 /// The column on the right: who's involved, labels, where it comes from,
 /// and its link.
-fn sidebar(detail: &Detail, row: &ReviewRow, send: &Send) -> impl IntoElement {
+fn sidebar(workbench: &Workbench, state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> impl IntoElement {
     let mut people: Vec<String> = Vec::new();
     for c in &detail.comments {
         for who in std::iter::once(&c.author).chain(c.replies.iter().map(|r| &r.author)) {
@@ -2113,6 +1845,7 @@ fn sidebar(detail: &Detail, row: &ReviewRow, send: &Send) -> impl IntoElement {
         .flex()
         .flex_col()
         .child(section("Reviewers", reviewers.into_any_element()))
+        .children(manage::sidebar_sections(workbench, state, row, send))
         .child(section("Sessions", sessions::sidebar_box(detail, send)))
         .child(section("Labels", labels.into_any_element()))
         .child(section("Development", development.into_any_element()))

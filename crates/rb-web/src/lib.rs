@@ -110,18 +110,30 @@ pub fn start() {
         });
 }
 
-/// The address's path and its `#…`.
+/// The address's path with its `?…`, and its `#…`.
 fn address(window: &web_sys::Window) -> (String, String) {
     let location = window.location();
     (
-        location.pathname().unwrap_or_else(|_| "/".into()),
+        format!(
+            "{}{}",
+            location.pathname().unwrap_or_else(|_| "/".into()),
+            location.search().unwrap_or_default()
+        ),
         location.hash().unwrap_or_default(),
     )
 }
 
 /// Puts an address in the browser's bar and its history.
 fn go(to: String) {
-    if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
+    let Some(window) = web_sys::window() else { return };
+    let Ok(history) = window.history() else { return };
+    // Typing a filter changes only the `?q=`: that replaces the address
+    // instead of adding one to Back for every key.
+    let here = window.location().pathname().unwrap_or_default();
+    let path = to.split(['?', '#']).next().unwrap_or_default();
+    if path == here && to.contains('?') {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&to));
+    } else {
         let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&to));
     }
 }

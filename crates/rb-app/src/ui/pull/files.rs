@@ -349,12 +349,18 @@ pub(super) fn page(
                     )
                     .child(menu_button(state, detail, Menu::JumpTo, "sticky-", send, &me))
                     .child(viewed_count(viewed, total))
-                    .child(primary(
-                        "sticky-copy-for-agent",
-                        "Copy for agent",
-                        None,
-                        send(Action::Run(Command::CopyPrompt)),
-                    )),
+                    .map(|d| {
+                        if manage::can_post(row) {
+                            d.child(manage::finish_button("sticky-finish-review", row, send))
+                        } else {
+                            d.child(primary(
+                                "sticky-copy-for-agent",
+                                "Copy for agent",
+                                None,
+                                send(Action::Run(Command::CopyPrompt)),
+                            ))
+                        }
+                    }),
             )
         })
         .into_any_element()
@@ -676,16 +682,12 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
 /// The page's top: the header, the title and tabs, and the toolbar.
 fn head(state: &State, detail: &Detail, send: &Send, me: &WeakEntity<Workbench>) -> impl IntoElement {
     let row = state.review.as_deref().and_then(|n| state.review_row(n));
-    let count = match &state.reviews {
-        Some(Ok(r)) => r.reviews.len(),
-        _ => 0,
-    };
     let (viewed, total) = (detail.files.iter().filter(|c| c.seen).count(), detail.files.len());
     div()
         .w_full()
         .flex()
         .flex_col()
-        .child(header(state, row, count, send))
+        .child(header(state, row, send, me))
         .when_some(row, |d, row| {
             d.child(
                 div()
@@ -711,12 +713,28 @@ fn head(state: &State, detail: &Detail, send: &Send, me: &WeakEntity<Workbench>)
                             .child(menu_button(state, detail, Menu::JumpTo, "", send, me))
                             .child(div().flex_1())
                             .child(viewed_count(viewed, total))
-                            .child(primary(
-                                "copy-for-agent",
-                                "Copy for agent",
-                                None,
-                                send(Action::Run(Command::CopyPrompt)),
-                            )),
+                            .map(|d| {
+                                if manage::can_post(row) {
+                                    d.child(button(
+                                        "copy-for-agent",
+                                        "Copy for agent",
+                                        None,
+                                        send(Action::Run(Command::CopyPrompt)),
+                                    ))
+                                    .child(manage::finish_button(
+                                        "finish-review",
+                                        row,
+                                        send,
+                                    ))
+                                } else {
+                                    d.child(primary(
+                                        "copy-for-agent",
+                                        "Copy for agent",
+                                        None,
+                                        send(Action::Run(Command::CopyPrompt)),
+                                    ))
+                                }
+                            }),
                     ),
             )
         })

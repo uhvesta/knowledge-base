@@ -995,6 +995,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                 crate::context::remove(state, i, id)?;
                 Ok(json!({ "id": id }))
             }),
+            ("POST", "/api/new") => new_review(shared, &body),
             ("POST", "/api/tag") => change(shared, &body, |state, i| {
                 let who = author(state, i);
                 let tags = crate::lists::tag(state, i, &strings(&body["add"]), &strings(&body["remove"]), &who, None)?;
@@ -1144,6 +1145,54 @@ fn remove(shared: &Shared, body: &Value) -> Result<Response, Error> {
     store.save(&state)?;
     shared.tell(&json!({ "review": name, "removed": true }));
     Ok(Response::json(&json!({ "removed": name })))
+}
+
+/// Adds a review from the page's New review: a pull request's address
+/// or `owner/repo#12`, or a folder on this computer, to one list.
+fn new_review(shared: &Shared, body: &Value) -> Result<Response, Error> {
+    let target = body["target"].as_str().unwrap_or_default().trim().to_string();
+    if target.is_empty() {
+        return Err(Error::new("Give a pull request's address, owner/repo#12, or a folder."));
+    }
+    let kind = match body["kind"].as_str().and_then(rb_query::Kind::from_word) {
+        Some(rb_query::Kind::Own) => crate::store::ReviewKind::Own,
+        _ => crate::store::ReviewKind::External,
+    };
+    let _held = shared.writing.lock().unwrap_or_else(|e| e.into_inner());
+    let store = shared.store();
+    let mut state = store.load()?;
+    let folder = {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let expanded = match target.strip_prefix("~/") {
+            Some(rest) => format!("{home}/{rest}"),
+            None => target.clone(),
+        };
+        let path = PathBuf::from(&expanded);
+        (path.is_absolute() && path.exists()).then_some(path)
+    };
+    let i = match folder {
+        Some(path) => review::local(&mut state, &path, None, false)?,
+        None => review::checkout(
+            &store,
+            &mut state,
+            review::Wanted {
+                target,
+                repo: None,
+                remote: None,
+                base: None,
+                kb: None,
+                show_deleted: true,
+                kind: Some(kind),
+            },
+        )?,
+    };
+    state.reviews[i].kind = Some(kind);
+    store.save(&state)?;
+    let name = state.reviews[i].name.clone();
+    shared.tell(&json!({ "review": name }));
+    Ok(Response::json(
+        &json!({ "review": name, "number": state.reviews[i].number }),
+    ))
 }
 
 fn index(state: &State, name: &str) -> Result<usize, Error> {

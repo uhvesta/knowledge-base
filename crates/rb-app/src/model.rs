@@ -55,6 +55,10 @@ pub struct Route {
     pub number: Option<u64>,
     pub file: Option<String>,
     pub line: Option<u32>,
+    /// The repository in the address: `acme/api` in `/acme/api/pulls`.
+    pub repo: Option<String>,
+    /// A list's filter, from `?q=`.
+    pub query: Option<String>,
 }
 
 impl Route {
@@ -63,7 +67,18 @@ impl Route {
     /// `/pull/7/code`, the editor in pull request mode. Anything else is
     /// the editor.
     pub fn parse(path: &str, hash: &str) -> Route {
+        // `/pulls?q=is:open`: the filter after the path.
+        let (path, query) = match path.split_once('?') {
+            Some((path, search)) => (path, rb_query::query_of(search)),
+            None => (path, None),
+        };
         let parts: Vec<&str> = path.trim_matches('/').split('/').filter(|p| !p.is_empty()).collect();
+        // `/acme/api/pulls` and `/acme/api/pull/7`: the same with the
+        // repository in front.
+        let (repo, parts) = match parts[..] {
+            [owner, name, "pulls" | "pull", ..] => (Some(format!("{owner}/{name}")), parts[2..].to_vec()),
+            _ => (None, parts),
+        };
         let hash = hash.trim_start_matches('#');
         let hash = percent_decode(hash);
         let (file, line) = match hash.rsplit_once(':') {
@@ -74,6 +89,8 @@ impl Route {
         match parts[..] {
             ["pulls"] => Route {
                 view: View::Pulls,
+                repo,
+                query,
                 ..Route::default()
             },
             ["pull", n, ..] if n.parse::<u64>().is_ok() => Route {
@@ -86,6 +103,8 @@ impl Route {
                 number: n.parse().ok(),
                 file,
                 line,
+                repo,
+                query: None,
             },
             _ => Route::default(),
         }
@@ -94,13 +113,17 @@ impl Route {
     /// The address for this route, as the browser shows it.
     pub fn address(&self) -> String {
         let n = self.number.unwrap_or(0);
+        let at = match &self.repo {
+            Some(repo) => format!("/{repo}/pull/{n}"),
+            None => format!("/pull/{n}"),
+        };
         let mut address = match self.view {
-            View::Editor if self.number.is_some() => format!("/pull/{n}/code"),
+            View::Editor if self.number.is_some() => format!("{at}/code"),
             View::Editor => "/".to_string(),
-            View::Pulls => "/pulls".to_string(),
-            View::Conversation => format!("/pull/{n}"),
-            View::Commits => format!("/pull/{n}/commits"),
-            View::Files => format!("/pull/{n}/files"),
+            View::Pulls => rb_query::list_address(self.repo.as_deref(), self.query.as_deref().unwrap_or("")),
+            View::Conversation => at,
+            View::Commits => format!("{at}/commits"),
+            View::Files => format!("{at}/files"),
         };
         if matches!(self.view, View::Files | View::Editor)
             && self.number.is_some()
@@ -386,6 +409,68 @@ pub struct State {
     pub peek: Option<Peek>,
     /// A line for the focused editor to scroll to, with the jump it's for.
     pub goto: Option<(String, u32, u64)>,
+    /// The list's filter, as the search bar holds it; `None` until set,
+    /// for the list that has reviews.
+    pub pulls_query: Option<String>,
+    /// The repository the list keeps to, or every one.
+    pub pulls_repo: Option<String>,
+    /// The search bar's suggestions show.
+    pub pulls_suggest: bool,
+    /// A menu open over the list.
+    pub pulls_menu: Option<PullsMenu>,
+    /// New review's list and what was typed.
+    pub new_review: NewReview,
+    /// The tag box is open, with what's typed in it.
+    pub tag_editor: Option<String>,
+    /// Finish your review is open.
+    pub finish: Option<Finish>,
+    /// A step on GitHub or the stack, waiting for a yes.
+    pub pull_confirm: Option<PullConfirm>,
+}
+
+/// A menu over the list of reviews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PullsMenu {
+    /// Which repository the list keeps to.
+    Repos,
+    NewReview,
+}
+
+/// What New review adds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewReview {
+    pub external: bool,
+    /// A pull request's address, `owner/repo#12`, or a folder.
+    pub target: String,
+    pub adding: bool,
+}
+
+/// Finish your review, as GitHub's: a summary and a verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Finish {
+    /// COMMENT, APPROVE or REQUEST_CHANGES.
+    pub event: String,
+    pub body: String,
+    pub sending: bool,
+}
+
+/// A step that reaches GitHub or rewrites branches, which asks first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PullConfirm {
+    Close,
+    Reopen,
+    RebaseStack,
+    MergeStack,
+}
+
+/// How many reviews each tab and each place would show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PullsCounts {
+    pub own: usize,
+    pub external: usize,
+    pub open: usize,
+    pub closed: usize,
+    pub archived: usize,
 }
 
 /// The checkout's [`Symbols`], shared, and equal only to themselves, so
@@ -471,21 +556,115 @@ impl State {
             .collect()
     }
 
+    /// Every review, in either list and any repository.
+    pub fn reviews_all(&self) -> &[crate::api::ReviewRow] {
+        self.review_rows()
+    }
+
+    fn review_rows(&self) -> &[crate::api::ReviewRow] {
+        match &self.reviews {
+            Some(Ok(r)) => &r.reviews,
+            _ => &[],
+        }
+    }
+
+    /// The list's filter: as typed, or open self reviews, or open external
+    /// ones when there are no self reviews but there are external ones.
+    pub fn pulls_filter(&self) -> String {
+        if let Some(q) = &self.pulls_query {
+            return q.clone();
+        }
+        let rows = self.scoped();
+        let own = rows
+            .iter()
+            .any(|r| !r.external() && r.status() == rb_query::Status::Open);
+        let external = rows
+            .iter()
+            .any(|r| r.external() && r.status() == rb_query::Status::Open);
+        if !own && external {
+            "is:open is:external".into()
+        } else {
+            "is:open is:self".into()
+        }
+    }
+
+    /// Reviews in the repository the list keeps to.
+    fn scoped(&self) -> Vec<&crate::api::ReviewRow> {
+        self.review_rows()
+            .iter()
+            .filter(|r| {
+                self.pulls_repo
+                    .as_deref()
+                    .is_none_or(|repo| r.slug().eq_ignore_ascii_case(repo))
+            })
+            .collect()
+    }
+
+    /// The reviews the list shows.
+    pub fn pulls_shown(&self) -> Vec<&crate::api::ReviewRow> {
+        let query = rb_query::Query::parse(&self.pulls_filter());
+        self.scoped().into_iter().filter(|r| query.matches(&r.item())).collect()
+    }
+
+    /// The tabs' counts, open reviews of each list, and how many each place
+    /// would show with the rest of the filter as it is.
+    pub fn pulls_counts(&self) -> PullsCounts {
+        let query = rb_query::Query::parse(&self.pulls_filter());
+        let scoped = self.scoped();
+        let count = |q: &rb_query::Query| scoped.iter().filter(|r| q.matches(&r.item())).count();
+        let open = rb_query::Query::parse("is:open");
+        PullsCounts {
+            own: count(&open.with_kind(Some(rb_query::Kind::Own))),
+            external: count(&open.with_kind(Some(rb_query::Kind::External))),
+            open: count(&query.with_status(rb_query::Status::Open)),
+            closed: count(&query.with_status(rb_query::Status::Closed)),
+            archived: count(&query.with_status(rb_query::Status::Archived)),
+        }
+    }
+
+    /// Each repository with reviews, and its open ones.
+    pub fn repositories(&self) -> Vec<(String, usize)> {
+        let mut out: Vec<(String, usize)> = Vec::new();
+        for r in self.review_rows() {
+            let slug = r.slug();
+            let open = usize::from(r.status() == rb_query::Status::Open);
+            match out.iter_mut().find(|(s, _)| s.eq_ignore_ascii_case(&slug)) {
+                Some((_, n)) => *n += open,
+                None => out.push((slug, open)),
+            }
+        }
+        out.sort_by_key(|a| a.0.to_lowercase());
+        out
+    }
+
+    /// What the search bar offers for what's typed in it.
+    pub fn suggestions(&self) -> Vec<rb_query::Suggestion> {
+        let items: Vec<rb_query::Item> = self.scoped().into_iter().map(|r| r.item()).collect();
+        let typed = self.pulls_filter();
+        rb_query::suggest(&typed, &items, 8)
+    }
+
     /// Where the browser's address should say the window is.
     pub fn route(&self) -> Route {
-        let number = self
-            .review
-            .as_deref()
-            .and_then(|n| self.review_row(n))
-            .map(|r| r.number);
+        let row = self.review.as_deref().and_then(|n| self.review_row(n));
+        let number = row.map(|r| r.number);
+        let repo = row.map(crate::api::ReviewRow::slug).filter(|s| !s.is_empty());
         match self.view {
             View::Editor if self.panel == Panel::Pull && number.is_some_and(|n| n > 0) => Route {
                 view: View::Editor,
                 number,
                 file: self.shown_path().map(String::from),
                 line: None,
+                repo,
+                query: None,
             },
-            View::Editor | View::Pulls => Route {
+            View::Pulls => Route {
+                view: View::Pulls,
+                repo: self.pulls_repo.clone(),
+                query: self.pulls_query.clone(),
+                ..Route::default()
+            },
+            View::Editor => Route {
                 view: self.view,
                 ..Route::default()
             },
@@ -495,6 +674,8 @@ impl State {
                     number: Some(number),
                     file: self.at_file.as_ref().map(|(f, _)| f.clone()),
                     line: self.at_file.as_ref().and_then(|(_, l)| *l),
+                    repo,
+                    query: None,
                 },
                 None => Route::default(),
             },
@@ -794,6 +975,46 @@ pub enum Action {
     /// Start a comment on the whole pull request, at the foot of its
     /// conversation.
     StartPullComment,
+    /// The list's search bar changed.
+    PullsQuery(String),
+    /// A suggestion was picked: the bar takes it.
+    PullsPick(rb_query::Suggestion),
+    /// Shows the search bar's suggestions, or hides them.
+    PullsSuggest(bool),
+    /// The Self reviews or External reviews tab.
+    PullsKind(rb_query::Kind),
+    /// Open, Closed or Archived.
+    PullsStatus(rb_query::Status),
+    /// Keep the list to a repository, or show every one.
+    PullsRepo(Option<String>),
+    PullsMenu(Option<PullsMenu>),
+    /// The list of every review with this tag, from a tag's chip.
+    FilterTag(String, String),
+    /// New review's list: external, or self.
+    NewReviewExternal(bool),
+    NewReviewTarget(String),
+    AddReview,
+    ReviewAdded(Result<serde_json::Value, String>),
+    /// Opens the tag box, or closes it with `None`; what's typed in it.
+    TagEditor(Option<String>),
+    AddTag(String),
+    RemoveTag(String, String),
+    /// Moves the open review to self or external.
+    SetKind(String),
+    /// Puts the open review away, or brings it back with `true`.
+    Archive(bool),
+    /// Asks before a step on GitHub or the stack, or stops asking.
+    AskPull(Option<PullConfirm>),
+    /// Does the step asked about.
+    ConfirmPull,
+    /// Opens Finish your review with a verdict, or closes it.
+    Finish(Option<String>),
+    FinishBody(String),
+    SubmitReview,
+    /// Goes up or down the stack the open review is in.
+    StackMove(i32),
+    /// A change rb web made, and what to say when it worked.
+    Said(Result<serde_json::Value, String>, String),
     Load,
     Loaded(Result<Reviews, String>),
     /// rb web says a review changed.
@@ -975,6 +1196,15 @@ impl Editor {
         Effect::merge(effects)
     }
 
+    /// A write that says what it did when it's done.
+    fn write_saying(&self, state: &State, write: Write, ok: String) -> Effect<Action> {
+        let Some(review) = state.review.clone() else {
+            return Effect::none();
+        };
+        let api = self.api.clone();
+        Effect::future(async move { Action::Said(api.write(&review, &write).await, ok) })
+    }
+
     fn write(&self, state: &State, write: Write) -> Effect<Action> {
         let Some(review) = state.review.clone() else {
             return Effect::none();
@@ -1141,6 +1371,11 @@ impl Editor {
         match action {
             Action::Navigate(route) => {
                 state.overlay = None;
+                if route.view == View::Pulls {
+                    state.pulls_repo = route.repo.clone();
+                    state.pulls_query = route.query.clone();
+                    state.pulls_suggest = false;
+                }
                 let Some(number) = route.number else {
                     if route.view == View::Editor {
                         state.panel = Panel::Explorer;
@@ -1196,6 +1431,263 @@ impl Editor {
                     self.read_shown(state)
                 }
             }
+            Action::PullsQuery(text) => {
+                state.pulls_suggest = state.pulls_query.as_deref() != Some(text.as_str()) || state.pulls_suggest;
+                state.pulls_query = Some(text);
+                Effect::none()
+            }
+            Action::PullsPick(suggestion) => match suggestion {
+                rb_query::Suggestion::Review { number, .. } => {
+                    state.pulls_suggest = false;
+                    match state.numbered(number).map(|r| r.name.clone()) {
+                        Some(name) => self.reduce(state, Action::OpenPull(name)),
+                        None => Effect::none(),
+                    }
+                }
+                other => {
+                    let next = other.apply(&state.pulls_filter());
+                    // A key waits for its value; a whole word is done.
+                    state.pulls_suggest = matches!(other, rb_query::Suggestion::Key { .. });
+                    state.pulls_query = Some(next);
+                    Effect::none()
+                }
+            },
+            Action::PullsSuggest(on) => {
+                state.pulls_suggest = on;
+                Effect::none()
+            }
+            Action::PullsKind(kind) => {
+                let q = rb_query::Query::parse(&state.pulls_filter()).with_kind(Some(kind));
+                state.pulls_query = Some(q.to_string());
+                state.pulls_suggest = false;
+                state.menu = None;
+                state.view = View::Pulls;
+                self.load_reviews()
+            }
+            Action::PullsStatus(status) => {
+                let q = rb_query::Query::parse(&state.pulls_filter()).with_status(status);
+                state.pulls_query = Some(q.to_string());
+                state.pulls_suggest = false;
+                Effect::none()
+            }
+            Action::PullsRepo(repo) => {
+                state.pulls_repo = repo;
+                state.pulls_menu = None;
+                state.view = View::Pulls;
+                Effect::none()
+            }
+            Action::PullsMenu(menu) => {
+                state.pulls_menu = if state.pulls_menu == menu { None } else { menu };
+                state.pulls_suggest = false;
+                Effect::none()
+            }
+            Action::FilterTag(key, value) => {
+                let kind = state
+                    .review
+                    .as_deref()
+                    .and_then(|n| state.review_row(n))
+                    .filter(|_| state.view != View::Pulls)
+                    .map(|r| {
+                        if r.external() {
+                            rb_query::Kind::External
+                        } else {
+                            rb_query::Kind::Own
+                        }
+                    });
+                let mut q = rb_query::Query::parse(&state.pulls_filter());
+                if let Some(kind) = kind {
+                    q = q.with_kind(Some(kind));
+                }
+                state.pulls_query = Some(q.with_tag(&key, &value).to_string());
+                state.view = View::Pulls;
+                state.pulls_suggest = false;
+                Effect::none()
+            }
+            Action::NewReviewExternal(external) => {
+                state.new_review.external = external;
+                Effect::none()
+            }
+            Action::NewReviewTarget(text) => {
+                state.new_review.target = text;
+                Effect::none()
+            }
+            Action::AddReview => {
+                let target = state.new_review.target.trim().to_string();
+                if target.is_empty() || state.new_review.adding {
+                    return Effect::none();
+                }
+                state.new_review.adding = true;
+                let kind = if state.new_review.external { "external" } else { "self" };
+                let api = self.api.clone();
+                Effect::future(async move { Action::ReviewAdded(api.add_review(&target, kind).await) })
+            }
+            Action::ReviewAdded(result) => {
+                state.new_review.adding = false;
+                match result {
+                    Ok(v) => {
+                        state.pulls_menu = None;
+                        state.new_review.target.clear();
+                        state.notice = Some(format!("Added #{}.", v["number"]));
+                        let kind = if state.new_review.external {
+                            rb_query::Kind::External
+                        } else {
+                            rb_query::Kind::Own
+                        };
+                        let q = rb_query::Query::parse(&state.pulls_filter()).with_kind(Some(kind));
+                        state.pulls_query = Some(q.to_string());
+                    }
+                    Err(e) => state.notice = Some(e),
+                }
+                self.load_reviews()
+            }
+            Action::TagEditor(text) => {
+                state.tag_editor = text;
+                Effect::none()
+            }
+            Action::AddTag(text) => {
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    return Effect::none();
+                }
+                if let Err(e) = rb_query::parse_tag(&text) {
+                    state.notice = Some(e);
+                    return Effect::none();
+                }
+                state.tag_editor = Some(String::new());
+                self.write_saying(
+                    state,
+                    Write::Tag {
+                        add: vec![text],
+                        remove: Vec::new(),
+                    },
+                    String::new(),
+                )
+            }
+            Action::RemoveTag(key, value) => self.write_saying(
+                state,
+                Write::Tag {
+                    add: Vec::new(),
+                    remove: vec![rb_query::tag_word(&key, &value)],
+                },
+                String::new(),
+            ),
+            Action::SetKind(kind) => {
+                let what = if kind == "self" {
+                    "Self reviews"
+                } else {
+                    "External reviews"
+                };
+                self.write_saying(state, Write::Kind(kind.clone()), format!("Moved to {what}."))
+            }
+            Action::Archive(undo) => self.write_saying(
+                state,
+                Write::Archive { undo },
+                if undo {
+                    "Brought back.".into()
+                } else {
+                    "Archived. Nothing changed on GitHub.".into()
+                },
+            ),
+            Action::AskPull(confirm) => {
+                state.pull_confirm = confirm;
+                Effect::none()
+            }
+            Action::ConfirmPull => {
+                let Some(confirm) = state.pull_confirm.take() else {
+                    return Effect::none();
+                };
+                let write = match confirm {
+                    PullConfirm::Close => Write::Close { reopen: false },
+                    PullConfirm::Reopen => Write::Close { reopen: true },
+                    PullConfirm::RebaseStack => Write::Stack {
+                        action: "rebase".into(),
+                    },
+                    PullConfirm::MergeStack => Write::Stack { action: "merge".into() },
+                };
+                self.write_saying(state, write, String::new())
+            }
+            Action::Finish(event) => {
+                state.finish = event.map(|event| Finish {
+                    event,
+                    body: state.finish.as_ref().map(|f| f.body.clone()).unwrap_or_default(),
+                    sending: false,
+                });
+                Effect::none()
+            }
+            Action::FinishBody(text) => {
+                if let Some(finish) = &mut state.finish {
+                    finish.body = text;
+                }
+                Effect::none()
+            }
+            Action::SubmitReview => {
+                let Some(finish) = &mut state.finish else {
+                    return Effect::none();
+                };
+                if finish.sending {
+                    return Effect::none();
+                }
+                finish.sending = true;
+                let write = Write::Post {
+                    body: finish.body.clone(),
+                    event: finish.event.clone(),
+                };
+                self.write_saying(state, write, String::new())
+            }
+            Action::StackMove(by) => {
+                let Some(row) = state.review.as_deref().and_then(|n| state.review_row(n)) else {
+                    return Effect::none();
+                };
+                let Some(stack) = &row.stack else {
+                    return Effect::none();
+                };
+                let to = stack.position as i64 + by as i64;
+                let target = stack
+                    .layers
+                    .iter()
+                    .find(|l| l.position as i64 == to)
+                    .and_then(|l| l.review)
+                    .and_then(|n| state.numbered(n))
+                    .map(|r| r.name.clone());
+                match target {
+                    Some(name) => {
+                        let view = state.view;
+                        let effect = self.reduce(state, Action::OpenPull(name));
+                        if matches!(view, View::Files | View::Commits) {
+                            state.view = view;
+                        }
+                        effect
+                    }
+                    None => Effect::none(),
+                }
+            }
+            Action::Said(result, ok) => {
+                match result {
+                    Ok(value) => {
+                        state.finish = None;
+                        let said = value["said"].as_str().map(String::from);
+                        let posted = value["comments"].as_u64().zip(value["repo"].as_str()).map(|(n, repo)| {
+                            format!(
+                                "Posted your review with {} to {repo}#{}.",
+                                plural(n as usize, "comment"),
+                                value["pr"]
+                            )
+                        });
+                        let message = said.or(posted).unwrap_or(ok);
+                        state.notice = (!message.is_empty()).then_some(message);
+                    }
+                    Err(e) => {
+                        if let Some(finish) = &mut state.finish {
+                            finish.sending = false;
+                        }
+                        state.notice = Some(e);
+                    }
+                }
+                match state.review.clone() {
+                    Some(name) => self.load_detail(name).and(self.load_reviews()),
+                    None => self.load_reviews(),
+                }
+            }
             Action::OpenPull(name) => {
                 state.view = View::Conversation;
                 state.at_file = None;
@@ -1245,6 +1737,12 @@ impl Editor {
                                 number: Some(number),
                                 file,
                                 line: None,
+                                repo: state
+                                    .review
+                                    .as_deref()
+                                    .and_then(|n| state.review_row(n))
+                                    .map(crate::api::ReviewRow::slug),
+                                query: None,
                             }
                             .address(),
                         );

@@ -40,6 +40,55 @@ pub struct ReviewRow {
     pub opened_meta: Option<Meta>,
     /// How many agent sessions worked on it.
     pub sessions: usize,
+    /// Which list it's in: self or external.
+    pub kind: String,
+    /// `owner/name`, or `local/folder`, as its addresses name it.
+    pub slug: String,
+    /// open, closed or archived.
+    pub status: String,
+    pub tags: Vec<TagRow>,
+    /// Comments of an external review not yet posted to GitHub.
+    pub pending: usize,
+    pub stack: Option<StackRow>,
+}
+
+/// A tag on a review.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct TagRow {
+    pub key: String,
+    pub value: String,
+    pub by: String,
+    pub at: u64,
+    pub meta: Option<Meta>,
+}
+
+/// The stack a review is in, bottom first.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct StackRow {
+    pub trunk: String,
+    /// Where this review is, from 1 at the bottom.
+    pub position: usize,
+    pub size: usize,
+    /// GitHub's stack of pull requests, not only rb's own reviews.
+    pub github: bool,
+    pub layers: Vec<LayerRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct LayerRow {
+    pub position: usize,
+    pub pr: Option<u64>,
+    pub title: String,
+    pub branch: String,
+    pub state: String,
+    pub decision: Option<String>,
+    /// Its review in rb, by number, when it's here.
+    pub review: Option<u64>,
+    pub pending: usize,
+    pub url: Option<String>,
 }
 
 /// What an agent said about the session it worked in.
@@ -162,6 +211,51 @@ impl ReviewRow {
         Some(format!("{}#{}", self.repo.as_ref()?, self.pr?))
     }
 
+    /// Its repository as addresses name it: `owner/name`, or
+    /// `local/folder` for one with no GitHub remote.
+    pub fn slug(&self) -> String {
+        if self.slug.is_empty() {
+            rb_query::slug(self.repo.as_deref(), &self.path)
+        } else {
+            self.slug.clone()
+        }
+    }
+
+    pub fn external(&self) -> bool {
+        self.kind == "external" || (self.kind.is_empty() && self.pr.is_some() && !self.local)
+    }
+
+    pub fn status(&self) -> rb_query::Status {
+        rb_query::Status::from_word(&self.status).unwrap_or_default()
+    }
+
+    /// What filters read about it.
+    pub fn item(&self) -> rb_query::Item<'_> {
+        rb_query::Item {
+            number: self.number,
+            title: self.title.as_deref().unwrap_or(&self.name),
+            words: [Some(self.name.as_str()), self.branch.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            repo: if self.slug.is_empty() {
+                self.repo.as_deref().unwrap_or("")
+            } else {
+                &self.slug
+            },
+            kind: if self.external() {
+                rb_query::Kind::External
+            } else {
+                rb_query::Kind::Own
+            },
+            status: self.status(),
+            tags: self.tags.iter().map(|t| (t.key.as_str(), t.value.as_str())).collect(),
+            sessions: self.opened_meta.as_ref().and_then(Meta::id).into_iter().collect(),
+            author: self.opened_by.as_deref().unwrap_or(""),
+            pending: self.pending > 0,
+        }
+    }
+
     /// The repository, as `owner / name` in the pull request view's bar:
     /// the GitHub repository, or the folder's name for one of your own.
     pub fn repository(&self) -> String {
@@ -265,6 +359,8 @@ pub struct Comment {
     pub new: bool,
     /// The agent session that left it, when it said.
     pub meta: Option<Meta>,
+    /// When it went to GitHub with a review, for an external review.
+    pub posted: Option<u64>,
 }
 
 impl Comment {
@@ -445,6 +541,28 @@ pub enum Write {
     },
     /// Takes the review off, as `rb rm` does.
     RemoveReview,
+    Tag {
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+    /// Moves it to the other list: self or external.
+    Kind(String),
+    Archive {
+        undo: bool,
+    },
+    /// Closes it; a pull request on GitHub closes there too.
+    Close {
+        reopen: bool,
+    },
+    /// Posts its pending comments to GitHub, with a summary and a verdict.
+    Post {
+        body: String,
+        event: String,
+    },
+    /// `gh stack` on your own stack: rebase or merge.
+    Stack {
+        action: String,
+    },
 }
 
 impl Write {
@@ -487,6 +605,12 @@ impl Write {
             Write::RemoveContext { id } => ("/api/context/remove", json!({ "review": review, "id": id })),
             Write::Ack { id, undo } => ("/api/ack", json!({ "review": review, "id": id, "undo": undo })),
             Write::RemoveReview => ("/api/remove", json!({ "review": review })),
+            Write::Tag { add, remove } => ("/api/tag", json!({ "review": review, "add": add, "remove": remove })),
+            Write::Kind(kind) => ("/api/kind", json!({ "review": review, "kind": kind })),
+            Write::Archive { undo } => ("/api/archive", json!({ "review": review, "undo": undo })),
+            Write::Close { reopen } => ("/api/close", json!({ "review": review, "reopen": reopen })),
+            Write::Post { body, event } => ("/api/post", json!({ "review": review, "body": body, "event": event })),
+            Write::Stack { action } => ("/api/stack", json!({ "review": review, "action": action })),
         }
     }
 }
@@ -696,6 +820,18 @@ impl Api {
     pub fn self_review(&self, review: &str) -> Reply<String> {
         let reply = self.get::<Value>(format!("/api/self-review?r={}", encode(review)));
         Box::pin(async move { Ok(reply.await?["prompt"].as_str().unwrap_or_default().to_string()) })
+    }
+
+    /// Adds a review from a pull request's address or number, or a folder
+    /// on this computer, to one list or the other.
+    pub fn add_review(&self, target: &str, kind: &str) -> Reply<Value> {
+        let body = json!({ "target": target, "kind": kind });
+        let reply = self.transport.post(
+            "/api/new".to_string(),
+            body.to_string().into_bytes(),
+            "application/json",
+        );
+        Box::pin(async move { read(reply.await?) })
     }
 
     pub fn write(&self, review: &str, write: &Write) -> Reply<Value> {

@@ -247,6 +247,20 @@ pub struct Workbench {
     files_pin_top: std::cell::Cell<Option<f32>>,
     /// Files changed's filter field.
     file_filter: Entity<InputState>,
+    /// The lists' search bar.
+    pulls_search: Entity<InputState>,
+    /// The tag box's field.
+    tag_input: Entity<InputState>,
+    /// New review's pull request or folder.
+    new_review_input: Entity<InputState>,
+    /// Finish your review's summary.
+    finish_input: Entity<TextareaState>,
+    /// The list's menu a press outside it just closed, and where.
+    pulls_menu_closed: std::cell::Cell<Option<(crate::model::PullsMenu, Point<Pixels>)>>,
+    /// Whether the tag box and Finish your review showed when last drawn,
+    /// to focus their fields as they open.
+    tag_shown: bool,
+    finish_shown: bool,
     /// Whatever tells the window the review changed, kept while it's open.
     watch: Option<Box<dyn std::any::Any>>,
     /// The browser's clipboard, where GPUI's can't reach.
@@ -326,6 +340,62 @@ impl Workbench {
                 }
             }),
         );
+        let pulls_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search all reviews, or type a tag"));
+        subscriptions.push(cx.subscribe_in(
+            &pulls_search,
+            window,
+            |this, input, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => {
+                    let text = input.read(cx).value().to_string();
+                    if this.read(|s| s.pulls_filter()) != text {
+                        this.send(Action::PullsQuery(text), cx);
+                    }
+                }
+                InputEvent::Focus => this.send(Action::PullsSuggest(true), cx),
+                InputEvent::PressEnter { .. } => this.send(Action::PullsSuggest(false), cx),
+                _ => {}
+            },
+        ));
+        let tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("key:value, such as jira:SYNC-412"));
+        subscriptions.push(
+            cx.subscribe_in(&tag_input, window, |this, input, event: &InputEvent, _, cx| {
+                let text = input.read(cx).value().to_string();
+                match event {
+                    InputEvent::Change => this.send(Action::TagEditor(Some(text)), cx),
+                    InputEvent::PressEnter { .. } => this.send(Action::AddTag(text), cx),
+                    _ => {}
+                }
+            }),
+        );
+        let new_review_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo#12, a link, or ~/src/folder"));
+        subscriptions.push(
+            cx.subscribe_in(
+                &new_review_input,
+                window,
+                |this, input, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => {
+                        let text = input.read(cx).value().to_string();
+                        this.send(Action::NewReviewTarget(text), cx);
+                    }
+                    InputEvent::PressEnter { .. } => this.send(Action::AddReview, cx),
+                    _ => {}
+                },
+            ),
+        );
+        let finish_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .placeholder("Leave a comment for the review. Markdown works.")
+        });
+        subscriptions.push(
+            cx.subscribe_in(&finish_input, window, |this, input, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    let text = input.read(cx).value().to_string();
+                    this.send(Action::FinishBody(text), cx);
+                }
+            }),
+        );
         store.send(Action::Load);
         let files_scrolled = std::rc::Rc::new(std::cell::Cell::new(false));
         let focus = cx.focus_handle();
@@ -366,6 +436,13 @@ impl Workbench {
             files_scrolled,
             files_pin_top: Default::default(),
             file_filter,
+            pulls_search,
+            tag_input,
+            new_review_input,
+            finish_input,
+            pulls_menu_closed: Default::default(),
+            tag_shown: false,
+            finish_shown: false,
             watch: None,
             clipboard: None,
             router: None,
@@ -575,6 +652,7 @@ impl Workbench {
                 None => self.focus.focus(window, cx),
             }
         }
+        self.sync_pulls(window, cx);
         code::sync(self, cx);
         self.go_to_line(cx);
         // The find bar: focused as it opens, and the editor shows the match.
@@ -589,6 +667,52 @@ impl Workbench {
             }
         }
         self.show_match(cx);
+    }
+
+    /// The lists' fields: the search bar holds the filter, and the tag box,
+    /// New review and Finish your review hold what the state says.
+    fn sync_pulls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (filter, tag, target, finish) = self.read(|s| {
+            (
+                s.pulls_filter(),
+                s.tag_editor.clone(),
+                s.new_review.target.clone(),
+                s.finish.as_ref().map(|f| f.body.clone()),
+            )
+        });
+        let set = |field: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut Context<Self>| {
+            if field.read(cx).value() != text {
+                let text = text.to_string();
+                field.update(cx, |f, cx| f.set_value(text, window, cx));
+            }
+        };
+        set(&self.pulls_search, &filter, window, cx);
+        set(&self.new_review_input, &target, window, cx);
+        if let Some(tag) = &tag {
+            set(&self.tag_input, tag, window, cx);
+        }
+        if tag.is_some() != self.tag_shown {
+            self.tag_shown = tag.is_some();
+            if self.tag_shown {
+                self.tag_input.update(cx, |f, cx| f.focus(window, cx));
+            } else {
+                self.focus.focus(window, cx);
+            }
+        }
+        if let Some(body) = &finish
+            && self.finish_input.read(cx).value() != body.as_str()
+        {
+            let body = body.clone();
+            self.finish_input.update(cx, |f, cx| f.set_value(body, window, cx));
+        }
+        if finish.is_some() != self.finish_shown {
+            self.finish_shown = finish.is_some();
+            if finish.is_some() {
+                self.finish_input.update(cx, |f, cx| f.focus(window, cx));
+            } else {
+                self.focus.focus(window, cx);
+            }
+        }
     }
 
     /// Puts the find bar's text back, all of it picked, and the caret there.
@@ -755,6 +879,13 @@ impl Workbench {
                         || keys.modifiers.platform
                         || keys.modifiers.alt
                     {
+                        return;
+                    }
+                    // Shift-J and Shift-K go down and up the review's stack.
+                    if keys.modifiers.shift && matches!(keys.key.as_str(), "j" | "k" | "J" | "K") {
+                        cx.stop_propagation();
+                        let by = if keys.key.eq_ignore_ascii_case("j") { -1 } else { 1 };
+                        this.send(Action::StackMove(by), cx);
                         return;
                     }
                     let new_tab = match (keys.key.as_str(), keys.key_char.as_deref(), keys.modifiers.shift) {

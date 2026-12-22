@@ -167,7 +167,7 @@ fn the_review_switcher_opens_another_review() {
     store.send(Action::Move(1), |_| {});
     store.send(Action::Choose, |s| {
         s.overlay = None;
-        s.review = Some("sync-41".into());
+        s.review = Some("sync-40".into());
     });
     store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Err(_))), |_| {});
 }
@@ -399,7 +399,7 @@ fn removing_a_review_asks_first_then_opens_the_next() {
     assert!(fake.calls().contains(&"POST /api/remove".to_string()));
     assert_eq!(store.state().review, None);
     store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
-    assert_eq!(store.state().review.as_deref(), Some("sync-41"));
+    assert_eq!(store.state().review.as_deref(), Some("sync-40"));
 }
 
 #[test]
@@ -443,7 +443,7 @@ fn an_address_waits_for_the_reviews_then_opens_its_pull_request() {
     assert_eq!(state.review.as_deref(), Some("sync-41"));
     assert_eq!(state.view, View::Conversation);
     assert!(state.wanted.is_none());
-    assert_eq!(state.route().address(), "/pull/6");
+    assert_eq!(state.route().address(), "/acme/sync/pull/6");
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn files_changed_reads_every_file_and_code_goes_back_to_the_one_it_was_at() {
     store.send(Action::Run(Command::OpenAsPullRequest), |s| {
         assert_eq!(s.view, View::Conversation);
     });
-    assert_eq!(store.state().route().address(), "/pull/7");
+    assert_eq!(store.state().route().address(), "/acme/sync/pull/7");
     store.send(Action::JumpTo("src/sync.rs".into(), Some(9)), |s| {
         assert_eq!(s.view, View::Files);
     });
@@ -479,7 +479,7 @@ fn files_changed_reads_every_file_and_code_goes_back_to_the_one_it_was_at() {
             .get(&c.path)
             .is_some_and(|t| t.head.is_some() && t.base.is_some())
     }));
-    assert_eq!(state.route().address(), "/pull/7/files#src/sync.rs:9");
+    assert_eq!(state.route().address(), "/acme/sync/pull/7/files#src/sync.rs:9");
     store.send(Action::ShowView(View::Editor), |s| {
         assert_eq!(s.view, View::Editor);
         assert_eq!(s.shown_path(), Some("src/sync.rs"));
@@ -500,11 +500,14 @@ fn the_switcher_finds_a_review_by_its_number() {
 fn copy_link_puts_the_pull_requests_link_on_the_clipboard() {
     let (_, mut store) = open();
     store.send(Action::Run(Command::CopyLink), |s| {
-        assert_eq!(s.prompt.as_deref(), Some("http://localhost:7420/pull/7"));
+        assert_eq!(s.prompt.as_deref(), Some("http://localhost:7420/acme/sync/pull/7"));
     });
     store.send(Action::Copied, |s| {
         assert!(s.prompt.is_none());
-        assert_eq!(s.notice.as_deref(), Some("Copied http://localhost:7420/pull/7."));
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Copied http://localhost:7420/acme/sync/pull/7.")
+        );
     });
 }
 
@@ -529,7 +532,7 @@ fn dot_opens_the_editor_in_pull_request_mode_on_the_file_at_hand() {
     // `>`: the same, in a new tab, and this one stays where it is.
     store.send(Action::OpenPullMode(true), |s| {
         assert_eq!(s.view, View::Files);
-        assert_eq!(s.new_tab.as_deref(), Some("/pull/7/code#src/retry.rs"));
+        assert_eq!(s.new_tab.as_deref(), Some("/acme/sync/pull/7/code#src/retry.rs"));
     });
     store.send(Action::TabOpened, |s| assert!(s.new_tab.is_none()));
     // `.`: here.
@@ -539,7 +542,7 @@ fn dot_opens_the_editor_in_pull_request_mode_on_the_file_at_hand() {
         assert!(s.sidebar);
         assert_eq!(s.shown_path(), Some("src/retry.rs"));
     });
-    assert_eq!(store.state().route().address(), "/pull/7/code#src/retry.rs");
+    assert_eq!(store.state().route().address(), "/acme/sync/pull/7/code#src/retry.rs");
     // The activity bar's Pull Request button hides the side bar, then the
     // explorer's button shows the folders.
     store.send(Action::ShowPanel(Panel::Pull), |s| assert!(!s.sidebar));
@@ -757,4 +760,207 @@ fn go_to_definition_goes_where_uh_resolved_the_name() {
         assert!(s.peek.is_none());
         assert_eq!(s.shown_path(), Some("src/retry.rs"));
     });
+}
+
+fn shown(store: &TestStore<Editor>) -> Vec<String> {
+    store.state().pulls_shown().iter().map(|r| r.name.clone()).collect()
+}
+
+#[test]
+fn the_lists_keep_self_and_external_reviews_apart() {
+    use rb_app::model::View;
+    use rb_query::{Kind, Status};
+    let (_, mut store) = open();
+    // Open self reviews first, as there are some.
+    assert_eq!(store.state().pulls_filter(), "is:open is:self");
+    assert_eq!(shown(&store), ["sync-42", "sync-40"]);
+    let counts = store.state().pulls_counts();
+    assert_eq!((counts.own, counts.external), (2, 2));
+    assert_eq!((counts.open, counts.closed, counts.archived), (2, 1, 0));
+    store.send(Action::PullsKind(Kind::External), |s| assert_eq!(s.view, View::Pulls));
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    assert_eq!(store.state().pulls_filter(), "is:open is:external");
+    assert_eq!(shown(&store), ["sync-41", "partner-export"]);
+    assert_eq!(store.state().route().address(), "/pulls?q=is:open+is:external");
+    store.send(Action::PullsStatus(Status::Archived), |_| {});
+    assert_eq!(shown(&store), ["api-118"]);
+    // One repository, from the picker.
+    store.send(Action::PullsStatus(Status::Open), |_| {});
+    store.send(Action::PullsRepo(Some("local/partner-export".into())), |_| {});
+    assert_eq!(shown(&store), ["partner-export"]);
+    assert!(
+        store
+            .state()
+            .route()
+            .address()
+            .starts_with("/local/partner-export/pulls")
+    );
+    assert_eq!(
+        store.state().repositories(),
+        vec![
+            ("acme/api".to_string(), 0),
+            ("acme/sync".to_string(), 3),
+            ("local/partner-export".to_string(), 1)
+        ]
+    );
+}
+
+#[test]
+fn the_search_bar_offers_tags_and_titles_in_any_case() {
+    use rb_query::Suggestion;
+    let (_, mut store) = open();
+    // A tag's key, then its values, whatever the case typed.
+    store.send(Action::PullsQuery("is:open JIRA:sync".into()), |s| {
+        assert!(s.pulls_suggest)
+    });
+    let offered = store.state().suggestions();
+    assert!(
+        offered
+            .iter()
+            .any(|s| matches!(s, Suggestion::Word { key, value, .. } if key == "jira" && value == "SYNC-412")),
+        "{offered:?}"
+    );
+    let pick = offered
+        .into_iter()
+        .find(|s| matches!(s, Suggestion::Word { .. }))
+        .unwrap();
+    store.send(Action::PullsPick(pick), |s| assert!(!s.pulls_suggest));
+    assert_eq!(store.state().pulls_filter(), "is:open jira:SYNC-412 ");
+    assert_eq!(shown(&store), ["sync-42", "sync-40"]);
+    // A bare word finds titles and tags across both lists.
+    store.send(Action::PullsQuery("is:open sync-418".into()), |_| {});
+    assert_eq!(shown(&store), ["sync-41"]);
+    store.send(Action::PullsQuery("scans".into()), |_| {});
+    assert_eq!(shown(&store), ["sync-41"]);
+    // A tag's chip on a list filters by it.
+    store.send(Action::ShowView(rb_app::model::View::Pulls), |_| {});
+    store.send(Action::FilterTag("team".into(), "platform".into()), |_| {});
+    assert_eq!(shown(&store), ["sync-41"]);
+}
+
+#[test]
+fn tags_archiving_and_moving_lists_go_through_rb_web() {
+    use rb_app::model::View;
+    let (fake, mut store) = open();
+    store.send(Action::TagEditor(Some(String::new())), |s| {
+        assert_eq!(s.tag_editor.as_deref(), Some(""))
+    });
+    // Tags that only differ in case are the same tag.
+    store.send(Action::AddTag("Jira:sync-412".into()), |_| {});
+    store.receive_matching("Said", |a| matches!(a, Action::Said(Ok(_), _)), |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    let tags = |store: &TestStore<Editor>| store.state().review_row("sync-42").unwrap().tags.len();
+    assert_eq!(tags(&store), 2);
+    store.send(Action::AddTag("customer:Initech".into()), |_| {});
+    store.receive_matching("Said", |a| matches!(a, Action::Said(Ok(_), _)), |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    assert_eq!(tags(&store), 3);
+    // A key that names a filter isn't a tag.
+    store.send(Action::AddTag("is:open".into()), |s| assert!(s.notice.is_some()));
+    store.send(Action::RemoveTag("customer".into(), "initech".into()), |_| {});
+    store.receive_matching("Said", |a| matches!(a, Action::Said(Ok(_), _)), |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    assert_eq!(tags(&store), 2);
+    store.send(Action::Archive(false), |_| {});
+    store.receive_matching(
+        "Said",
+        |a| matches!(a, Action::Said(Ok(_), _)),
+        |s| {
+            assert_eq!(s.notice.as_deref(), Some("Archived. Nothing changed on GitHub."));
+        },
+    );
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    assert_eq!(store.state().review_row("sync-42").unwrap().status, "archived");
+    store.send(Action::SetKind("external".into()), |_| {});
+    store.receive_matching("Said", |a| matches!(a, Action::Said(Ok(_), _)), |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    assert!(store.state().review_row("sync-42").unwrap().external());
+    for call in ["POST /api/tag", "POST /api/archive", "POST /api/kind"] {
+        assert!(fake.calls().contains(&call.to_string()), "{call}");
+    }
+    let _ = View::Pulls;
+}
+
+#[test]
+fn closing_asks_first_and_finish_your_review_posts_the_pending_comments() {
+    use rb_app::model::PullConfirm;
+    let (fake, mut store) = open();
+    store.send(Action::OpenPull("sync-41".into()), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    assert_eq!(store.state().review_row("sync-41").unwrap().pending, 2);
+    // Close only asks; nothing reaches GitHub until the yes.
+    store.send(Action::AskPull(Some(PullConfirm::Close)), |_| {});
+    assert!(!fake.calls().contains(&"POST /api/close".to_string()));
+    store.send(Action::AskPull(None), |s| assert_eq!(s.pull_confirm, None));
+    store.send(Action::Finish(Some("COMMENT".into())), |_| {});
+    store.send(Action::FinishBody("Close, one question.".into()), |_| {});
+    store.send(Action::Finish(Some("REQUEST_CHANGES".into())), |s| {
+        let finish = s.finish.as_ref().unwrap();
+        assert_eq!(finish.body, "Close, one question.");
+        assert_eq!(finish.event, "REQUEST_CHANGES");
+    });
+    store.send(Action::SubmitReview, |s| assert!(s.finish.as_ref().unwrap().sending));
+    store.receive_matching(
+        "Said",
+        |a| matches!(a, Action::Said(Ok(_), _)),
+        |s| {
+            assert_eq!(s.finish, None);
+            assert_eq!(
+                s.notice.as_deref(),
+                Some("Posted your review with 2 comments to acme/sync#41.")
+            );
+        },
+    );
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    assert_eq!(store.state().review_row("sync-41").unwrap().pending, 0);
+    store.send(Action::AskPull(Some(PullConfirm::Close)), |_| {});
+    store.send(Action::ConfirmPull, |s| assert_eq!(s.pull_confirm, None));
+    store.receive_matching(
+        "Said",
+        |a| matches!(a, Action::Said(Ok(_), _)),
+        |s| {
+            assert_eq!(s.notice.as_deref(), Some("Closed acme/sync#41 on GitHub."));
+        },
+    );
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    assert_eq!(store.state().review_row("sync-41").unwrap().status, "closed");
+}
+
+#[test]
+fn shift_j_and_k_go_down_and_up_the_stack() {
+    let (_, mut store) = open();
+    assert_eq!(
+        store
+            .state()
+            .review_row("sync-42")
+            .unwrap()
+            .stack
+            .as_ref()
+            .unwrap()
+            .position,
+        2
+    );
+    store.send(Action::StackMove(1), |s| {
+        assert_eq!(s.review.as_deref(), Some("sync-42"))
+    });
+    store.send(Action::StackMove(-1), |s| {
+        assert_eq!(s.review.as_deref(), Some("sync-40"))
+    });
+}
+
+#[test]
+fn addresses_name_a_repository_and_a_filter() {
+    use rb_app::model::{Route, View};
+    let list = Route::parse("/acme/api/pulls?q=is%3Aopen+jira%3ASYNC-412", "");
+    assert_eq!(list.view, View::Pulls);
+    assert_eq!(list.repo.as_deref(), Some("acme/api"));
+    assert_eq!(list.query.as_deref(), Some("is:open jira:SYNC-412"));
+    assert_eq!(list.address(), "/acme/api/pulls?q=is:open+jira:SYNC-412");
+    let one = Route::parse("/acme/api/pull/7/files", "");
+    assert_eq!(
+        (one.view, one.number, one.repo.as_deref()),
+        (View::Files, Some(7), Some("acme/api"))
+    );
+    assert_eq!(one.address(), "/acme/api/pull/7/files");
+    assert_eq!(Route::parse("/pulls", "").address(), "/pulls");
 }

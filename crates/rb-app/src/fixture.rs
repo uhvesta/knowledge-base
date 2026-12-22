@@ -24,6 +24,8 @@ struct Review {
     next: u64,
     /// Calls made, as `METHOD path`, for tests to look at.
     calls: Vec<String>,
+    /// Every review in the lists, as rb web lists them.
+    rows: Vec<Value>,
 }
 
 const AT: u64 = 1_765_900_000;
@@ -107,6 +109,7 @@ impl Fake {
                 removed: Vec::new(),
                 next: 5,
                 calls: Vec::new(),
+                rows: rows(),
             })),
         }
     }
@@ -133,24 +136,34 @@ impl Fake {
         let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         match (method, route) {
             ("GET", "/api/reviews") => {
-                let reviews: Vec<Value> = [
-                    json!({ "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync", "pr": 42,
-                      "number": 7, "link": "http://localhost:7420/pull/7", "opened_by": "Claude", "opened_at": AT,
-                      "opened_meta": session_a(), "sessions": 2,
-                      "title": "Retry failed copies", "branch": "retry", "base": "main", "open": 4,
-                      "comments": review.comments.iter().filter(|c| c["resolved"] != true).count(),
-                      "new": review.comments.iter().filter(|c| fresh(c)).count() }),
-                    json!({ "name": "sync-41", "path": "/home/jeff/rb/sync-41", "repo": "acme/sync", "pr": 41,
-                      "number": 6, "link": "http://localhost:7420/pull/6", "opened_by": "Ada", "opened_at": AT - 2 * 86_400,
-                      "title": "Faster scans", "branch": "scan", "base": "main", "open": 0, "comments": 0 }),
-                ]
-                .into_iter()
-                .filter(|r| !review.removed.iter().any(|n| r["name"] == *n))
-                .collect();
+                let open = review.comments.iter().filter(|c| c["resolved"] != true).count();
+                let new = review.comments.iter().filter(|c| fresh(c)).count();
+                let unposted = review
+                    .comments
+                    .iter()
+                    .filter(|c| c["resolved"] != true && c["suggested"] != true && c["posted"].is_null())
+                    .count();
+                let reviews: Vec<Value> = review
+                    .rows
+                    .iter()
+                    .filter(|r| !review.removed.iter().any(|n| r["name"] == *n))
+                    .map(|r| {
+                        let mut r = r.clone();
+                        if r["name"] == "sync-42" || r["name"] == "sync-41" {
+                            r["comments"] = json!(open);
+                            r["new"] = json!(new);
+                        }
+                        if r["name"] == "sync-41" && r["kind"] == "external" {
+                            r["pending"] = json!(unposted);
+                        }
+                        r
+                    })
+                    .collect();
                 ok(json!({ "host": "devbox", "version": "0.3.12", "reviews": reviews }))
             }
             ("GET", "/api/review")
-                if param("r").as_deref() == Some("sync-42") && !review.removed.contains(&"sync-42".to_string()) =>
+                if matches!(param("r").as_deref(), Some("sync-42" | "sync-41"))
+                    && !review.removed.contains(&param("r").unwrap_or_default()) =>
             {
                 let mut tree: Vec<String> = review.head.keys().cloned().collect();
                 tree.push("src/old.rs".into());
@@ -178,7 +191,7 @@ impl Fake {
                     .collect();
                 ok(json!({
                     "review": { "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync",
-                                "pr": 42, "title": "Retry failed copies", "branch": "retry", "base": "main",
+                                "pr": 42, "title": "Retry failed copies", "branch": "retry", "base": "retry-config",
                                 "number": 7, "link": "http://localhost:7420/pull/7", "opened_by": "Claude",
                                 "opened_at": AT, "opened_meta": session_a(), "sessions": 2 },
                     "commits": [
@@ -293,6 +306,110 @@ impl Fake {
                 review.removed.push(name.clone());
                 ok(json!({ "removed": name }))
             }
+            ("POST", "/api/tag") => {
+                let name = body["review"].clone();
+                let words = |key: &str| -> Vec<String> {
+                    body[key]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect())
+                        .unwrap_or_default()
+                };
+                let (add, remove) = (words("add"), words("remove"));
+                for r in review.rows.iter_mut().filter(|r| r["name"] == name) {
+                    let mut tags = r["tags"].as_array().cloned().unwrap_or_default();
+                    for word in &remove {
+                        let (k, v) = word.split_once(':').unwrap_or((word, ""));
+                        tags.retain(|t| {
+                            !(t["key"].as_str().unwrap_or("").eq_ignore_ascii_case(k)
+                                && (v.is_empty() || t["value"].as_str().unwrap_or("").eq_ignore_ascii_case(v)))
+                        });
+                    }
+                    for word in &add {
+                        let Some((k, v)) = word.split_once(':') else { continue };
+                        let same = |t: &Value| {
+                            t["key"].as_str().unwrap_or("").eq_ignore_ascii_case(k)
+                                && t["value"].as_str().unwrap_or("").eq_ignore_ascii_case(v)
+                        };
+                        if !tags.iter().any(same) {
+                            tags.push(json!({ "key": k.to_lowercase(), "value": v, "by": "jeff", "at": AT + 900 }));
+                        }
+                    }
+                    r["tags"] = Value::Array(tags);
+                }
+                ok(json!({ "review": name }))
+            }
+            ("POST", "/api/kind") => {
+                let name = body["review"].clone();
+                for r in review.rows.iter_mut().filter(|r| r["name"] == name) {
+                    r["kind"] = body["kind"].clone();
+                }
+                ok(json!({ "review": name }))
+            }
+            ("POST", "/api/archive") => {
+                let name = body["review"].clone();
+                for r in review.rows.iter_mut().filter(|r| r["name"] == name) {
+                    r["status"] = json!(if body["undo"] == true { "open" } else { "archived" });
+                }
+                ok(json!({ "review": name }))
+            }
+            ("POST", "/api/close") => {
+                let name = body["review"].clone();
+                let reopen = body["reopen"] == true;
+                let mut said = String::new();
+                for r in review.rows.iter_mut().filter(|r| r["name"] == name) {
+                    r["status"] = json!(if reopen { "open" } else { "closed" });
+                    said = match (r["repo"].as_str(), r["pr"].as_u64()) {
+                        (Some(repo), Some(pr)) if reopen => format!("Reopened {repo}#{pr} on GitHub."),
+                        (Some(repo), Some(pr)) => format!("Closed {repo}#{pr} on GitHub."),
+                        _ if reopen => "Reopened.".into(),
+                        _ => "Closed.".into(),
+                    };
+                }
+                ok(json!({ "said": said }))
+            }
+            ("POST", "/api/post") => {
+                let mut n = 0;
+                for c in review
+                    .comments
+                    .iter_mut()
+                    .filter(|c| c["resolved"] != true && c["suggested"] != true && c["posted"].is_null())
+                {
+                    c["posted"] = json!(AT + 1000);
+                    n += 1;
+                }
+                let name = body["review"].clone();
+                let row = review
+                    .rows
+                    .iter()
+                    .find(|r| r["name"] == name)
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                ok(json!({ "comments": n, "repo": row["repo"], "pr": row["pr"], "event": body["event"] }))
+            }
+            ("POST", "/api/stack") => ok(json!({
+                "said": if body["action"] == "merge" {
+                    "Merged the stack into main."
+                } else {
+                    "Rebased the stack and pushed it."
+                }
+            })),
+            ("POST", "/api/new") => {
+                let number = review
+                    .rows
+                    .iter()
+                    .filter_map(|r| r["number"].as_u64())
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let target = body["target"].as_str().unwrap_or_default().to_string();
+                let name = format!("new-{number}");
+                review.rows.push(json!({
+                    "name": name, "path": format!("/home/jeff/rb/{name}"), "number": number,
+                    "kind": body["kind"], "status": "open", "opened_by": "jeff", "opened_at": AT + 1200,
+                    "title": target, "base": "main", "slug": "local/new",
+                }));
+                ok(json!({ "number": number, "name": name }))
+            }
             ("GET", "/api/self-review") => ok(json!({ "prompt": "Review your own change." })),
             ("POST", "/api/clear") => {
                 let paths: Vec<String> = body["paths"]
@@ -334,6 +451,55 @@ impl Transport for Fake {
         let response = self.answer("POST", &path, &body);
         Box::pin(async move { Ok(response) })
     }
+}
+
+/// Every review the fake rb web lists: two stacked self reviews, external
+/// ones from GitHub and from a folder, and a closed and an archived one.
+fn rows() -> Vec<Value> {
+    let stack = |position: u64| {
+        json!({ "trunk": "main", "position": position, "size": 2, "github": true, "layers": [
+            { "position": 1, "pr": 40, "title": "Retry settings", "branch": "retry-config", "state": "OPEN",
+              "decision": "APPROVED", "review": 5, "url": "https://github.com/acme/sync/pull/40" },
+            { "position": 2, "pr": 42, "title": "Retry failed copies", "branch": "retry", "state": "OPEN",
+              "review": 7, "url": "https://github.com/acme/sync/pull/42" },
+        ]})
+    };
+    vec![
+        json!({ "name": "sync-42", "path": "/home/jeff/rb/sync-42", "repo": "acme/sync", "pr": 42,
+          "number": 7, "link": "http://localhost:7420/acme/sync/pull/7", "opened_by": "Claude", "opened_at": AT,
+          "opened_meta": session_a(), "sessions": 2, "kind": "self", "slug": "acme/sync", "status": "open",
+          "title": "Retry failed copies", "branch": "retry", "base": "retry-config", "open": 4,
+          "tags": [
+              { "key": "jira", "value": "SYNC-412", "by": "jeff", "at": AT },
+              { "key": "kb", "value": "Retries", "by": "Claude", "at": AT + 60, "meta": session_a() },
+          ],
+          "stack": stack(2) }),
+        json!({ "name": "sync-40", "path": "/home/jeff/rb/sync-40", "repo": "acme/sync", "pr": 40,
+          "number": 5, "link": "http://localhost:7420/acme/sync/pull/5", "opened_by": "Claude", "opened_at": AT - 3600,
+          "kind": "self", "slug": "acme/sync", "status": "open",
+          "title": "Retry settings", "branch": "retry-config", "base": "main", "open": 0, "comments": 0,
+          "tags": [{ "key": "jira", "value": "SYNC-412", "by": "jeff", "at": AT }],
+          "stack": stack(1) }),
+        json!({ "name": "sync-41", "path": "/home/jeff/rb/sync-41", "repo": "acme/sync", "pr": 41,
+          "number": 6, "link": "http://localhost:7420/acme/sync/pull/6", "opened_by": "Ada", "opened_at": AT - 2 * 86_400,
+          "kind": "external", "slug": "acme/sync", "status": "open",
+          "title": "Faster scans", "branch": "scan", "base": "main", "open": 0, "comments": 0,
+          "tags": [
+              { "key": "jira", "value": "SYNC-418", "by": "jeff", "at": AT },
+              { "key": "team", "value": "platform", "by": "Claude", "at": AT, "meta": session_a() },
+          ] }),
+        json!({ "name": "partner-export", "path": "/home/jeff/src/partner-export", "local": true,
+          "number": 8, "link": "http://localhost:7420/local/partner-export/pull/8", "opened_by": "Claude",
+          "opened_at": AT - 86_400, "kind": "external", "slug": "local/partner-export", "status": "open",
+          "title": "Partner export script", "branch": "export", "base": "main", "comments": 1, "pending": 1,
+          "tags": [{ "key": "jira", "value": "SYNC-420", "by": "jeff", "at": AT }] }),
+        json!({ "name": "sync-39", "path": "/home/jeff/rb/sync-39", "repo": "acme/sync", "pr": 39,
+          "number": 4, "opened_by": "Claude", "opened_at": AT - 5 * 86_400, "kind": "self", "slug": "acme/sync",
+          "status": "closed", "title": "Bump the lint rules", "branch": "lint", "base": "main" }),
+        json!({ "name": "api-118", "path": "/home/jeff/rb/api-118", "repo": "acme/api", "pr": 118,
+          "number": 3, "opened_by": "Ada", "opened_at": AT - 9 * 86_400, "kind": "external", "slug": "acme/api",
+          "status": "archived", "title": "Rate limits for the public API", "branch": "rate-limiter", "base": "main" }),
+    ]
 }
 
 const SESSION_A: &str = "a1f4c9d2-7e3b-4c8a-9f21-5d6e0b7c3e41";

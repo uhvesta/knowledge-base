@@ -444,7 +444,7 @@ fn screens() {
     screen.act(|window, cx| window.click("tab-0-0", cx));
     screen.act(|window, cx| window.click("open-as-pull-request", cx));
     screen.until("the conversation", |window, _| window.try_find("merge-box").is_some());
-    assert_eq!(screen.state(|s| s.route().address()), "/pull/7");
+    assert_eq!(screen.state(|s| s.route().address()), "/acme/sync/pull/7");
     let threads = |s: &State| {
         s.detail().is_some_and(|d| {
             d.comments.iter().all(|c| {
@@ -512,7 +512,10 @@ fn screens() {
     screen.shoot(&mut snapshots, "pull-files");
     // A thread's file name goes to its file there.
     screen.act(|window, cx| window.click("file-tree-src/sync.rs", cx));
-    assert_eq!(screen.state(|s| s.route().address()), "/pull/7/files#src/sync.rs");
+    assert_eq!(
+        screen.state(|s| s.route().address()),
+        "/acme/sync/pull/7/files#src/sync.rs"
+    );
     screen.shoot(&mut snapshots, "pull-files-sync");
     // Viewed is Mark as Seen.
     screen.act(|window, cx| window.click("viewed-src/sync.rs", cx));
@@ -536,7 +539,10 @@ fn screens() {
     screen.act(|window, cx| window.click("sticky-menu-jump-to", cx));
     screen.until("the menu", |window, _| window.try_find("jump-src/lib.rs").is_some());
     screen.act(|window, cx| window.click("jump-src/lib.rs", cx));
-    assert_eq!(screen.state(|s| s.route().address()), "/pull/7/files#src/lib.rs");
+    assert_eq!(
+        screen.state(|s| s.route().address()),
+        "/acme/sync/pull/7/files#src/lib.rs"
+    );
     assert_eq!(screen.state(|s| s.menu), None, "picking a file closes the menu");
     // The file stays where the jump put it while a file above it folds,
     // and lets go once you scroll.
@@ -598,7 +604,10 @@ fn screens() {
     }
     screen.act(|window, cx| window.press(".", cx));
     screen.until("pull request mode", |window, _| window.try_find("pull-panel").is_some());
-    assert_eq!(screen.state(|s| s.route().address()), "/pull/7/code#src/lib.rs");
+    assert_eq!(
+        screen.state(|s| s.route().address()),
+        "/acme/sync/pull/7/code#src/lib.rs"
+    );
     screen.until("the file", |window, _| window.try_find("code-0").is_some());
     screen.shoot(&mut snapshots, "pull-mode");
     // Split, and only the changes.
@@ -742,14 +751,94 @@ fn screens() {
     screen.act(|window, cx| window.click("tab-commits", cx));
     screen.shoot(&mut snapshots, "pull-commits");
 
-    // Every review, as GitHub lists pull requests.
-    screen.act(|window, cx| window.click("tab-pulls", cx));
+    // The two lists, as GitHub lists pull requests: Self reviews first.
+    screen.act(|window, cx| window.click("tab-self", cx));
     screen.until("the list", |window, _| window.try_find("pull-row-1").is_some());
-    assert_eq!(screen.state(|s| s.route().address()), "/pulls");
+    assert_eq!(screen.state(|s| s.route().address()), "/pulls?q=is:open+is:self");
     screen.shoot(&mut snapshots, "pull-list");
+    screen.act(|window, cx| window.click("tab-external", cx));
+    screen.until("the external list", |window, _| {
+        window.try_find("pull-row-1").is_some() && window.try_find("pull-row-2").is_none()
+    });
+    assert_eq!(screen.state(|s| s.route().address()), "/pulls?q=is:open+is:external");
+    screen.shoot(&mut snapshots, "pull-list-external");
+    // Typing a tag's key offers its values, in either list.
+    screen.send(Action::PullsQuery("jira:".into()));
+    screen.send(Action::PullsSuggest(true));
+    screen.until("the suggestions", |window, _| {
+        window.try_find("pulls-suggestions").is_some()
+    });
+    screen.shoot(&mut snapshots, "pull-list-suggestions");
+    screen.act(|window, cx| window.click("suggest-0", cx));
+    screen.settle();
+    assert!(screen.state(|s| s.pulls_filter().starts_with("jira:")));
+    // One repository, from the name at the top.
+    screen.send(Action::PullsQuery("is:open is:external".into()));
+    screen.act(|window, cx| window.click("repo-picker", cx));
+    screen.until("the repositories", |window, _| window.try_find("repos-menu").is_some());
+    screen.shoot(&mut snapshots, "pull-list-repositories");
+    screen.act(|window, cx| window.click("repo-local/partner-export", cx));
+    screen.settle();
+    assert_eq!(
+        screen.state(|s| s.route().address()),
+        "/local/partner-export/pulls?q=is:open+is:external"
+    );
+    screen.send(Action::PullsRepo(None));
+    // New review: a pull request or a folder, into either list.
+    screen.act(|window, cx| window.click("new-review", cx));
+    screen.until("New review", |window, _| window.try_find("new-review-menu").is_some());
+    screen.act(|window, cx| window.click("new-external", cx));
+    screen.send(Action::NewReviewTarget("acme/sync#44".into()));
+    screen.shoot(&mut snapshots, "pull-list-new-review");
+    screen.send(Action::PullsMenu(None));
+    // Archived reviews, put away in rb.
+    screen.act(|window, cx| window.click("show-archived", cx));
+    screen.settle();
+    screen.shoot(&mut snapshots, "pull-list-archived");
+
+    // An external review: its comments wait as Pending until Finish your
+    // review posts them, and closing asks first.
+    screen.send(Action::OpenPull("sync-41".into()));
+    screen.until("the external review", |window, _| {
+        window.try_find("merge-box").is_some()
+    });
+    screen.until("the pending marks", |window, _| window.try_find("pending-1").is_some());
+    screen.shoot(&mut snapshots, "pull-external");
+    screen.act(|window, cx| window.click("edit-tags", cx));
+    screen.until("the tag box", |window, _| window.try_find("tag-editor").is_some());
+    screen.send(Action::TagEditor(Some("jira:SY".into())));
+    screen.shoot(&mut snapshots, "pull-tags");
+    screen.send(Action::TagEditor(None));
+    screen.act(|window, cx| window.click("head-finish-review", cx));
+    screen.until("Finish your review", |window, _| {
+        window.try_find("finish-review").is_some()
+    });
+    screen.send(Action::FinishBody("Looks close. One question on the scan.".into()));
+    screen.shoot(&mut snapshots, "pull-finish-review");
+    screen.act(|window, cx| window.click("finish-cancel", cx));
+    screen.send(Action::AskPull(Some(rb_app::model::PullConfirm::Close)));
+    screen.until("the question", |window, _| window.try_find("pull-confirm").is_some());
+    screen.shoot(&mut snapshots, "pull-close");
+    screen.act(|window, cx| window.click("confirm-cancel", cx));
+    // A stacked self review: its place in the stack, and the stack map.
+    screen.send(Action::OpenPull("sync-42".into()));
+    screen.until("the stacked review", |window, _| window.try_find("stack-box").is_some());
+    screen
+        .cx
+        .update(|cx| workbench.read(cx).pull_scroll().scroll_to_bottom());
+    screen.shoot(&mut snapshots, "pull-stack");
+    screen.cx.update(|cx| {
+        workbench
+            .read(cx)
+            .pull_scroll()
+            .set_offset(gpui_kit::point(px(0.), px(0.)))
+    });
+    screen.send(Action::ShowView(rb_app::model::View::Pulls));
+    screen.send(Action::PullsQuery("is:open is:self".into()));
+    screen.until("the list", |window, _| window.try_find("pull-row-0").is_some());
 
     // Code goes back to the editor.
-    screen.act(|window, cx| window.click("pull-row-0", cx));
+    screen.send(Action::OpenPull("sync-42".into()));
     screen.until("the conversation", |window, _| window.try_find("merge-box").is_some());
     screen.act(|window, cx| window.click("tab-code", cx));
     screen.until("the editor", |window, _| window.try_find("pane-0").is_some());
