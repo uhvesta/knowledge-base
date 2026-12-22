@@ -80,6 +80,9 @@ pub struct Failure {
     /// The first time in the session.
     pub at: Timestamp,
     pub error: String,
+    /// Other lines of the output that say what went wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
     pub command: String,
     /// How often it came up in the session.
     pub times: usize,
@@ -171,6 +174,7 @@ mod tests {
             failures: vec![Failure {
                 at,
                 error: "Error downloading musl: connect timed out".into(),
+                more: vec!["FAILED: 1 target".into()],
                 command: "bazel test //...".into(),
                 times: 2,
                 same_as: "error downloading musl connect timed out".into(),

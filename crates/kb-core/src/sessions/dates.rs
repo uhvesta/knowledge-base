@@ -44,15 +44,29 @@ pub fn take(text: &str, today: Date) -> (Option<Days>, String) {
     let mut rest = Vec::new();
     let mut i = 0;
     while i < words.len() {
-        let taken = if found.is_some() {
-            None
-        } else {
-            days_at([word(i), word(i + 1), word(i + 2)], today)
+        let at = |i: usize| days_at([word(i), word(i + 1), word(i + 2)], today);
+        // `since dec 1`, `the week of dec 1`, or the day itself.
+        let taken = match (word(i), word(i + 1)) {
+            _ if found.is_some() => None,
+            ("since", _) => at(i + 1).map(|((from, _), n)| ((from, today.max(from)), n + 1)),
+            ("week", "of") => at(i + 2).and_then(|((from, _), n)| {
+                let start = monday(from)?;
+                Some(((start, start.checked_add(6.days()).ok()?), n + 2))
+            }),
+            _ => at(i),
         };
         match taken {
             Some((days, count)) => {
                 found = Some(days);
                 i += count;
+                // `dec 1 to dec 3`.
+                if matches!(word(i), "to" | "through" | "until")
+                    && let Some(((to, _), count)) = days_at([word(i + 1), word(i + 2), word(i + 3)], today)
+                    && to >= days.0
+                {
+                    found = Some((days.0, to));
+                    i += count + 1;
+                }
             }
             None => {
                 rest.push(words[i]);
@@ -65,6 +79,19 @@ pub fn take(text: &str, today: Date) -> (Option<Days>, String) {
 
 /// The days the words at one place name, and how many words that took.
 fn days_at(words: [&str; 3], today: Date) -> Option<(Days, usize)> {
+    let [first, second, third] = words;
+    // `dec 1-3`.
+    if month(first).is_some()
+        && let Some((from, to)) = second.split_once(['-', '–'])
+    {
+        let ((from, _), _) = one_place([first, from, third], today)?;
+        let ((to, _), _) = one_place([first, to, third], today)?;
+        return Some(((from, to), if third.parse::<i16>().is_ok() { 3 } else { 2 }));
+    }
+    one_place(words, today)
+}
+
+fn one_place(words: [&str; 3], today: Date) -> Option<(Days, usize)> {
     let one = |day: Date| (day, day);
     let ago = |days: i64| today.checked_sub(days.days()).ok();
     let [first, second, third] = words;
@@ -197,7 +224,16 @@ mod tests {
             ("19 dec", "2026-12-19", "2026-12-19", ""),
             ("bugs yesterday", "2026-12-21", "2026-12-21", "bugs"),
             ("today", "2026-12-22", "2026-12-22", ""),
-            ("since 12/3", "2026-12-03", "2026-12-03", "since"),
+            ("bugs since 12/3", "2026-12-03", "2026-12-22", "bugs"),
+            ("every issue since october", "2026-10-01", "2026-12-22", "every issue"),
+            ("recap the week of nov 18", "2026-11-16", "2026-11-22", "recap the"),
+            (
+                "what did we ship dec 1-3?",
+                "2026-12-01",
+                "2026-12-03",
+                "what did we ship",
+            ),
+            ("nov 30 to dec 2", "2026-11-30", "2026-12-02", ""),
             ("2026-11-02 ci", "2026-11-02", "2026-11-02", "ci"),
             ("last week", "2026-12-14", "2026-12-20", ""),
             ("this week", "2026-12-21", "2026-12-22", ""),

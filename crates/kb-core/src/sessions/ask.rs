@@ -17,15 +17,27 @@ use crate::memory::{Class, terms};
 
 /// How much of what was asked a record has to have in it.
 const ENOUGH: f64 = 0.6;
+/// And how much of the words that aren't topics, which tell one bug in CI
+/// from the next.
+const ENOUGH_WORDS: f64 = 0.5;
+/// What the closest have in common with a question that nothing fits.
+const CLOSE: f64 = 0.3;
+const CLOSEST: usize = 3;
 
 /// Words that ask for what went wrong.
 const PROBLEMS: &str = "bug bugs error errors failure failures failed failing fails issue issues problem problems \
     flake flakes flaky crash crashes crashed broke broken outage outages incident incidents";
+/// Words for something going wrong. An error has words of its own, so these
+/// say what to list and aren't looked for.
+const WENT_WRONG: &str = "dying died dies breaking breaks clashing clash rejecting throttling wrong red blew lost \
+    stuck hanging hung hangs choking conflicting down up";
 /// Words that ask for tickets.
 const TICKETS: &str = "ticket tickets jira linear";
 /// Words that say who asks or that they ask, not about what.
 const ASKING: &str = "ai agent agents claude assistant bot doing did hit find found happened happening list all history \
-    session sessions record records worked working work days day continue fix fixing fixed run recorded named mentioned";
+    session sessions record records worked working work days day continue fix fixing fixed run ran runs recorded named \
+    mentioned whats thats wheres hows story deal recap summary summarize show tell time times kept keeps saying ship \
+    shipped finish finished cause caused ppl people guys remind remember recall again week happen happens app apps thing things stuff project touch touched someone";
 
 /// A question about what agents did.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -68,6 +80,7 @@ pub struct Understood {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<Date>,
     pub topics: Vec<String>,
+    /// Tickets, or what they start with, such as `PLAT`.
     pub tickets: Vec<String>,
     /// The other words that were looked for.
     pub words: Vec<String>,
@@ -85,6 +98,10 @@ pub struct Answer {
     /// The sessions. When problems were asked for, those that fit but have
     /// no recorded error that does.
     pub sessions: Vec<Shown>,
+    /// When nothing fits: the sessions that come closest, which may well be
+    /// about something else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closest: Vec<Shown>,
     /// How many records the vault has, and the day of the first.
     pub recorded: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +122,9 @@ pub struct Shown {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Problem {
     pub error: String,
+    /// Other lines of the output that say what went wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
     pub command: String,
     /// How often it came up, in all sessions.
     pub times: usize,
@@ -165,6 +185,13 @@ impl Terms {
         let words: f64 = self.words.iter().filter(|(k, ..)| word(k)).map(|(.., w)| w).sum();
         (topics + words) / self.all()
     }
+
+    /// How much of the words, topics aside.
+    fn share_of_words(&self, word: impl Fn(&str) -> bool) -> f64 {
+        let all: f64 = self.words.iter().map(|(.., w)| w).sum();
+        let had: f64 = self.words.iter().filter(|(k, ..)| word(k)).map(|(.., w)| w).sum();
+        if all == 0.0 { 1.0 } else { had / all }
+    }
 }
 
 fn lists(words: &str, word: &str) -> bool {
@@ -172,7 +199,8 @@ fn lists(words: &str, word: &str) -> bool {
 }
 
 /// Reads a question's words. Returns what to look for and how it was read.
-fn read(ask: &Ask, today: Date) -> (Terms, Understood) {
+/// `has` says how many of the records have a word.
+fn read(ask: &Ask, today: Date, total: usize, has: impl Fn(&str) -> usize, keys: &[&str]) -> (Terms, Understood) {
     let given = ask.from.is_some() || ask.to.is_some();
     let (days, rest) = if given {
         (None, ask.text.clone())
@@ -194,6 +222,7 @@ fn read(ask: &Ask, today: Date) -> (Terms, Understood) {
             understood.topics.push(topic);
         }
     }
+    let rest = rest.replace("GitHub Actions", "ci").replace("github actions", "ci");
     let (mut problems, mut about_tickets) = (false, false);
     let mut words = Vec::new();
     for word in rest.split_whitespace() {
@@ -203,13 +232,18 @@ fn read(ask: &Ask, today: Date) -> (Terms, Understood) {
         if !tickets(&bare.to_uppercase()).is_empty() || lists(ASKING, lower) {
             continue;
         }
+        if keys.contains(&bare) {
+            understood.tickets.push(bare.to_string());
+            continue;
+        }
         let topic = named(lower);
-        problems |= lists(PROBLEMS, lower);
+        let wrong = lists(WENT_WRONG, lower);
+        problems |= lists(PROBLEMS, lower) || wrong && lower != "up";
         about_tickets |= lists(TICKETS, lower);
         match topic {
             Some(topic) if !understood.topics.iter().any(|t| t == topic) => understood.topics.push(topic.into()),
             Some(_) => {}
-            None if lists(PROBLEMS, lower) || lists(TICKETS, lower) => {}
+            None if wrong || lists(PROBLEMS, lower) || lists(TICKETS, lower) => {}
             None => words.push(word),
         }
     }
@@ -218,16 +252,29 @@ fn read(ask: &Ask, today: Date) -> (Terms, Understood) {
         (_, true) => Show::Problems,
         _ => Show::Sessions,
     });
-    // Everyday words say little about which session it was.
+    // The rarer a word is in the records, the more it says. One that's in
+    // none says that this isn't there, unless it's an everyday one.
+    let weight = |key: &str, class: Class| match has(key) {
+        0 if class == Class::Common => 0.4,
+        0 => 1.0,
+        n => {
+            let all = total as f64;
+            ((1.0 + all / n as f64).ln() / (1.0 + all).ln()).max(0.3)
+        }
+    };
     let words: Vec<(String, String, f64)> = terms(&words.join(" "))
         .into_iter()
-        .map(|(key, (class, written))| (key, written, if class == Class::Common { 0.4 } else { 1.0 }))
+        .map(|(key, (class, written))| {
+            let weight = weight(&key, class);
+            (key, written, weight)
+        })
         .collect();
     understood.words = words.iter().map(|(_, written, _)| written.clone()).collect();
     // In `infra ci bug`, only `ci` says something.
     let narrower = understood.topics.iter().any(|t| is_infra(t));
     let mut topics = understood.topics.clone();
-    topics.retain(|t| t != "infra" || !narrower);
+    let flaky = topics.iter().any(|t| t == "flake");
+    topics.retain(|t| (t != "infra" || !narrower) && (t != "tests" || !flaky));
     let terms = Terms { topics, words };
     (terms, understood)
 }
@@ -235,7 +282,14 @@ fn read(ask: &Ask, today: Date) -> (Terms, Understood) {
 pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
     let zone = crate::clock::time_zone();
     let day = |at: Timestamp| at.to_zoned(zone.clone()).date();
-    let (looked_for, mut understood) = read(ask, crate::clock::zoned_now().date());
+    let mut keys: Vec<&str> = records
+        .iter()
+        .flat_map(|r| r.session.tickets.iter().filter_map(|t| t.split('-').next()))
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let having = |word: &str| records.iter().filter(|r| r.has(word)).count();
+    let (looked_for, mut understood) = read(ask, crate::clock::zoned_now().date(), records.len(), having, &keys);
     let topic_known = |t: &str| records.iter().any(|r| r.session.topics.iter().any(|s| s == t));
     let word_known = |w: &str| records.iter().any(|r| r.has(w));
     understood.in_no_record = looked_for
@@ -261,7 +315,10 @@ pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
             .as_ref()
             .is_none_or(|a| s.agent.to_lowercase().contains(&a.to_lowercase()))
             && ask.repo.as_ref().is_none_or(|a| s.repo.as_ref() == Some(a))
-            && understood.tickets.iter().all(|t| s.tickets.contains(t))
+            && understood
+                .tickets
+                .iter()
+                .all(|t| s.tickets.iter().any(|has| is_ticket(has, t)))
     };
     let mut hits: Vec<(f64, Shown)> = records
         .iter()
@@ -269,9 +326,11 @@ pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
         .filter_map(|r| {
             let topic = |t: &str| r.session.topics.iter().any(|s| s == t) || r.has(t);
             let share = looked_for.share(topic, |w| r.has(w));
-            if share < ENOUGH {
+            if share < CLOSE {
                 return None;
             }
+            let fits = share >= ENOUGH && looked_for.share_of_words(|w| r.has(w)) >= ENOUGH_WORDS;
+            let share = if fits { share } else { -1.0 / share };
             let mut session = r.session.clone();
             if !whole {
                 session.asked.retain(|a| on_days(a.at));
@@ -301,10 +360,13 @@ pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
         problems: Vec::new(),
         tickets: Vec::new(),
         sessions: Vec::new(),
+        closest: Vec::new(),
         recorded: records.len(),
         since: records.iter().map(|r| day(r.session.started)).min(),
     };
-    let sessions: Vec<Shown> = hits.into_iter().map(|(_, s)| s).collect();
+    let fit = hits.iter().take_while(|(share, _)| *share > 0.0).count();
+    let mut sessions: Vec<Shown> = hits.into_iter().map(|(_, s)| s).collect();
+    let mut close = sessions.split_off(fit);
     match out.understood.show {
         Show::Sessions => {
             out.total = sessions.len();
@@ -318,6 +380,10 @@ pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
             out.tickets = tickets_in(&sessions, &out.understood.tickets);
             out.total = out.tickets.len();
         }
+    }
+    if out.is_empty() {
+        close.truncate(CLOSEST.min(ask.limit));
+        out.closest = close;
     }
     out.problems.truncate(ask.limit);
     out.tickets.truncate(ask.limit);
@@ -333,9 +399,8 @@ fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Show
     for shown in sessions {
         let mut any = false;
         for failure in &shown.session.failures {
-            let text = format!("{} {}", failure.error, failure.command);
-            let (error, command) = (failure.error.as_str(), failure.command.as_str());
-            let about = topics([error, command].into_iter(), [command].into_iter());
+            let text = format!("{} {} {}", failure.error, failure.more.join(" "), failure.command);
+            let about = topics([text.as_str()].into_iter(), [failure.command.as_str()].into_iter());
             let is = |topic: &str| about.iter().any(|a| a == topic);
             let words = terms(&text);
             let mut share = looked_for.share(is, |w| words.contains_key(w));
@@ -356,6 +421,7 @@ fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Show
                     0.0,
                     Problem {
                         error: failure.error.clone(),
+                        more: failure.more.clone(),
                         command: failure.command.clone(),
                         times: 0,
                         first: failure.at,
@@ -372,6 +438,7 @@ fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Show
             if failure.at > problem.last {
                 problem.last = failure.at;
                 problem.error.clone_from(&failure.error);
+                problem.more.clone_from(&failure.more);
                 problem.command.clone_from(&failure.command);
                 problem.committed_after = after();
             }
@@ -389,10 +456,22 @@ fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Show
     (found.into_iter().map(|(_, p)| p).collect(), without)
 }
 
+/// Whether a ticket is the one asked for, or starts with it: `PLAT-231`
+/// with `PLAT`.
+fn is_ticket(ticket: &str, asked: &str) -> bool {
+    ticket
+        .strip_prefix(asked)
+        .is_some_and(|rest| rest.is_empty() || !asked.contains('-') && rest.starts_with('-'))
+}
+
 fn tickets_in(sessions: &[Shown], only: &[String]) -> Vec<Ticket> {
     let mut found: BTreeMap<&str, Ticket> = BTreeMap::new();
     for Shown { id, session } in sessions {
-        for name in session.tickets.iter().filter(|t| only.is_empty() || only.contains(t)) {
+        for name in session
+            .tickets
+            .iter()
+            .filter(|t| only.is_empty() || only.iter().any(|o| is_ticket(t, o)))
+        {
             let asked = session.asked.iter().find(|a| tickets(&a.text).contains(name));
             let first = asked.map_or(session.started, |a| a.at);
             let asked = asked.or(session.asked.first()).map(|a| a.text.clone());

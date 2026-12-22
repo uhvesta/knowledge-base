@@ -42,6 +42,7 @@ impl Session {
         self.failures.push(Failure {
             at: self.started + 10.minutes(),
             error: error.into(),
+            more: Vec::new(),
             command: command.into(),
             times: 1,
             same_as: super::super::read::signature(error),
@@ -169,12 +170,10 @@ fn says_so_when_theres_nothing() {
         assert_eq!((got.total, got.recorded), (0, 6));
     }
     assert_eq!(ask("that kafka bug").understood.in_no_record, ["kafka"]);
-    // Most of it is there, and what isn't is named.
+    // What comes close is kept apart.
     let mostly = ask("the infra ci bazel kafka bug");
-    assert_eq!(
-        (mostly.problems.len(), mostly.understood.in_no_record),
-        (1, vec!["kafka".to_string()])
-    );
+    assert!(mostly.is_empty() && !mostly.closest.is_empty());
+    assert_eq!(mostly.understood.in_no_record, ["kafka"]);
 }
 
 #[test]

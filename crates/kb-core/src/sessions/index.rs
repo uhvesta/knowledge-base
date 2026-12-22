@@ -163,7 +163,8 @@ impl Index {
 fn words(session: &Session) -> String {
     let asked = session.asked.iter().map(|a| a.text.as_str());
     let commits = session.commits.iter().map(|c| c.summary.as_str());
-    let failures = session.failures.iter().flat_map(|f| [f.error.as_str(), &f.command]);
+    let failures = session.failures.iter();
+    let failures = failures.flat_map(|f| f.more.iter().chain([&f.error, &f.command]).map(String::as_str));
     let lists = [&session.files, &session.tickets, &session.pulls].into_iter().flatten();
     let rest = [&session.said, &session.repo, &session.branch].into_iter().flatten();
     let all = asked

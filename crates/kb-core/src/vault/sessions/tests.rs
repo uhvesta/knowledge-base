@@ -43,6 +43,7 @@ fn session(n: usize) -> Session {
         failures: vec![Failure {
             at,
             error: format!("error: thing {n} broke"),
+            more: Vec::new(),
             command: "gh run view".into(),
             times: 1,
             same_as: format!("thing {n}"),

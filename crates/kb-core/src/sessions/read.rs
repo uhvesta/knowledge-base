@@ -24,6 +24,8 @@ const LATER_ASKED: usize = 200;
 const SAID: usize = 800;
 const ERROR: usize = 200;
 const COMMAND: usize = 120;
+/// How many other lines of a failed command's output are kept.
+const MORE: usize = 2;
 
 /// Words that look like tickets and aren't.
 const NOT_TICKETS: &[&str] = &[
@@ -241,7 +243,8 @@ impl Reader {
         if !failed && !log {
             return;
         }
-        let Some(error) = error_line(output) else { return };
+        let mut lines = error_lines(output).into_iter();
+        let Some(error) = lines.next() else { return };
         let same_as = signature(&error);
         if let Some(known) = self.record.failures.iter_mut().find(|f| f.same_as == same_as) {
             known.times += 1;
@@ -249,6 +252,7 @@ impl Reader {
             self.record.failures.push(Failure {
                 at: self.now,
                 error: short(&error, ERROR),
+                more: lines.map(|l| short(&l, ERROR)).collect(),
                 command: short(command, COMMAND),
                 times: 1,
                 same_as,
@@ -267,11 +271,12 @@ impl Reader {
             self.record.said = Some(cut(&redact(said), SAID));
         }
         let record = &self.record;
-        let words = record
-            .asked
-            .iter()
-            .map(|a| &a.text)
-            .chain(record.failures.iter().flat_map(|f| [&f.error, &f.command]));
+        let words = record.asked.iter().map(|a| &a.text).chain(
+            record
+                .failures
+                .iter()
+                .flat_map(|f| f.more.iter().chain([&f.error, &f.command])),
+        );
         let words = words
             .chain(record.commits.iter().map(|c| &c.summary))
             .map(String::as_str);
@@ -348,35 +353,71 @@ fn pulls(text: &str) -> Vec<String> {
     out
 }
 
-/// The line of a command's output that says what went wrong, if one does.
-fn error_line(output: &str) -> Option<String> {
-    // The most telling first.
+/// The lines of a command's output that say what went wrong, the most
+/// telling first.
+fn error_lines(output: &str) -> Vec<String> {
     const SIGNS: &[&[&str]] = &[
         &["panicked at", "error[", "fatal:", "timed out", "timeout"],
         &[
             "error:",
             "error ",
+            "errors",
             "exception",
             "denied",
             "refused",
+            "rejected",
             "not found",
+            "not authorized",
             "no such",
             "cannot",
             "can't",
+            "could not",
+            "couldn't",
+            "unable to",
+            "out of memory",
+            "killed",
+            "mismatch",
+            "conflict",
+            "invalid",
+            "multiple",
+            "missing",
         ],
         &["failed", "failure"],
     ];
+    /// What a tool says when something it ran failed: true, and no help.
+    const WRAPPERS: &[&str] = &[
+        "0 failed",
+        "0 errors",
+        "process completed with exit code",
+        "make: ***",
+        "npm err! code",
+        "npm error code",
+        "exited with",
+        "exit status",
+        "elifecycle",
+        "for more information",
+    ];
     let lines: Vec<String> = output.lines().map(plain).filter(|l| l.chars().count() > 3).collect();
-    SIGNS.iter().find_map(|signs| {
-        let line = lines.iter().find(|line| {
-            let lower = line.to_lowercase();
-            // `0 failed` and `error: 0` say nothing went wrong.
-            !lower.contains("0 failed")
-                && !lower.contains("process completed with exit code")
-                && signs.iter().any(|s| lower.contains(s))
-        });
-        line.cloned()
-    })
+    let mut found: Vec<(usize, &String)> = Vec::new();
+    for line in &lines {
+        let lower = line.to_lowercase();
+        let tier = SIGNS.iter().position(|signs| signs.iter().any(|s| lower.contains(s)));
+        let Some(tier) = tier else { continue };
+        let wrapper = WRAPPERS.iter().any(|w| lower.contains(w));
+        if !found.iter().any(|(_, known)| *known == line) {
+            found.push((if wrapper { SIGNS.len() } else { tier }, line));
+        }
+    }
+    found.sort_by_key(|(tier, _)| *tier);
+    // A wrapper's line only when there's nothing else.
+    let telling = found.iter().filter(|(tier, _)| *tier < SIGNS.len()).count();
+    found.truncate(telling.clamp(1, 1 + MORE));
+    let says_nothing = |line: &str| line.contains("0 failed") || line.contains("0 errors");
+    found
+        .into_iter()
+        .map(|(_, line)| line.clone())
+        .filter(|l| !says_nothing(l))
+        .collect()
 }
 
 /// A line without colours, or the time and job a CI log starts it with.

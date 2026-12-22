@@ -394,6 +394,13 @@ fn print(answer: &Answer) {
         output::line("");
         print_session(shown);
     }
+    if !answer.closest.is_empty() {
+        output::line("\nThe closest records, which may be about something else:");
+    }
+    for shown in &answer.closest {
+        output::line("");
+        print_session(shown);
+    }
     let listed = answer.problems.len()
         + answer.tickets.len()
         + if answer.understood.show == Show::Sessions {
@@ -426,6 +433,9 @@ fn committed(commits: &[CommitMade], word: &str) {
 
 fn print_problem(problem: &Problem) {
     output::line(&problem.error);
+    for line in &problem.more {
+        output::line(format_args!("    {line}"));
+    }
     let mut about = vec![count(problem.times, "time"), days(problem.first, problem.last)];
     about.extend(problem.repos.iter().cloned());
     output::line(format_args!("    {}", about.join(", ")));
@@ -444,6 +454,7 @@ fn print_ticket(ticket: &Ticket) {
 
 fn print_session(shown: &Shown) {
     const ASKED: usize = 4;
+    const ERRORS: usize = 3;
     let Shown { id, session } = shown;
     let mut about = vec![days(session.started, session.ended)];
     about.extend(session.repo.clone());
@@ -457,8 +468,14 @@ fn print_session(shown: &Shown) {
         output::line(format_args!("    and {more} more; `kb history --show {id}` has them"));
     }
     committed(&session.commits, "committed");
-    if !session.failures.is_empty() {
-        output::line(format_args!("    {}", count(session.failures.len(), "error")));
+    for failure in session.failures.iter().take(ERRORS) {
+        output::line(format_args!("    error: {}", failure.error));
+    }
+    if session.failures.len() > ERRORS {
+        output::line(format_args!(
+            "    and {}",
+            count(session.failures.len() - ERRORS, "more error")
+        ));
     }
     if !session.tickets.is_empty() {
         output::line(format_args!("    tickets: {}", session.tickets.join(", ")));
@@ -608,7 +625,7 @@ pub(crate) fn tools() -> Vec<Value> {
     vec![json!({
         "name": "past_sessions",
         "title": "Past sessions",
-        "description": "What agents did in earlier sessions, from records kb made of each one: what the person asked, commits, pull requests, tickets, and errors with the command that gave them. Use it for questions like what an agent was doing on a day, what a past bug was, all the infra bugs, or which tickets came up. `problems` groups the same error over all its days, and `committed_after` is what was committed next, which may or may not be the fix. `total` is how many there are, and `since` the day the records start. An empty answer means nothing is recorded: say so. Not for notes (`search`) or for what was learned (`recall`).",
+        "description": "What agents did in earlier sessions, from records kb made of each one: what the person asked, commits, pull requests, tickets, and errors with the command that gave them. Use it for questions like what an agent was doing on a day, what a past bug was, all the infra bugs, or which tickets came up. `problems` groups the same error over all its days, and `committed_after` is what was committed next, which may or may not be the fix. `total` is how many there are, and `since` the day the records start. When nothing fits, try once more with the words an error or a commit would use, or by topic or day; then say nothing is recorded. `closest` holds near misses: only use one if it plainly answers the question. Not for notes (`search`) or for what was learned (`recall`).",
         "inputSchema": { "type": "object", "properties": {
             "about": { "type": "string", "description": "Words, names, an error or a ticket, as the person said them." },
             "topics": { "type": "array", "items": { "enum": topics } },

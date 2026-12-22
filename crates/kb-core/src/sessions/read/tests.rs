@@ -150,8 +150,8 @@ fn leaves_out_helpers_and_long_text() {
 fn the_same_problem_reads_the_same_on_another_day() {
     let log = "test\tRun tests\t2026-12-22T17:31:20.123Z ##[error]The job was not acquired by Runner of type hosted";
     assert_eq!(
-        error_line(log).unwrap(),
-        "error: The job was not acquired by Runner of type hosted"
+        error_lines(log),
+        ["error: The job was not acquired by Runner of type hosted"]
     );
     let same = |a: &str, b: &str| assert_eq!(signature(a), signature(b));
     same(
@@ -163,7 +163,7 @@ fn the_same_problem_reads_the_same_on_another_day() {
         "curl: (28) timed out after 30000 ms",
     );
     assert_ne!(signature("connect timed out"), signature("permission denied"));
-    assert_eq!(error_line("all good\nnothing to see"), None);
+    assert_eq!(error_lines("all good\nnothing to see"), [""; 0]);
 }
 
 #[test]
@@ -197,4 +197,15 @@ fn a_long_session_keeps_some_of_each_day_and_counts_the_rest() {
         (last.at.to_string().as_str(), last.text.as_str()),
         ("2026-12-21T20:14:00Z", "thing 14")
     );
+}
+
+#[test]
+fn finds_the_telling_lines_among_a_tools_own() {
+    let output = "Running checks\nFAILED: Multiple head revisions are present for given argument 'head'\nmake: *** [Makefile:41: check] Error 1";
+    assert_eq!(
+        error_lines(output),
+        ["FAILED: Multiple head revisions are present for given argument 'head'"]
+    );
+    assert_eq!(error_lines("make: *** [Makefile:41: check] Error 1").len(), 1);
+    assert_eq!(error_lines("test result: ok. 12 passed; 0 failed"), [""; 0]);
 }

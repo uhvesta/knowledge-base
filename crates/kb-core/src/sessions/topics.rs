@@ -30,7 +30,7 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
         "kubernetes k8s kubectl helm",
         &["kubectl ", "helm ", "/k8s/"],
     ),
-    ("terraform", "terraform tofu", &[".tf", "terraform "]),
+    ("terraform", "terraform tofu tf", &[".tf", "terraform "]),
     (
         "deploy",
         "deploy deploys deployed deploying deployment rollout",
@@ -46,7 +46,11 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
         "test tests testing",
         &["/tests/", "_test.", ".test.", ".spec."],
     ),
-    ("flake", "flake flakes flaky flakiness intermittent intermittently", &[]),
+    (
+        "flake",
+        "flake flakes flaky flakiness intermittent intermittently rerun reran sometimes",
+        &[],
+    ),
     (
         "database",
         "database databases postgres postgresql mysql sqlite migration migrations",
@@ -66,6 +70,9 @@ const INFRA_WORDS: &str = "infra infrastructure";
 pub(super) fn topics<'a>(words: impl Iterator<Item = &'a str>, touched: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut said = std::collections::HashSet::new();
     for text in words {
+        if text.to_lowercase().contains("github actions") {
+            said.insert("ci".to_string());
+        }
         said.extend(
             text.split(|c: char| !c.is_alphanumeric())
                 .filter(|w| !w.is_empty())
