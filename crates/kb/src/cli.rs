@@ -1,3 +1,4 @@
+use kb_core::layers::Layer;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
@@ -304,7 +305,7 @@ pub(crate) enum Command {
     /// Settings for every vault on this computer: `kb config` lists them,
     /// `kb config todos off` switches to-do lists off.
     Config {
-        /// The setting: todos, plugin, memory, history or speak.
+        /// The setting: todos or plugin.
         key: Option<String>,
         /// on or off.
         value: Option<String>,
@@ -317,11 +318,13 @@ pub(crate) enum Command {
         /// on, off, or nothing to see which.
         state: Option<PluginState>,
     },
-    /// Memory: short facts that you and your agents can recall. Off until
-    /// you turn it on with `kb memory on`.
+    /// Memory: facts that you and your agents can recall, and a history of
+    /// what agents did. Each is off until you turn it on for a vault, with
+    /// `kb memory on` and `kb memory on history`.
     ///
-    /// With no word, says whether it's on. The facts are files in the
-    /// vault's `.kb/memory/`, so they have history and `kb undo` works.
+    /// With no word, says what's on in the vault that agents here save to.
+    /// The facts are files in the vault's `.kb/memory/`, so they have
+    /// history and `kb undo` works.
     Memory {
         #[command(subcommand)]
         command: Option<MemoryCommand>,
@@ -379,6 +382,9 @@ pub(crate) enum HookCommand {
     /// has it update the notes before it finishes. Asks once per turn. With
     /// history on, brings the session's record up to date too.
     Stop,
+    /// Claude Code's SessionStart hook: tells the agent which parts of
+    /// memory are on and how to use them. Says nothing when none is.
+    Start,
     /// Claude Code's SessionEnd hook: with history on, saves the session's
     /// record.
     End,
@@ -744,16 +750,37 @@ pub(crate) enum PluginState {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum MemoryCommand {
-    /// Turn memory on for this computer: `lessons`, the facts you and your
-    /// agents save, or `history`, a record of each session.
+    /// Turn a part of memory on for one vault, on this computer: `lessons`
+    /// (what `kb memory on` alone turns on), `history` or `speak`.
+    ///
+    /// Lessons are the facts you and your agents save. History is a short
+    /// record of each agent session. Speak lets kb point an agent to an
+    /// earlier session when your prompt picks one up. The vault is the one
+    /// agents in this folder save to, or the one --vault names.
     On {
-        #[arg(default_value = "lessons")]
-        layer: Layer,
+        layer: Option<Layer>,
+        /// Turn history on though its records leave this computer.
+        #[arg(long)]
+        yes: bool,
     },
-    /// Turn it off for this computer. What's saved stays in the vaults.
-    Off {
-        #[arg(default_value = "lessons")]
-        layer: Layer,
+    /// Turn a part of memory off for a vault, or with no word, all of it.
+    /// What's saved stays in the vault.
+    Off { layer: Option<Layer> },
+    /// Choose the vault that agents working in this folder save to, or
+    /// `none` for them to save nothing.
+    SaveTo {
+        /// The vault's name, its folder or its server's address, or `none`.
+        #[arg(required_unless_present = "forget")]
+        vault: Option<String>,
+        /// Another folder than this one.
+        #[arg(long, value_name = "FOLDER", conflicts_with = "any")]
+        folder: Option<PathBuf>,
+        /// For every folder without a vault of its own.
+        #[arg(long)]
+        any: bool,
+        /// Take the folder's choice away again.
+        #[arg(long, conflicts_with = "vault")]
+        forget: bool,
     },
     /// List what's remembered, newest first. Replaced facts show only with
     /// --state replaced.
@@ -777,13 +804,6 @@ pub(crate) enum MemoryCommand {
     /// Delete every fact in this vault, as one change that `kb undo` takes
     /// back. Agents can't.
     Clear,
-}
-
-/// A part of memory, with a switch of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
-pub(crate) enum Layer {
-    Lessons,
-    History,
 }
 
 #[derive(Debug, Clone, Default, Args, Serialize, Deserialize)]

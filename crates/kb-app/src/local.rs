@@ -103,7 +103,13 @@ impl LocalBackend {
                 let mut vault = Vault::open(&root, actor)?;
                 // Settings such as to-do lists hold for every vault here. A
                 // store that can't be read leaves the defaults.
-                let settings = store.with(|global| global.settings()).unwrap_or_default();
+                let settings = store
+                    .with(|global| {
+                        global.settings_for(&kb_core::global::Location::Folder {
+                            root: root.to_path_buf(),
+                        })
+                    })
+                    .unwrap_or_default();
                 vault.set_settings(settings);
                 work(&vault)
             })

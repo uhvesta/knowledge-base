@@ -412,7 +412,7 @@ fn speaks_up_only_when_a_prompt_picks_something_up() {
     };
     let flakes = "continue fixing infra flake issues";
     assert_eq!(says("b", flakes), "", "off unless it's turned on");
-    kb.ok(&["config", "speak", "on"]);
+    kb.ok(&["memory", "on", "speak"]);
     let said = says("b", flakes);
     assert!(
         said.contains("a session on Dec 19") && said.lines().count() == 2,

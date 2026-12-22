@@ -109,7 +109,10 @@ fn hello() -> Value {
 #[test]
 fn off_is_the_default_and_changes_nothing() {
     let kb = Setup::new();
-    assert!(kb.ok(&["memory"]).starts_with("Memory is off"));
+    assert!(
+        kb.ok(&["memory"])
+            .contains("  lessons   off\n  history   off\n  speak up  off\n")
+    );
     for args in [
         &["recall", "anything"][..],
         &["remember", "Something.", "--kind", "fix"],
@@ -179,7 +182,7 @@ fn remembers_and_recalls_and_says_when_the_code_changed() {
     assert!(!kb.vault.join(".kb/cache/memory.sqlite").exists());
     assert_eq!(kb.run(&["recall", "term.rs"]).0, 5);
     kb.ok(&["memory", "on"]);
-    assert!(kb.ok(&["memory"]).contains("This vault has 1 fact."));
+    assert!(kb.ok(&["memory"]).contains("lessons   on   1 saved"));
     kb.ok(&["memory", "wrong", id, "--reason", "It's on by default now."]);
     assert_eq!(kb.json(&["recall", "term.rs"]), json!([]));
     assert_eq!(kb.json(&["memory", "ls"])[0]["reason"], "It's on by default now.");
@@ -286,6 +289,12 @@ fn works_on_a_vault_behind_a_server() {
         )
     };
     let fact = "Pasting into the terminal needs bracketed paste switched on first.";
+    // This computer has a switch of its own for it.
+    let off = remote(&["remember", fact, "--kind", "gotcha"]);
+    assert!(off.0 == Some(5) && off.2.contains("memory is off for the vault at"), "{off:?}");
+    assert_eq!(remote(&["memory", "on"]).0, Some(0));
+    let refused = remote(&["memory", "on", "history", "--yes"]);
+    assert!(refused.0 == Some(5) && refused.2.contains("on the computer that serves it"), "{refused:?}");
     let saved = remote(&["remember", fact, "--kind", "gotcha", "--code", "src/term.rs:2-3"]);
     assert_eq!(saved.0, Some(0), "{}", saved.2);
     let shown = remote(&["recall", "pasting in the terminal"]);

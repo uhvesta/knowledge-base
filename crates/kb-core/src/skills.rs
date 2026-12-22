@@ -114,6 +114,11 @@ impl Agent {
         }
     }
 
+    /// Whether the agent is set up for the user with this home folder.
+    pub(crate) fn is_here(self, home: &Path) -> bool {
+        home.join(self.marker()).is_dir()
+    }
+
     /// The folder whose presence shows the agent is set up for this user.
     fn marker(self) -> &'static str {
         match self {
@@ -906,7 +911,11 @@ pub fn status(project: Option<&Path>) -> Result<Vec<Step>, SkillError> {
     if let Some(dir) = project {
         return Ok(skills_status(&skill_dirs(&Agent::ALL, dir, Agent::project_skills)));
     }
-    let home = &Home::here()?.dir;
+    status_at(&Home::here()?.dir)
+}
+
+/// Where kb is installed under a home folder, for every agent.
+pub fn status_at(home: &Path) -> Result<Vec<Step>, SkillError> {
     let mut steps = Vec::new();
     for agent in Agent::ALL {
         let Some(dir) = agent.plugin_dir() else {

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use kb_core::clock::{SignedDuration, Timestamp};
 use kb_core::due::Date;
-use kb_core::global::{self, Global, Location};
+use kb_core::global::{self, Global};
 use kb_core::sessions::{self, Answer, Ask, CommitMade, Problem, Reader, Related, Session, Show, Shown, Ticket};
 use kb_core::{Error, Vault};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::cli::{Cli, Command, HistoryArgs};
 use crate::lesson::Lead;
+use crate::memory::Kept;
 use crate::output;
 use crate::run::{CliError, Target};
 
@@ -52,10 +53,13 @@ pub(crate) fn drafts() -> Option<PathBuf> {
     global::dir().map(|d| d.join("sessions"))
 }
 
-/// Forgets the drafts, once history is off.
-pub(crate) fn drop_drafts() {
-    if let Some(folder) = drafts() {
-        let _ = std::fs::remove_dir_all(folder);
+/// Forgets a vault's drafts, once its history is off.
+pub(crate) fn drop_drafts(vault: &str) {
+    let Some(folder) = drafts() else { return };
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if read_draft(&entry.path()).is_some_and(|d| d.vault == vault) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -63,12 +67,12 @@ pub(crate) fn drop_drafts() {
 /// Problems are only warned about: they're no reason to hold up an agent.
 /// Returns the record when it may have a lesson to ask about.
 pub(crate) fn hook(cli: &Cli, input: &str, ended: bool) -> Option<Lead> {
-    let settings = global::settings();
+    let input: Value = serde_json::from_str(input).ok()?;
+    let Kept { location, settings } = crate::memory::kept(cli, &folder_of(&input)?)?;
     if !settings.history {
         return None;
     }
-    let input: Value = serde_json::from_str(input).ok()?;
-    let lead = match follow(cli, &input, ended) {
+    let lead = match follow(&global::place(&location), &input, ended) {
         Ok(lead) => lead?,
         Err(err) => {
             output::warn(format_args!("kb: couldn't record this session: {err}"));
@@ -81,7 +85,13 @@ pub(crate) fn hook(cli: &Cli, input: &str, ended: bool) -> Option<Lead> {
     (settings.memory && !ended && !again && crate::lesson::someone_is_there()).then_some(lead)
 }
 
-fn follow(cli: &Cli, input: &Value, ended: bool) -> Result<Option<Lead>, CliError> {
+/// The folder a session is in.
+fn folder_of(input: &Value) -> Option<PathBuf> {
+    let given = input.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+    given.or_else(|| std::env::current_dir().ok())
+}
+
+fn follow(vault: &str, input: &Value, ended: bool) -> Result<Option<Lead>, CliError> {
     let Some(folder) = drafts() else {
         return Ok(None);
     };
@@ -104,18 +114,20 @@ fn follow(cli: &Cli, input: &Value, ended: bool) -> Result<Option<Lead>, CliErro
     let now = kb_core::clock::now();
     let mut draft = match read_draft(&own) {
         Some(draft) => draft,
-        None => {
-            let global = Global::open().ok();
-            Draft {
-                transcript: transcript.into(),
-                vault: crate::run::locate(cli, global.as_ref())?.to_string(),
-                seen: now,
-                saved: None,
-                ahead: false,
-                reader: Reader::new(session, CLAUDE, &crate::run::machine()),
-            }
-        }
+        None => Draft {
+            transcript: transcript.into(),
+            vault: vault.to_string(),
+            seen: now,
+            saved: None,
+            ahead: false,
+            reader: Reader::new(session, CLAUDE, &crate::run::machine()),
+        },
     };
+    if draft.vault != vault {
+        // The folder saves elsewhere now.
+        draft.vault = vault.to_string();
+        draft.ahead = !draft.reader.record.is_empty();
+    }
     draft.transcript = transcript.into();
     look(&mut draft).map_err(|e| io(&draft.transcript, e))?;
     draft.seen = now;
@@ -139,21 +151,19 @@ fn follow(cli: &Cli, input: &Value, ended: bool) -> Result<Option<Lead>, CliErro
 /// What to tell the agent about the prompt it was just given: an earlier
 /// session that it picks up, once in a session. Most often nothing.
 pub(crate) fn speak(cli: &Cli, input: &str) -> Option<String> {
-    let settings = global::settings();
-    if !settings.history || !settings.speak {
+    let input: Value = serde_json::from_str(input).ok()?;
+    let folder = folder_of(&input)?;
+    let Kept { location, settings } = crate::memory::kept(cli, &folder)?;
+    if !settings.speak {
         return None;
     }
-    let input: Value = serde_json::from_str(input).ok()?;
     let text = |key: &str| input.get(key).and_then(Value::as_str);
     let (prompt, session) = (text("prompt")?, text("session_id")?);
     if prompt.starts_with('/') {
         return None;
     }
-    let folder = std::env::current_dir().ok()?;
     let repo = kb_core::memory::Place::of(&folder).map(|p| p.repo);
-    let global = Global::open().ok();
-    let vault = crate::run::locate(cli, global.as_ref()).ok()?.to_string();
-    let found = match open_vault(&vault).ok()? {
+    let found = match open_vault(&global::place(&location)).ok()? {
         Target::Folder(vault) => vault.related_session(prompt, repo.as_deref(), session).ok()?,
         Target::Http(client) => client
             .ask(Command::History(HistoryArgs {
@@ -229,6 +239,7 @@ fn write_draft(path: &Path, draft: &Draft) -> std::io::Result<()> {
 /// Saves what other sessions left behind: those that nobody has looked at
 /// for a while, most often because their terminal was closed.
 fn sweep(folder: &Path, own: &Path, now: Timestamp) {
+    let Ok(global) = Global::open() else { return };
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
         if path == own || path.extension().is_none_or(|e| e != "json") {
@@ -241,6 +252,10 @@ fn sweep(folder: &Path, own: &Path, now: Timestamp) {
         if now.duration_since(draft.seen) < EVERY {
             continue;
         }
+        if !global.settings_for(&global.at(&draft.vault)).is_ok_and(|s| s.history) {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
         let _ = look(&mut draft);
         let done = !draft.ahead || save(&draft.vault, std::slice::from_ref(&draft.reader.record)).is_ok();
         if done || now.duration_since(draft.seen) > GIVE_UP {
@@ -251,23 +266,10 @@ fn sweep(folder: &Path, own: &Path, now: Timestamp) {
 
 /// Opens the vault a draft goes to.
 pub(crate) fn open_vault(vault: &str) -> Result<Target, CliError> {
-    let global = Global::open().ok();
-    let known = global.as_ref().and_then(|g| g.find(vault).ok().flatten());
-    let location = known.map_or_else(
-        || {
-            if global::is_url(vault) {
-                Location::Http {
-                    url: vault.into(),
-                    token: None,
-                }
-            } else {
-                Location::Folder { root: vault.into() }
-            }
-        },
-        |v| v.location,
-    );
+    let global = Global::open()?;
+    let location = global.at(vault);
     let actor = crate::run::actor(Some(CLAUDE));
-    crate::run::open_at(location, global.as_ref(), false, actor)
+    crate::run::open_at(location, Some(&global), false, actor)
 }
 
 /// Saves records in a vault. Says how many were new or changed.
@@ -311,7 +313,7 @@ pub(crate) fn command(cli: &Cli) -> Result<(), CliError> {
         }
     }
     let answers = args.show.is_none() && args.delete.is_none();
-    match crate::run::open(&cli, crate::memory::actor(&cli))? {
+    match crate::memory::open(&cli)? {
         Target::Folder(vault) => crate::run::with_vault(&vault, &cli.command, cli.json),
         Target::Http(client) if answers && !cli.json => {
             print(&client.ask::<Answer>(cli.command.clone())?);
@@ -409,7 +411,7 @@ pub(crate) fn day(date: Date) -> String {
     date.strftime(form).to_string()
 }
 
-fn count(n: usize, what: &str) -> String {
+pub(crate) fn count(n: usize, what: &str) -> String {
     if n == 1 {
         format!("1 {what}")
     } else {
@@ -592,13 +594,17 @@ fn import(cli: &Cli) -> Result<(), CliError> {
     let Command::History(args) = &cli.command else {
         return Ok(());
     };
-    if !global::settings().history {
-        return Err(
-            Error::Refused("history is off on this computer. `kb memory on history` turns it on.".into()).into(),
-        );
+    // Says so when nothing is kept here.
+    crate::memory::open(cli)?;
+    let global = Global::open()?;
+    let here = std::env::current_dir().map_err(CliError::CurrentDir)?;
+    let location = crate::memory::locate(cli, &global, &here)?;
+    let vault = location.as_ref().map(global::place).unwrap_or_default();
+    if !location.is_some_and(|l| global.settings_for(&l).is_ok_and(|s| s.history)) {
+        let why = "history is off for this vault. `kb memory on history` turns it on.";
+        return Err(Error::Refused(why.into()).into());
     }
-    let global = Global::open().ok();
-    let vault = crate::run::locate(cli, global.as_ref())?.to_string();
+    let mut elsewhere = 0;
     let only = args.repo.clone().map(crate::memory::repo_id);
     let since = ask(args)?.from;
     let mut found: Vec<Session> = Vec::new();
@@ -610,9 +616,17 @@ fn import(cli: &Cli) -> Result<(), CliError> {
         if reader.read(&path).is_err() || reader.record.is_empty() {
             continue;
         }
+        // A session belongs where its folder's agents save now.
+        let folder = reader.folder().unwrap_or(&here);
+        let to = crate::memory::locate(cli, &global, folder).ok().flatten();
+        let ours = to.is_some_and(|l| global::place(&l) == vault);
         let session = reader.record;
         if only.is_none() || session.repo == only {
-            found.push(session);
+            if ours {
+                found.push(session);
+            } else {
+                elsewhere += 1;
+            }
         }
     }
     found.retain(|s| since.is_none_or(|day| date(s.ended) >= day));
@@ -633,12 +647,18 @@ fn import(cli: &Cli) -> Result<(), CliError> {
     if cli.json {
         let repos: BTreeMap<&str, usize> = repos.into_iter().collect();
         output::json(
-            &json!({ "found": found.len(), "first": first, "repositories": repos, "vault": vault, "recorded": saved }),
+            &json!({ "found": found.len(), "first": first, "repositories": repos, "vault": vault, "recorded": saved, "elsewhere": elsewhere }),
         );
         return Ok(());
     }
+    if elsewhere > 0 {
+        output::line(format_args!(
+            "Left out {} from folders that save to another vault or to none.",
+            count(elsewhere, "session")
+        ));
+    }
     let Some(first) = first else {
-        output::line("There are no sessions on this computer to record.");
+        output::line("There are no sessions on this computer to record in this vault.");
         return Ok(());
     };
     match saved {
@@ -688,10 +708,6 @@ fn claude_sessions() -> Vec<PathBuf> {
 
 /// What `kb mcp` tells an agent about history while it's on.
 pub(crate) const INSTRUCTIONS: &str = " This person keeps a history of what agents did. When they ask what was done, asked, hit or fixed before, on a day or about something, or which tickets there were, call `past_sessions` rather than answer from memory. Answer only from what it returns, with the days, and when it's empty say nothing is recorded.";
-
-pub(crate) fn is_on() -> bool {
-    global::settings().history
-}
 
 /// The `past_sessions` tool.
 pub(crate) fn tool(vault: &Vault, args: &Value) -> Result<Value, CliError> {

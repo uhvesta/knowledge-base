@@ -116,6 +116,11 @@ impl Reader {
         }
     }
 
+    /// Where the session last ran.
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
     /// Reads what a Claude Code session file has gained since last time. A
     /// line still being written is left for the next.
     pub fn read(&mut self, path: &Path) -> std::io::Result<()> {

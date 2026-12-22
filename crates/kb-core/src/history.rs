@@ -332,7 +332,49 @@ impl History {
     }
 }
 
+/// Where a repository is pushed, such as `github.com/you/notes`: its branch's
+/// own remote, else `origin`, else the first. `None` when it has none.
 #[cfg(feature = "git")]
+pub(crate) fn remote_of(root: &Path) -> Option<String> {
+    let repo = Repository::open(root).ok()?;
+    let names = repo.remotes().ok()?;
+    let names: Vec<&str> = names.iter().flatten().collect();
+    let own = repo.head().ok().and_then(|head| {
+        let name = repo.branch_upstream_remote(head.name()?).ok()?;
+        name.as_str().map(str::to_string)
+    });
+    let name = own
+        .as_deref()
+        .or(names.iter().copied().find(|n| *n == "origin"))
+        .or(names.first().copied())?;
+    let remote = repo.find_remote(name).ok()?;
+    Some(shown(remote.url()?))
+}
+
+/// An address as a person knows it, without who signs in or how.
+#[cfg(feature = "git")]
+fn shown(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    let without_login = |rest: &str| {
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = host.rsplit('@').next().unwrap_or(host);
+        if path.is_empty() {
+            host.to_string()
+        } else {
+            format!("{host}/{path}")
+        }
+    };
+    match url.split_once("://") {
+        Some((_, rest)) => without_login(rest),
+        // git@github.com:you/notes
+        None => match url.split_once(':') {
+            Some((host, path)) if host.len() > 1 && !host.contains('/') => without_login(&format!("{host}/{path}")),
+            _ => url.to_string(),
+        },
+    }
+}
+
 #[cfg(feature = "git")]
 /// Keeps `.kb/` (the event and comment logs, which only grow) as `head`
 /// has it, so undoing a change never takes lines out of a log or trips on
@@ -523,4 +565,25 @@ impl History {
 #[cfg(not(feature = "git"))]
 pub fn unified_diff(_old: &str, _new: &str, _old_name: &str, _new_name: &str) -> String {
     String::new()
+}
+
+#[cfg(all(test, feature = "git"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_where_a_repository_is_pushed() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        assert_eq!(remote_of(dir.path()), None);
+        repo.remote("backup", "/srv/git/notes.git").unwrap();
+        assert_eq!(remote_of(dir.path()).as_deref(), Some("/srv/git/notes"));
+        repo.remote("origin", "https://me:token@github.com/you/notes.git")
+            .unwrap();
+        assert_eq!(remote_of(dir.path()).as_deref(), Some("github.com/you/notes"));
+        for url in ["git@github.com:you/notes.git", "ssh://git@github.com/you/notes"] {
+            assert_eq!(shown(url), "github.com/you/notes", "{url}");
+        }
+        assert_eq!(shown("C:\\notes"), "C:\\notes");
+    }
 }

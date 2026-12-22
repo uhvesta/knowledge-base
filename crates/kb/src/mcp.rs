@@ -79,7 +79,7 @@ impl Server {
         let answer = match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": listed() })),
+            "tools/list" => Ok(json!({ "tools": self.listed() })),
             "tools/call" => Ok(self.call(&params)),
             "resources/list" => Ok(json!({ "resources": [] })),
             "prompts/list" => Ok(json!({ "prompts": [] })),
@@ -104,10 +104,11 @@ impl Server {
             .unwrap_or(PROTOCOL);
         let version = if PROTOCOLS.contains(&asked) { asked } else { PROTOCOL };
         let mut instructions = INSTRUCTIONS.to_string();
-        if crate::memory::is_on() {
+        let on = self.memory(&json!({})).map(|k| k.settings).unwrap_or_default();
+        if on.memory {
             instructions.push_str(crate::memory::INSTRUCTIONS);
         }
-        if crate::history::is_on() {
+        if on.history {
             instructions.push_str(crate::history::INSTRUCTIONS);
         }
         json!({
@@ -118,20 +119,62 @@ impl Server {
         })
     }
 
+    /// The vault that memory is kept in for the folder a tool names, or the
+    /// one kb mcp was started in. Only one in a folder here: a server's has
+    /// `kb recall` and `kb history`.
+    fn memory(&self, args: &Value) -> Option<crate::memory::Kept> {
+        let folder = crate::memory::tool_folder(args).ok()?;
+        crate::memory::kept(&self.cli, &folder).filter(|k| k.location.root().is_some())
+    }
+
+    /// The tools there are now: those for memory only while it's on.
+    fn listed(&self) -> Value {
+        let on = self.memory(&json!({})).map(|k| k.settings).unwrap_or_default();
+        let mut tools = tools();
+        if let Value::Array(tools) = &mut tools {
+            if on.memory {
+                tools.extend(crate::memory::tools());
+            }
+            if on.history {
+                tools.extend(crate::history::tools());
+            }
+        }
+        tools
+    }
+
+    /// Runs one of memory's tools on the vault it's kept in.
+    fn remembered(&self, name: &str, args: &Value) -> Result<Value, CliError> {
+        let kept = self
+            .memory(args)
+            .ok_or_else(|| bad("Agents in this folder save nothing, so there's no memory here."))?;
+        let global = kb_core::global::Global::open()?;
+        let actor = actor(Some(&self.name()));
+        let crate::run::Target::Folder(vault) = crate::run::open_at(kept.location, Some(&global), false, actor)? else {
+            return Err(bad("This memory is behind a server. Use kb recall and kb history."));
+        };
+        match name {
+            "recall" => crate::memory::recall_tool(&vault, args),
+            "remember" => crate::memory::remember_tool(&vault, args),
+            _ => crate::history::tool(&vault, args),
+        }
+    }
+
+    /// The agent's name.
+    fn name(&self) -> String {
+        let name = self.cli.agent.clone().or_else(|| self.client.clone());
+        name.unwrap_or_else(|| "mcp".into())
+    }
+
     fn vault(&mut self) -> Result<&Vault, CliError> {
         if self.vault.is_none() {
-            let name = self
-                .cli
-                .agent
-                .clone()
-                .or_else(|| self.client.clone())
-                .unwrap_or_else(|| "mcp".into());
+            let name = self.name();
             let vault = crate::run::open_folder(&self.cli, actor(Some(&name)), "kb mcp")?;
             self.vault = Some(vault);
         }
         let vault = self.vault.as_mut().expect("opened above");
         // A setting can change while a session runs.
-        vault.set_settings(kb_core::global::settings());
+        let settings = kb_core::global::settings_at(vault.root());
+        vault.set_settings(settings);
         Ok(vault)
     }
 
@@ -142,15 +185,20 @@ impl Server {
             .unwrap_or_default()
             .to_string();
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-        let result = self.vault().and_then(|vault| {
-            let mut value = run_tool(vault, &name, &args)?;
-            // The tools that list notes say which files they left out.
-            let unreadable = vault.unreadable();
-            if matches!(name.as_str(), "tree" | "list" | "search") && !unreadable.is_empty() {
-                value["unreadable"] = json!(unreadable);
-            }
-            Ok(value)
-        });
+        let memory = matches!(name.as_str(), "recall" | "remember" | "past_sessions");
+        let result = if memory {
+            self.remembered(&name, &args)
+        } else {
+            self.vault().and_then(|vault| {
+                let mut value = run_tool(vault, &name, &args)?;
+                // The tools that list notes say which files they left out.
+                let unreadable = vault.unreadable();
+                if matches!(name.as_str(), "tree" | "list" | "search") && !unreadable.is_empty() {
+                    value["unreadable"] = json!(unreadable);
+                }
+                Ok(value)
+            })
+        };
         match result {
             Ok(value) => json!({
                 "content": [{ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() }],
@@ -415,9 +463,6 @@ pub(crate) fn run_tool(vault: &Vault, name: &str, args: &Value) -> Result<Value,
                 .map_err(|e| bad(format!("That isn't an op: {e}")))?;
             ops::apply(vault, op)?
         }
-        "recall" => crate::memory::recall_tool(vault, args)?,
-        "past_sessions" => crate::history::tool(vault, args)?,
-        "remember" => crate::memory::remember_tool(vault, args)?,
         other => return Err(bad(format!("There's no tool called {other}."))),
     })
 }
@@ -497,20 +542,6 @@ fn update(vault: &Vault, args: &Value) -> Result<Value, CliError> {
         "note": vault.resolve(&note)?.summary,
         "commits": changes.iter().filter_map(|c| c.commit.clone()).collect::<Vec<_>>(),
     }))
-}
-
-/// The tools an agent sees: memory's only while it's on.
-fn listed() -> Value {
-    let mut tools = tools();
-    if let Value::Array(tools) = &mut tools {
-        if crate::memory::is_on() {
-            tools.extend(crate::memory::tools());
-        }
-        if crate::history::is_on() {
-            tools.extend(crate::history::tools());
-        }
-    }
-    tools
 }
 
 /// The tools, with their input schemas.

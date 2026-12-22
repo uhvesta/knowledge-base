@@ -141,7 +141,13 @@ pub(crate) enum Target {
 
 /// Where `--vault` (or `KB_VAULT`) points, or with neither, the vault
 /// around the current folder, else the default vault.
-pub(crate) fn locate(cli: &Cli, global: Option<&Global>) -> Result<Location, CliError> {
+fn locate(cli: &Cli, global: Option<&Global>) -> Result<Location, CliError> {
+    let here = std::env::current_dir().map_err(CliError::CurrentDir)?;
+    locate_from(cli, global, &here)
+}
+
+/// The same for someone working in `here`.
+pub(crate) fn locate_from(cli: &Cli, global: Option<&Global>, here: &std::path::Path) -> Result<Location, CliError> {
     let named = cli.vault.as_deref().map(str::trim).filter(|v| !v.is_empty());
     let known = |name: &str| -> Result<Option<KnownVault>, CliError> {
         Ok(match global {
@@ -172,18 +178,15 @@ pub(crate) fn locate(cli: &Cli, global: Option<&Global>) -> Result<Location, Cli
             Some(global) => global.get(name)?.location,
             None => Location::Folder { root: name.into() },
         },
-        None => {
-            let here = std::env::current_dir().map_err(CliError::CurrentDir)?;
-            match kb_core::find_root(&here) {
-                Some(root) => Location::Folder { root },
-                None => match global.map(Global::chosen_default).transpose()?.flatten() {
-                    Some(vault) => vault.location,
-                    None => {
-                        return Err(Error::NotAVault { path: here }.into());
-                    }
-                },
-            }
-        }
+        None => match kb_core::find_root(here) {
+            Some(root) => Location::Folder { root },
+            None => match global.map(Global::chosen_default).transpose()?.flatten() {
+                Some(vault) => vault.location,
+                None => {
+                    return Err(Error::NotAVault { path: here.into() }.into());
+                }
+            },
+        },
     })
 }
 
@@ -199,6 +202,7 @@ pub(crate) fn open_at(
     dry_run: bool,
     actor: Actor,
 ) -> Result<Target, CliError> {
+    let settings = global.map(|g| g.settings_for(&location));
     match location {
         Location::Folder { root } => {
             let mut vault = Vault::open(&root, actor)?;
@@ -207,7 +211,7 @@ pub(crate) fn open_at(
                 // Best effort: a store that can't be written only means the
                 // vault isn't listed.
                 let _ = global.add(vault.root(), None);
-                vault.set_settings(global.settings().unwrap_or_default());
+                vault.set_settings(settings.transpose()?.unwrap_or_default());
             }
             Ok(Target::Folder(vault))
         }
@@ -315,6 +319,12 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
             if !global::settings().plugin {
                 return Ok(());
             }
+            if matches!(hook, HookCommand::Start) {
+                if let Some(said) = crate::memory::greeting(&cli, &input) {
+                    output::line(said);
+                }
+                return Ok(());
+            }
             if matches!(hook, HookCommand::Prompt) {
                 if let Some(said) = crate::history::speak(&cli, &input) {
                     output::line(said);
@@ -340,25 +350,14 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
         Command::Config { key, value } => config(key.as_deref(), value.as_deref(), json)?,
         Command::Plugin { state } => plugin(*state, cli.dry_run, json)?,
         Command::Ssh(args) => crate::ssh::command(&cli, args)?,
-        Command::Memory { command: None } => {
-            // How many facts there are, when there's a vault here to look in.
-            let facts = match open(&cli, actor) {
-                Ok(Target::Folder(vault)) => vault.facts().ok().map(|f| f.len()),
-                _ => None,
-            };
-            crate::memory::switch(None, facts, cli.dry_run, json)?;
-        }
         Command::Memory {
-            command: Some(MemoryCommand::On { layer }),
-        } => crate::memory::switch(Some((*layer, true)), None, cli.dry_run, json)?,
-        Command::Memory {
-            command: Some(MemoryCommand::Off { layer }),
-        } => crate::memory::switch(Some((*layer, false)), None, cli.dry_run, json)?,
+            command: None | Some(MemoryCommand::On { .. } | MemoryCommand::Off { .. } | MemoryCommand::SaveTo { .. }),
+        } => crate::setup::command(&cli)?,
         Command::History(_) => crate::history::command(&cli)?,
         Command::Recall(_) | Command::Remember(_) | Command::Memory { .. } => {
             let mut cli = cli;
             crate::memory::fill(&mut cli.command)?;
-            let target = open(&cli, crate::memory::actor(&cli))?;
+            let target = crate::memory::open(&cli)?;
             match (&cli.command, &target) {
                 (Command::Recall(args), Target::Folder(vault)) => {
                     crate::memory::show(&vault.recall(&crate::memory::query(args))?, json)?;
@@ -393,7 +392,8 @@ pub(crate) fn on_the_vault(command: &Command) -> bool {
             | Command::Config { .. }
             | Command::Plugin { .. }
             | Command::Memory {
-                command: None | Some(MemoryCommand::On { .. } | MemoryCommand::Off { .. })
+                command: None
+                    | Some(MemoryCommand::On { .. } | MemoryCommand::Off { .. } | MemoryCommand::SaveTo { .. })
             }
             | Command::Ssh(_)
     )

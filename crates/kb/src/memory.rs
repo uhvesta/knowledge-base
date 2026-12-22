@@ -6,92 +6,113 @@
 //! here, before a command goes to a vault that may be behind a server, and
 //! cited code is checked here once the facts are back.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use kb_core::global::{self, Global, Location};
+use kb_core::global::{Global, Location, Saves};
 use kb_core::memory::{self, Cite, CodeState, Fact, Kind, NewFact, Place, Query, Recalled, Remembered, State};
-use kb_core::{Actor, Error, Vault};
+use kb_core::{Actor, Error, Settings, Vault};
 use serde_json::{Value, json};
 
-use crate::cli::{Cli, Command, Layer, MemoryCommand, RecallArgs, RememberArgs};
+use crate::cli::{Cli, Command, MemoryCommand, RecallArgs, RememberArgs};
 use crate::output;
-use crate::run::CliError;
+use crate::run::{CliError, Target};
 
 /// The most facts to recall unless asked for more. Few enough to read.
 pub(crate) const LIMIT: usize = 5;
 
-/// `kb memory`, `kb memory on` and `kb memory off`: about this computer.
-pub(crate) fn switch(
-    set: Option<(Layer, bool)>,
-    facts: Option<usize>,
-    dry_run: bool,
-    json: bool,
-) -> Result<(), CliError> {
-    let global = Global::open()?;
-    let mut now = global.settings()?;
-    if let Some((layer, on)) = set {
-        let key = match layer {
-            Layer::Lessons => "memory",
-            Layer::History => "history",
-        };
-        let word = if on { "on" } else { "off" };
-        now.set(key, word)?;
-        if !dry_run {
-            global.set(key, word)?;
-            match (layer, on) {
-                // What's saved stays where it is; what's made from it goes.
-                (Layer::Lessons, false) => {
-                    for vault in global.vaults()? {
-                        if let Location::Folder { root } = &vault.location {
-                            memory::drop_index(root);
-                        }
-                    }
-                }
-                (Layer::History, false) => crate::history::drop_drafts(),
-                _ => {}
-            }
-        }
-    }
-    let word = |on: bool| if on { "on" } else { "off" };
-    if json {
-        output::json(&json!({ "memory": word(now.memory), "history": word(now.history), "facts": facts }));
-        return Ok(());
-    }
-    match set {
-        Some((Layer::Lessons, true)) => output::line(
-            "Memory is on for this computer. `kb remember` saves a fact and `kb recall` finds one. Agents on `kb mcp` get both as tools from their next session.",
-        ),
-        Some((Layer::Lessons, false)) => {
-            output::line("Memory is off for this computer. The facts are still in your vaults for when it's back on.");
-        }
-        Some((Layer::History, true)) => output::line(
-            "History is on for this computer. A short record of each Claude Code session is saved in the vault: what you asked, commits, tickets and errors. `kb history` answers from them, and `kb history import` says what older sessions there are to record.",
-        ),
-        Some((Layer::History, false)) => {
-            output::line(
-                "History is off for this computer. The records are still in your vaults for when it's back on.",
-            );
-        }
-        None => {
-            output::line(if now.memory {
-                "Memory is on for this computer."
-            } else {
-                "Memory is off for this computer. `kb memory on` turns it on."
-            });
-            output::line(if now.history {
-                "History is on for this computer."
-            } else {
-                "History is off for this computer. `kb memory on history` turns it on."
-            });
-        }
-    }
-    if let Some(facts) = facts {
-        output::line(format_args!("This vault has {}.", counted(facts)));
-    }
-    Ok(())
+/// Where the memory of someone working in a folder is kept.
+pub(crate) struct Kept {
+    pub(crate) location: Location,
+    pub(crate) settings: Settings,
 }
 
-fn counted(facts: usize) -> String {
+/// The vault that agents working in `folder` save to, or `None` when they're
+/// to save nothing. A vault given with --vault comes first, then the one
+/// chosen for the folder, then the one kb would use there.
+pub(crate) fn locate(cli: &Cli, global: &Global, folder: &Path) -> Result<Option<Location>, CliError> {
+    let in_env = std::env::var("KB_VAULT").ok().filter(|v| !v.trim().is_empty());
+    let found = || crate::run::locate_from(cli, Some(global), folder).map(Some);
+    // KB_VAULT fills in for --vault, and is only what kb would use.
+    if cli.vault.is_some() && cli.vault != in_env {
+        return found();
+    }
+    let chosen = match global.saves_in(folder)? {
+        Some(chosen) => Some(chosen),
+        None if in_env.is_some() || kb_core::find_root(folder).is_some() => None,
+        None => global.saves_elsewhere()?,
+    };
+    match chosen {
+        Some(Saves::Nothing) => Ok(None),
+        Some(Saves::To(vault)) => Ok(Some(global.at(&vault))),
+        None => found(),
+    }
+}
+
+/// The same with the settings that hold for that vault. `None` too when
+/// there's no vault to be found.
+pub(crate) fn kept(cli: &Cli, folder: &Path) -> Option<Kept> {
+    let global = Global::open().ok()?;
+    let location = locate(cli, &global, folder).ok()??;
+    let settings = global.settings_for(&location).ok()?;
+    Some(Kept { location, settings })
+}
+
+/// Opens the vault that memory here is kept in, for a command.
+pub(crate) fn open(cli: &Cli) -> Result<Target, CliError> {
+    let folder = std::env::current_dir().map_err(CliError::CurrentDir)?;
+    let global = Global::open()?;
+    let location = locate(cli, &global, &folder)?.ok_or_else(nothing_kept)?;
+    if let Location::Http { url, .. } = &location {
+        // A folder's vault refuses by itself.
+        let settings = global.settings_for(&location)?;
+        let (on, what, how) = match cli.command {
+            Command::History(_) => (settings.history, "history", "kb memory on history"),
+            _ => (settings.memory, "memory", "kb memory on"),
+        };
+        if !on {
+            let why = format!("{what} is off for the vault at {url}. `{how}` turns it on.");
+            return Err(Error::Refused(why).into());
+        }
+    }
+    crate::run::open_at(location, Some(&global), cli.dry_run, actor(cli))
+}
+
+fn nothing_kept() -> CliError {
+    let why = "agents in this folder save nothing, so there's no memory here. `kb memory save-to <vault>` picks a vault, and --vault looks in one.";
+    Error::Refused(why.into()).into()
+}
+
+/// What an agent is told as its session starts, while a part of memory is
+/// on for the folder it's in.
+pub(crate) fn greeting(cli: &Cli, input: &str) -> Option<String> {
+    let input: Value = serde_json::from_str(input).ok()?;
+    let folder = input.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+    let folder = folder.or_else(|| std::env::current_dir().ok())?;
+    let settings = kept(cli, &folder)?.settings;
+    let mut out = String::new();
+    if settings.memory {
+        out.push_str(
+            "The person has Knowledge Base lessons on here. Before you start on a task, and when you hit an error, look with \
+             `kb recall \"<file names, error text and key words>\"`; most often nothing comes back, and that's fine. When you learn \
+             something that would have saved time had you known it, save it as one plain statement: `kb remember \"<statement>\" \
+             --kind fix|decision|dead-end|gotcha`. For a problem that has come up before, show them the lesson and ask first.",
+        );
+    }
+    if settings.history {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(
+            "The person keeps a history of what agents did. When they ask what was done, asked, hit or fixed before, on a day or \
+             about something, or which tickets there were, run `kb history <their words>` (`--day`, `--topic`, `--failures`, \
+             `--tickets` and `--show <id>` help) rather than answer from memory. Answer only from what it prints, with the days, and \
+             when there's nothing say that nothing is recorded.",
+        );
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+pub(crate) fn counted(facts: usize) -> String {
     match facts {
         0 => "no facts yet".into(),
         1 => "1 fact".into(),
@@ -277,7 +298,7 @@ pub(crate) fn remember(vault: &Vault, args: &RememberArgs, json: bool) -> Result
 /// The `kb memory` commands that work on a vault.
 pub(crate) fn on_vault(vault: &Vault, command: &MemoryCommand, json: bool) -> Result<(), CliError> {
     let (done, (fact, commit)) = match command {
-        MemoryCommand::On { .. } | MemoryCommand::Off { .. } => {
+        MemoryCommand::On { .. } | MemoryCommand::Off { .. } | MemoryCommand::SaveTo { .. } => {
             return Err(CliError::Remote(
                 "that switch is this computer's, not a vault's.".into(),
             ));
@@ -399,7 +420,7 @@ fn tool_kind(args: &Value) -> Result<Option<Kind>, CliError> {
     Ok(kind.map(|k| k.parse()).transpose().map_err(Error::Invalid)?)
 }
 
-fn tool_folder(args: &Value) -> Result<std::path::PathBuf, CliError> {
+pub(crate) fn tool_folder(args: &Value) -> Result<PathBuf, CliError> {
     match crate::mcp::optional(args, "folder") {
         Some(folder) => Ok(folder.into()),
         None => std::env::current_dir().map_err(CliError::CurrentDir),
@@ -444,11 +465,6 @@ pub(crate) fn tools() -> Vec<Value> {
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
         }),
     ]
-}
-
-/// Whether memory is on for this computer, as of now.
-pub(crate) fn is_on() -> bool {
-    global::settings().memory
 }
 
 /// The person or agent a memory command is from.

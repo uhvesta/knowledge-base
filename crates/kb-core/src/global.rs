@@ -10,6 +10,10 @@
 //! Base` on macOS, `%APPDATA%\Knowledge Base` on Windows and
 //! `~/.config/knowledge-base` elsewhere. `KB_HOME` moves it.
 
+mod layers;
+#[cfg(all(feature = "git", not(target_family = "wasm")))]
+mod setup;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,6 +23,8 @@ use serde::Serialize;
 
 use crate::settings::Settings;
 use crate::{Error, KB_DIR};
+
+pub use layers::{Saves, place, settings_at};
 
 /// The store's file, in `dir()`.
 pub const FILE: &str = "global.sqlite";
@@ -190,10 +196,11 @@ impl Global {
                 );",
             )
             .map_err(sql(&self.path))?;
+        self.conn.execute_batch(layers::TABLES).map_err(sql(&self.path))?;
         self.conn
             .pragma_update(None, "user_version", SCHEMA)
             .map_err(sql(&self.path))?;
-        Ok(())
+        self.carry_over_memory()
     }
 
     /// Brings in the vault the app remembered before the store, once.

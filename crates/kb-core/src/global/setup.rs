@@ -1,0 +1,120 @@
+//! How memory is set up on this computer, gathered for the app's Memory
+//! sheet and `kb memory`, and changed from there.
+
+use std::path::Path;
+
+use super::{Global, KnownVault, Location, layers::place};
+use crate::Error;
+use crate::layers::{AgentMemory, Reach, SavesTo, Setup, SetupChange, VaultMemory};
+use crate::memory::{Index, MEMORY_DIR, State};
+use crate::sessions::SESSIONS_DIR;
+use crate::skills::{self, Agent, Home, Outcome};
+
+impl Global {
+    /// Everything there is to show. Vaults whose folders are gone are left
+    /// out.
+    pub fn memory_setup(&self, home: &Home) -> Result<Setup, Error> {
+        let known: Vec<KnownVault> = self.vaults()?.into_iter().filter(|v| !v.missing).collect();
+        let vaults = known
+            .iter()
+            .map(|v| self.vault_memory(&v.location, &v.name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut folders = self.save_folders()?;
+        if folders.last().is_none_or(|f| f.folder.is_some()) {
+            // What kb would use there: the vault set as the default.
+            let vault = known.iter().find(|v| v.default).map(|v| place(&v.location));
+            folders.push(SavesTo { folder: None, vault });
+        }
+        Ok(Setup {
+            vaults,
+            folders,
+            agents: agents(home),
+        })
+    }
+
+    /// One vault's switches and what it holds.
+    pub fn vault_memory(&self, vault: &Location, name: &str) -> Result<VaultMemory, Error> {
+        let switches = self.switches(vault)?;
+        let (mut facts, mut waiting, mut sessions) = (None, 0, None);
+        let reach = match vault {
+            Location::Http { url, .. } => Reach::Server(url.clone()),
+            Location::Folder { root } => {
+                if switches.lessons {
+                    let all = Index::open(root)?.all()?;
+                    waiting = all.iter().filter(|f| f.state == State::Suggested).count();
+                    facts = Some(all.iter().filter(|f| f.state == State::Current).count());
+                } else {
+                    // Nothing is made in a vault whose lessons are off.
+                    facts = Some(files(&root.join(MEMORY_DIR)));
+                }
+                sessions = Some(files(&root.join(SESSIONS_DIR)));
+                crate::history::remote_of(root).map_or(Reach::Here, Reach::Remote)
+            }
+        };
+        Ok(VaultMemory {
+            name: name.to_string(),
+            place: place(vault),
+            reach,
+            switches,
+            facts,
+            waiting,
+            sessions,
+        })
+    }
+
+    /// Makes a change from the Memory sheet.
+    pub fn change_memory(&self, change: &SetupChange, home: &Home) -> Result<(), Error> {
+        match change {
+            SetupChange::Turn { vault, layer, on } => {
+                self.switch(&self.at(vault), *layer, *on)?;
+            }
+            SetupChange::SaveTo { folder, vault } => {
+                let vault = vault.as_ref().map(|v| self.at(v));
+                self.save_to(folder.as_deref().map(Path::new), vault.as_ref())?;
+            }
+            SetupChange::Forget { folder } => {
+                self.forget_folder(Some(Path::new(folder)))?;
+            }
+            SetupChange::Connect { agent } => {
+                let agent = Agent::ALL
+                    .into_iter()
+                    .find(|a| a.id() == agent)
+                    .ok_or_else(|| Error::Invalid(format!("kb doesn't know the agent {agent}.")))?;
+                skills::install_at(home, &[agent], false, false).map_err(|e| Error::Invalid(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How many markdown files a folder has.
+fn files(folder: &Path) -> usize {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+        .count()
+}
+
+/// The agents set up on this computer, and whether kb is in each.
+fn agents(home: &Home) -> Vec<AgentMemory> {
+    let Ok(steps) = skills::status_at(&home.dir) else {
+        return Vec::new();
+    };
+    Agent::ALL
+        .into_iter()
+        .filter(|a| a.is_here(&home.dir))
+        .map(|agent| {
+            let mut own = steps.iter().filter(|s| s.agents.contains(&agent));
+            AgentMemory {
+                id: agent.id().into(),
+                name: agent.to_string(),
+                connected: own.any(|s| {
+                    s.outcome != Outcome::NotInstalled && s.notes.iter().all(|n| !n.starts_with("Not turned on"))
+                }),
+                records: agent == Agent::Claude,
+            }
+        })
+        .collect()
+}

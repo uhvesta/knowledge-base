@@ -284,20 +284,21 @@ fn run_here(root: &Path, request: CliRequest) -> Result<(), CliError> {
         Command::Attachments { out, .. } => *out = None,
         _ => {}
     }
-    let settings = kb_core::global::settings();
+    let settings = kb_core::global::settings_at(root);
     let memory = matches!(
         command,
         Command::Memory { .. } | Command::Remember(_) | Command::Recall(_)
     );
     if memory && !settings.memory {
         return Err(kb_core::Error::Refused(
-            "memory is off on the computer that serves this vault. `kb memory on` there turns it on.".into(),
+            "memory is off for this vault on the computer that serves it. `kb memory on` there turns it on.".into(),
         )
         .into());
     }
     if matches!(command, Command::History(_)) && !settings.history {
         return Err(kb_core::Error::Refused(
-            "history is off on the computer that serves this vault. `kb memory on history` there turns it on.".into(),
+            "history is off for this vault on the computer that serves it. `kb memory on history` there turns it on."
+                .into(),
         )
         .into());
     }

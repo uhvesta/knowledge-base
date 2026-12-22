@@ -17,8 +17,10 @@ pub struct Settings {
     /// its hook stops asking them to update notes.
     #[serde(default = "on")]
     pub plugin: bool,
-    /// Whether vaults have a memory: short facts that you and your agents
-    /// save and recall (see `memory`). Off until someone turns it on.
+    /// Whether this vault has a memory: short facts that you and your agents
+    /// save and recall (see `memory`). It and the two below are each
+    /// vault's own, off until someone turns them on (see `layers`), and
+    /// `Global::settings_for` fills them in.
     #[serde(default)]
     pub memory: bool,
     /// Whether agents' sessions are recorded in the vault (see
@@ -48,16 +50,13 @@ impl Default for Settings {
 }
 
 /// The settings' names, as `kb config` takes them.
-pub const KEYS: [&str; 5] = ["todos", "plugin", "memory", "history", "speak"];
+pub const KEYS: [&str; 2] = ["todos", "plugin"];
 
 /// The setting `key` names, allowing for other spellings.
 pub fn canonical(key: &str) -> Option<&'static str> {
     match key.trim().to_ascii_lowercase().as_str() {
         "todos" | "todo" | "to-dos" => Some("todos"),
         "plugin" | "plugins" => Some("plugin"),
-        "memory" => Some("memory"),
-        "history" => Some("history"),
-        "speak" | "speak-up" => Some("speak"),
         _ => None,
     }
 }
@@ -77,9 +76,6 @@ impl Settings {
         match canonical(key) {
             Some("todos") => self.todos = flag,
             Some("plugin") => self.plugin = flag,
-            Some("memory") => self.memory = flag,
-            Some("history") => self.history = flag,
-            Some("speak") => self.speak = flag,
             _ => {
                 return Err(Error::Invalid(format!(
                     "there's no setting called `{key}`. The settings are: {}.",
@@ -93,13 +89,7 @@ impl Settings {
     /// Each setting as `(name, value)`, in order.
     pub fn entries(&self) -> Vec<(&'static str, String)> {
         let word = |on: bool| if on { "on" } else { "off" }.to_string();
-        vec![
-            ("todos", word(self.todos)),
-            ("plugin", word(self.plugin)),
-            ("memory", word(self.memory)),
-            ("history", word(self.history)),
-            ("speak", word(self.speak)),
-        ]
+        vec![("todos", word(self.todos)), ("plugin", word(self.plugin))]
     }
 
     /// Refuses a change to a to-do list while they're off.
@@ -120,7 +110,7 @@ impl Settings {
             Ok(())
         } else {
             Err(Error::Refused(
-                "memory is off on this computer. `kb memory on` turns it on.".into(),
+                "memory is off for this vault. `kb memory on` turns it on.".into(),
             ))
         }
     }
@@ -132,7 +122,7 @@ impl Settings {
             Ok(())
         } else {
             Err(Error::Refused(
-                "history is off on this computer. `kb memory on history` turns it on.".into(),
+                "history is off for this vault. `kb memory on history` turns it on.".into(),
             ))
         }
     }

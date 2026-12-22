@@ -80,7 +80,7 @@ struct AppState {
 impl AppState {
     fn vault(&self) -> Result<Vault, Error> {
         let mut vault = Vault::open(&self.root, Actor::Human(self.user.clone()))?;
-        vault.set_settings(kb_core::global::settings());
+        vault.set_settings(kb_core::global::settings_at(&self.root));
         Ok(vault)
     }
 

@@ -8,6 +8,7 @@ mod output;
 mod remote;
 mod run;
 mod serve;
+mod setup;
 mod skills;
 mod ssh;
 
