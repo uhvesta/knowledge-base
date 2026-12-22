@@ -115,7 +115,7 @@ impl Agent {
     }
 
     /// Whether the agent is set up for the user with this home folder.
-    #[cfg(all(feature = "git", not(target_arch = "wasm32")))]
+    #[cfg(all(feature = "git", not(target_family = "wasm")))]
     pub(crate) fn is_here(self, home: &Path) -> bool {
         home.join(self.marker()).is_dir()
     }
