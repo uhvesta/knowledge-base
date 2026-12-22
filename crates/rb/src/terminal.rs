@@ -361,25 +361,50 @@ mod tests {
     #[test]
     fn runs_a_shell_in_the_folder() {
         use std::io::Read;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
         let dir = tempfile::tempdir().unwrap();
         let pty = pty::Pty::spawn(dir.path(), 80, 24).unwrap();
         let mut input = pty.writer().unwrap();
-        input.write_all(b"pwd; echo done-$((40+2)); exit\n").unwrap();
         let mut out = pty.reader().unwrap();
+        // Reads on their own thread, so a shell that says nothing more can't
+        // hold the test: a read blocks until there's output, and only the
+        // shell going away ends it.
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = out.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
         let mut seen = Vec::new();
-        let mut buf = [0u8; 4096];
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            match out.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => seen.extend(&buf[..n]),
+        let mut read_until = |done: &dyn Fn(&str) -> bool, within: Duration| {
+            let deadline = Instant::now() + within;
+            while !done(&String::from_utf8_lossy(&seen)) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(left) {
+                    Ok(bytes) => seen.extend(bytes),
+                    Err(_) => break,
+                }
             }
-            if String::from_utf8_lossy(&seen).contains("done-42") {
-                break;
-            }
-        }
-        let seen = String::from_utf8_lossy(&seen);
-        assert!(seen.contains("done-42"), "{seen}");
+            String::from_utf8_lossy(&seen).into_owned()
+        };
+        // Type once the shell is up and has shown its prompt, as a person
+        // does: a shell starting up may set the terminal up afresh and drop
+        // what was typed before it was ready.
+        let shell = std::env::var("SHELL").unwrap_or_default();
+        let shown = read_until(&|text| !text.is_empty(), Duration::from_secs(20));
+        assert!(!shown.is_empty(), "{shell} showed nothing in 20 seconds");
+        std::thread::sleep(Duration::from_millis(300));
+        input.write_all(b"pwd; echo done-$((40+2)); exit\n").unwrap();
+        let seen = read_until(&|text| text.contains("done-42"), Duration::from_secs(20));
+        assert!(
+            seen.contains("done-42"),
+            "{shell} didn't run the command in 20 seconds. It showed:\n{seen:?}"
+        );
         let name = dir.path().file_name().unwrap().to_string_lossy().into_owned();
         assert!(seen.contains(&name), "{seen}");
     }
