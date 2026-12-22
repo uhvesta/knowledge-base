@@ -28,7 +28,8 @@ pub use place::{Place, repo_name};
 
 pub(crate) use fact::one_line;
 pub(crate) use index::Index;
-pub(crate) use secrets::secret_in;
+pub(crate) use secrets::{redact, secret_in};
+pub(crate) use words::{Class, terms};
 
 /// The folder the facts are in, relative to the vault's root.
 pub const MEMORY_DIR: &str = ".kb/memory";

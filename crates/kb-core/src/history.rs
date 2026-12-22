@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::actor::Actor;
 use crate::error::Error;
 
+/// How a commit that only holds records of sessions starts.
+#[cfg(feature = "git")]
+pub(crate) const RECORDS: &str = "history: ";
+
 /// One commit in a vault's history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commit {
@@ -215,7 +219,9 @@ impl History {
     }
 
     /// Commits newest first that changed any of `paths` (files or
-    /// folders), or every commit if `paths` is empty.
+    /// folders), or every commit if `paths` is empty. Those that only hold
+    /// records of sessions are left out: nobody made them by hand, and there
+    /// can be many.
     pub(crate) fn log_any(&self, paths: &[&str], limit: usize) -> Result<Vec<Commit>, Error> {
         if self.head_commit()?.is_none() {
             return Ok(Vec::new());
@@ -239,6 +245,9 @@ impl History {
                 if !changed {
                     continue;
                 }
+            }
+            if paths.is_empty() && commit.summary().is_some_and(|s| s.starts_with(RECORDS)) {
+                continue;
             }
             commits.push(to_commit(&commit));
         }

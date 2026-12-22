@@ -29,6 +29,8 @@ use crate::view::NoteView;
 #[cfg(all(feature = "git", feature = "global"))]
 mod memory;
 mod review;
+#[cfg(all(feature = "git", feature = "global"))]
+mod sessions;
 
 /// The section `kb shelve` appends handoffs to.
 pub const HANDOFF_SECTION: &str = "Where I left off";

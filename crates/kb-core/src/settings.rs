@@ -21,6 +21,10 @@ pub struct Settings {
     /// save and recall (see `memory`). Off until someone turns it on.
     #[serde(default)]
     pub memory: bool,
+    /// Whether agents' sessions are recorded in the vault (see
+    /// `sessions`). Off until someone turns it on.
+    #[serde(default)]
+    pub history: bool,
 }
 
 fn on() -> bool {
@@ -33,12 +37,13 @@ impl Default for Settings {
             todos: true,
             plugin: true,
             memory: false,
+            history: false,
         }
     }
 }
 
 /// The settings' names, as `kb config` takes them.
-pub const KEYS: [&str; 3] = ["todos", "plugin", "memory"];
+pub const KEYS: [&str; 4] = ["todos", "plugin", "memory", "history"];
 
 /// The setting `key` names, allowing for other spellings.
 pub fn canonical(key: &str) -> Option<&'static str> {
@@ -46,6 +51,7 @@ pub fn canonical(key: &str) -> Option<&'static str> {
         "todos" | "todo" | "to-dos" => Some("todos"),
         "plugin" | "plugins" => Some("plugin"),
         "memory" => Some("memory"),
+        "history" => Some("history"),
         _ => None,
     }
 }
@@ -66,6 +72,7 @@ impl Settings {
             Some("todos") => self.todos = flag,
             Some("plugin") => self.plugin = flag,
             Some("memory") => self.memory = flag,
+            Some("history") => self.history = flag,
             _ => {
                 return Err(Error::Invalid(format!(
                     "there's no setting called `{key}`. The settings are: {}.",
@@ -83,6 +90,7 @@ impl Settings {
             ("todos", word(self.todos)),
             ("plugin", word(self.plugin)),
             ("memory", word(self.memory)),
+            ("history", word(self.history)),
         ]
     }
 
@@ -105,6 +113,18 @@ impl Settings {
         } else {
             Err(Error::Refused(
                 "memory is off on this computer. `kb memory on` turns it on.".into(),
+            ))
+        }
+    }
+
+    /// Refuses to record or look at sessions while history is off.
+    #[cfg(all(feature = "git", feature = "global"))]
+    pub(crate) fn check_history(&self) -> Result<(), Error> {
+        if self.history {
+            Ok(())
+        } else {
+            Err(Error::Refused(
+                "history is off on this computer. `kb history on` turns it on.".into(),
             ))
         }
     }

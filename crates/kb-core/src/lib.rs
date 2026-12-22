@@ -29,6 +29,8 @@ pub mod memory;
 pub mod net;
 pub mod ops;
 pub mod screens;
+#[cfg(all(feature = "git", feature = "global"))]
+pub mod sessions;
 pub mod settings;
 pub mod share;
 #[cfg(not(target_family = "wasm"))]

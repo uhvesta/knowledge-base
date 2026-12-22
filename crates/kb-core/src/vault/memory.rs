@@ -215,7 +215,7 @@ impl Vault {
         matches!(self.actor, Actor::Agent { .. })
     }
 
-    fn check_person(&self, what: &str) -> Result<(), Error> {
+    pub(super) fn check_person(&self, what: &str) -> Result<(), Error> {
         if self.is_agent() {
             return Err(Error::Refused(format!("an agent can't {what}. Only a person can.")));
         }
