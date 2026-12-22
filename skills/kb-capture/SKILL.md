@@ -1,6 +1,6 @@
 ---
 name: kb-capture
-description: Capture something in the user's Knowledge Base for later: an idea, a follow-up, a decision and its reason, a lesson learned, a gotcha, or a note to their future self. Use this when the user says to remember, jot down, note for later, save for the future, add to the backlog, record a decision or "don't let me forget", or when you finish work and something worth knowing next time came out of it. Writes through the `kb` CLI; read the kb skill for the general rules.
+description: Capture something in the user's Knowledge Base for later, such as an idea, a follow-up, a decision and its reason, a lesson learned, a gotcha, or a note to their future self. Use this when the user says to remember, jot down, note for later, save for the future, add to the backlog, record a decision or "don't let me forget", or when you finish work and something worth knowing next time came out of it. Writes through the `kb` CLI; read the kb skill for the general rules.
 ---
 
 # Notes for the future
@@ -15,6 +15,8 @@ A note for later is only useful if it can be found when it's needed and read wit
 | A decision and why it was made | `decision` | `done` | "Use gitoxide for mobile sync" |
 | A lesson, gotcha or how-to | `reference` | `done` | "Notarizing fails with a stale keychain" |
 | Something to come back to on a date | `work` | `todo`, with `due=YYYY-MM-DD` | "Check the free tier limits again" |
+
+If it's something broken, or a wish whose problem isn't clear yet, use the kb-goal skill instead.
 
 Reuse the types already in the vault (`kb ls --json` shows them) when one fits better.
 

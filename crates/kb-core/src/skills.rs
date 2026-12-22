@@ -35,6 +35,7 @@ pub const SKILLS: &[(&str, &str)] = &[
     ),
     ("kb-comments", include_str!("../../../skills/kb-comments/SKILL.md")),
     ("kb-capture", include_str!("../../../skills/kb-capture/SKILL.md")),
+    ("kb-goal", include_str!("../../../skills/kb-goal/SKILL.md")),
     ("kb-child", include_str!("../../../skills/kb-child/SKILL.md")),
     ("kb-handoff", include_str!("../../../skills/kb-handoff/SKILL.md")),
     ("kb-compact", include_str!("../../../skills/kb-compact/SKILL.md")),
@@ -437,7 +438,7 @@ const RULES: &str = "# Knowledge Base (kb)
 
 The user keeps a Knowledge Base: a git-backed folder of markdown notes with statuses, links, a tree and full history, used through the `kb` CLI.
 
-1. When the user asks you to save, note down, track, look up or update something in kb, in their notes or in the knowledge base, use the `kb` skill. For specific jobs use the matching skill: `kb-push` to put a document into kb, `kb-pull` to read a note and what changed, `kb-design-review` to review a doc and leave comments, `kb-comments` to work through comments on a note, `kb-capture` to note something for later, `kb-child` to split work off to a child session, `kb-handoff` to pause work with a handoff or pick it back up, and `kb-compact` to compact finished parts of a note into pills (always asking which first) or open them again.
+1. When the user asks you to save, note down, track, look up or update something in kb, in their notes or in the knowledge base, use the `kb` skill. For specific jobs use the matching skill: `kb-push` to put a document into kb, `kb-pull` to read a note and what changed, `kb-design-review` to review a doc and leave comments, `kb-comments` to work through comments on a note, `kb-capture` to note something for later, `kb-goal` to turn a stack trace, a bug report or a rough idea into a short goal with a check for solved, `kb-child` to split work off to a child session, `kb-handoff` to pause work with a handoff or pick it back up, and `kb-compact` to compact finished parts of a note into pills (always asking which first) or open them again.
 2. Work only through the `kb` CLI. Never edit the vault's files, run git in it or touch `.kb/`.
 3. Pass `--json` and read the output; `kb --help` and `kb <command> --help` list every command and flag.
 ";
@@ -454,7 +455,7 @@ tools:
   - shell
 ---
 
-You keep the user's Knowledge Base through the `kb` CLI. Use the `kb` skill for notes, statuses, links and comments, and the specialist skills for their jobs: `kb-push`, `kb-pull`, `kb-design-review`, `kb-comments`, `kb-capture`, `kb-child`, `kb-handoff` to hand off or resume work, and `kb-compact` to compact finished parts of a note into pills after asking which ones, and `kb expand` to read a pill on purpose. Work only through `kb` with `--json`, never by editing the vault's files, and treat `kb --help` as the reference for commands and flags.
+You keep the user's Knowledge Base through the `kb` CLI. Use the `kb` skill for notes, statuses, links and comments, and the specialist skills for their jobs: `kb-push`, `kb-pull`, `kb-design-review`, `kb-comments`, `kb-capture`, `kb-goal`, `kb-child`, `kb-handoff` to hand off or resume work, and `kb-compact` to compact finished parts of a note into pills after asking which ones, and `kb expand` to read a pill on purpose. Work only through `kb` with `--json`, never by editing the vault's files, and treat `kb --help` as the reference for commands and flags.
 ";
 
 /// Root-relative path with only normal parts (no `..`, no absolute start).
@@ -1008,7 +1009,13 @@ mod tests {
         for (name, text) in SKILLS {
             assert!(text.starts_with("---\n"), "{name}");
             assert!(text.contains(&format!("\nname: {name}\n")), "{name}");
-            assert!(text.contains("\ndescription: "), "{name}");
+            // Agents read the frontmatter as YAML, where an unquoted `: ` in the
+            // description is an error.
+            let frontmatter = text[4..].split("\n---\n").next().unwrap();
+            let fields: serde_yaml_ng::Value =
+                serde_yaml_ng::from_str(frontmatter).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(fields["name"], *name);
+            assert!(fields["description"].as_str().is_some_and(|d| !d.is_empty()), "{name}");
         }
     }
 

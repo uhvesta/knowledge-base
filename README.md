@@ -170,6 +170,7 @@ Every `kb` command and agent on `devbox` then reads and writes this vault, as ma
 | `kb-design-review` | are reviewing a design doc and want the agent's review left as comments on it. |
 | `kb-comments` | left comments on a note and want them worked through: fixed, answered or asked about. |
 | `kb-capture` | want an idea, a decision, a lesson or a follow-up noted for the future. |
+| `kb-goal` | paste a stack trace, a vague bug report or a rough idea and want it condensed into a short goal: the outcome, how to tell it's solved, the evidence and ideas. It investigates first, and asks only what is being solved and why. |
 | `kb-child` | want part of the work split off to a child session, with a brief it starts from and a result it writes back. |
 | `kb-handoff` | want work handed off for later, or picked back up. It asks where the handoff should go first. |
 | `kb-compact` | want part of a note, like an old data run, compacted into a pill the way a chat compacts: kept aside, behind a specific label. It asks what to compact first, expands pills on purpose when it needs the detail, and puts them back with `kb uncompact`. |

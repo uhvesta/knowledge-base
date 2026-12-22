@@ -83,6 +83,7 @@ fn installs_a_plugin_for_the_agents_set_up_in_the_home_folder() {
             "./skills/kb-design-review",
             "./skills/kb-comments",
             "./skills/kb-capture",
+            "./skills/kb-goal",
             "./skills/kb-child",
             "./skills/kb-handoff",
             "./skills/kb-compact",
@@ -113,8 +114,8 @@ fn codex_gets_skills_and_antigravity_a_plugin() {
         home.path(),
         &["install-skills", "--for", "codex", "--for", "antigravity"],
     );
-    // Codex gets each of the ten skills; Antigravity gets one plugin.
-    assert_eq!(steps.as_array().unwrap().len(), 11, "{steps}");
+    // Codex gets each of the eleven skills; Antigravity gets one plugin.
+    assert_eq!(steps.as_array().unwrap().len(), 12, "{steps}");
     assert!(home.path().join(".agents/skills/kb/SKILL.md").is_file());
     assert!(home.path().join(".agents/skills/kb-handoff/SKILL.md").is_file());
     assert!(home.path().join(".agents/skills/remote-setup/SKILL.md").is_file());
@@ -217,9 +218,9 @@ fn updates_untouched_skill_copies_but_keeps_edited_ones() {
     std::fs::write(&kb_skill, "my own notes").unwrap();
 
     let (_, steps) = kb(home.path(), &["install-skills", "--for", "codex"]);
-    // kb comes first and kb-handoff eighth; the others are unchanged.
+    // kb comes first and kb-handoff ninth; the others are unchanged.
     let mut expected = vec!["kept_edited"];
-    expected.extend(["up_to_date"; 6]);
+    expected.extend(["up_to_date"; 7]);
     expected.push("updated");
     expected.extend(["up_to_date"; 2]);
     assert_eq!(outcomes(&steps), expected);
@@ -227,7 +228,7 @@ fn updates_untouched_skill_copies_but_keeps_edited_ones() {
 
     let (_, steps) = kb(home.path(), &["install-skills", "--for", "codex", "--force"]);
     let mut expected = vec!["updated"];
-    expected.extend(["up_to_date"; 9]);
+    expected.extend(["up_to_date"; 10]);
     assert_eq!(outcomes(&steps), expected);
 }
 
@@ -237,9 +238,9 @@ fn project_install_uses_repo_folders_and_uninstall_removes_only_ours() {
     let repo = tempfile::tempdir().unwrap();
     let repo_path = repo.path().to_str().unwrap();
     let (_, steps) = kb(home.path(), &["install-skills", "--project", repo_path]);
-    // Ten skills each for Claude, Copilot, and one shared folder for
+    // Eleven skills each for Claude, Copilot, and one shared folder for
     // Codex and Antigravity.
-    assert_eq!(steps.as_array().unwrap().len(), 30);
+    assert_eq!(steps.as_array().unwrap().len(), 33);
     for dir in [".claude/skills", ".agents/skills", ".github/skills"] {
         assert!(repo.path().join(dir).join("kb/SKILL.md").is_file(), "{dir}");
     }

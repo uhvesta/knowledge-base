@@ -1,6 +1,6 @@
 ---
 name: kb
-description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base", or to set or check a note's status (todo, active, shelved, blocked, done, archived). Also use it before starting work that may already have notes, to check what is recorded. For specific jobs, the specialist kb skills build on this one: kb-push (put a doc into kb), kb-pull (read a note and what changed), kb-design-review (review a doc and leave comments), kb-comments (work through comments left on a note), kb-capture (notes for the future), kb-child (child sessions), kb-handoff (pause and resume work) and kb-compact (compact part of a note into a pill, like compacting a chat).
+description: Read and write the user's Knowledge Base (a git-backed store of markdown notes with metadata, statuses, links and history) through the `kb` CLI. Use this whenever the user asks you to save, record, note down, track, tag, link, look up or update something "in kb", "in my notes" or "in the knowledge base", or to set or check a note's status (todo, active, shelved, blocked, done, archived). Also use it before starting work that may already have notes, to check what is recorded. For specific jobs, the specialist kb skills build on this one. They are kb-push (put a doc into kb), kb-pull (read a note and what changed), kb-design-review (review a doc and leave comments), kb-comments (work through comments left on a note), kb-capture (notes for the future), kb-goal (turn a trace, a bug report or a rough idea into a goal), kb-child (child sessions), kb-handoff (pause and resume work) and kb-compact (compact part of a note into a pill, like compacting a chat).
 ---
 
 # Knowledge Base (`kb`)
@@ -20,6 +20,7 @@ These skills cover common jobs step by step. They all follow the rules on this p
 | Review a design doc and leave comments on it | kb-design-review |
 | Work through comments they or others left on a note | kb-comments |
 | Note something for later: an idea, a decision, a lesson, a follow-up | kb-capture |
+| Turn a stack trace, a bug report or a rough idea into a short goal with a check for solved | kb-goal |
 | Split part of the work off to a child session, or work as one | kb-child |
 | Hand work off, or pick it back up | kb-handoff |
 | Compact part of a note into a pill, or open it again | kb-compact |
