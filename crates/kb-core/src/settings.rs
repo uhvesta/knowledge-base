@@ -17,6 +17,10 @@ pub struct Settings {
     /// its hook stops asking them to update notes.
     #[serde(default = "on")]
     pub plugin: bool,
+    /// Whether vaults have a memory: short facts that you and your agents
+    /// save and recall (see `memory`). Off until someone turns it on.
+    #[serde(default)]
+    pub memory: bool,
 }
 
 fn on() -> bool {
@@ -28,18 +32,20 @@ impl Default for Settings {
         Settings {
             todos: true,
             plugin: true,
+            memory: false,
         }
     }
 }
 
 /// The settings' names, as `kb config` takes them.
-pub const KEYS: [&str; 2] = ["todos", "plugin"];
+pub const KEYS: [&str; 3] = ["todos", "plugin", "memory"];
 
 /// The setting `key` names, allowing for other spellings.
 pub fn canonical(key: &str) -> Option<&'static str> {
     match key.trim().to_ascii_lowercase().as_str() {
         "todos" | "todo" | "to-dos" => Some("todos"),
         "plugin" | "plugins" => Some("plugin"),
+        "memory" => Some("memory"),
         _ => None,
     }
 }
@@ -59,6 +65,7 @@ impl Settings {
         match canonical(key) {
             Some("todos") => self.todos = flag,
             Some("plugin") => self.plugin = flag,
+            Some("memory") => self.memory = flag,
             _ => {
                 return Err(Error::Invalid(format!(
                     "there's no setting called `{key}`. The settings are: {}.",
@@ -72,7 +79,11 @@ impl Settings {
     /// Each setting as `(name, value)`, in order.
     pub fn entries(&self) -> Vec<(&'static str, String)> {
         let word = |on: bool| if on { "on" } else { "off" }.to_string();
-        vec![("todos", word(self.todos)), ("plugin", word(self.plugin))]
+        vec![
+            ("todos", word(self.todos)),
+            ("plugin", word(self.plugin)),
+            ("memory", word(self.memory)),
+        ]
     }
 
     /// Refuses a change to a to-do list while they're off.
@@ -82,6 +93,18 @@ impl Settings {
         } else {
             Err(Error::Refused(
                 "to-do lists are switched off on this computer. `kb config todos on` turns them back on.".into(),
+            ))
+        }
+    }
+
+    /// Refuses to remember or recall while memory is off.
+    #[cfg(all(feature = "git", feature = "global"))]
+    pub(crate) fn check_memory(&self) -> Result<(), Error> {
+        if self.memory {
+            Ok(())
+        } else {
+            Err(Error::Refused(
+                "memory is off on this computer. `kb memory on` turns it on.".into(),
             ))
         }
     }

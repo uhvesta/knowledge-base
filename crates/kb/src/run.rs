@@ -11,8 +11,8 @@ use kb_core::{
 use serde_json::{Value, json};
 
 use crate::cli::{
-    Cli, Command, CommentsCommand, HandoffArgs, HookCommand, InstallSkillsArgs, MetaCommand, NewArgs, NoteCommand,
-    PluginState, SkillCommand, StatusCommand, TagCommand, TodoCommand, VaultsCommand,
+    Cli, Command, CommentsCommand, HandoffArgs, HookCommand, InstallSkillsArgs, MemoryCommand, MetaCommand, NewArgs,
+    NoteCommand, PluginState, SkillCommand, StatusCommand, TagCommand, TodoCommand, VaultsCommand,
 };
 use crate::output;
 use crate::skills::{self, SkillError, Step};
@@ -53,6 +53,10 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Ssh(#[from] crate::ssh::SshError),
 
+    /// Memory has much the same fact, so nothing was saved.
+    #[error("{}", crate::memory::close_message(.0))]
+    Close(Box<kb_core::memory::Fact>),
+
     /// Another computer ran the command and printed why it failed; exit
     /// with its code and print nothing more.
     #[error("exit {0}")]
@@ -67,7 +71,7 @@ impl CliError {
             CliError::Vault(Error::NotFound { .. } | Error::NotAVault { .. })
             | CliError::Skill(SkillError::NoAgents { .. })
             | CliError::NoSkill(_) => 2,
-            CliError::Vault(Error::Ambiguous { .. }) => 3,
+            CliError::Vault(Error::Ambiguous { .. }) | CliError::Close(_) => 3,
             CliError::Vault(
                 Error::Invalid(_) | Error::AlreadyAVault { .. } | Error::Parse { .. } | Error::BadStatus { .. },
             )
@@ -85,6 +89,7 @@ impl CliError {
             CliError::Vault(Error::NotFound { .. }) => "not_found",
             CliError::Vault(Error::Ambiguous { .. }) => "ambiguous",
             CliError::Vault(Error::Refused(_)) | CliError::Serve(crate::serve::ServeError::Running { .. }) => "refused",
+            CliError::Close(_) => "close",
             _ if self.exit_code() == 4 => "invalid",
             _ => "failed",
         }
@@ -93,6 +98,7 @@ impl CliError {
     pub(crate) fn candidates(&self) -> Vec<String> {
         match self {
             CliError::Vault(Error::Ambiguous { candidates, .. }) => candidates.clone(),
+            CliError::Close(fact) => vec![fact.id.clone()],
             _ => Vec::new(),
         }
     }
@@ -216,7 +222,7 @@ pub(crate) fn open_folder(cli: &Cli, actor: Actor, what: &str) -> Result<Vault, 
 }
 
 /// `-` reads from stdin; anything else is the text itself.
-fn text(arg: &str) -> Result<String, CliError> {
+pub(crate) fn text(arg: &str) -> Result<String, CliError> {
     if arg != "-" {
         return Ok(arg.to_string());
     }
@@ -314,6 +320,35 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
         Command::Config { key, value } => config(key.as_deref(), value.as_deref(), json)?,
         Command::Plugin { state } => plugin(*state, cli.dry_run, json)?,
         Command::Ssh(args) => crate::ssh::command(&cli, args)?,
+        Command::Memory { command: None } => {
+            // How many facts there are, when there's a vault here to look in.
+            let facts = match open(&cli, actor) {
+                Ok(Target::Folder(vault)) => vault.facts().ok().map(|f| f.len()),
+                _ => None,
+            };
+            crate::memory::switch(None, facts, cli.dry_run, json)?;
+        }
+        Command::Memory {
+            command: Some(MemoryCommand::On),
+        } => crate::memory::switch(Some(true), None, cli.dry_run, json)?,
+        Command::Memory {
+            command: Some(MemoryCommand::Off),
+        } => crate::memory::switch(Some(false), None, cli.dry_run, json)?,
+        Command::Recall(_) | Command::Remember(_) | Command::Memory { .. } => {
+            let mut cli = cli;
+            crate::memory::fill(&mut cli.command)?;
+            let target = open(&cli, crate::memory::actor(&cli))?;
+            match (&cli.command, &target) {
+                (Command::Recall(args), Target::Folder(vault)) => {
+                    crate::memory::show(&vault.recall(&crate::memory::query(args))?, json)?;
+                }
+                (Command::Recall(_), Target::Http(client)) => {
+                    crate::memory::show(&client.recall(&cli)?, json)?;
+                }
+                (command, Target::Folder(vault)) => with_vault(vault, command, json)?,
+                (_, Target::Http(client)) => client.run(&cli)?,
+            }
+        }
         command => match open(&cli, actor)? {
             Target::Folder(vault) => with_vault(&vault, command, json)?,
             Target::Http(client) => client.run(&cli)?,
@@ -336,6 +371,9 @@ pub(crate) fn on_the_vault(command: &Command) -> bool {
             | Command::Vaults { .. }
             | Command::Config { .. }
             | Command::Plugin { .. }
+            | Command::Memory {
+                command: None | Some(MemoryCommand::On | MemoryCommand::Off)
+            }
             | Command::Ssh(_)
     )
 }
@@ -804,6 +842,11 @@ pub(crate) fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result
                 }
             }
         }
+        Command::Memory { command: Some(command) } => crate::memory::on_vault(vault, command, json)?,
+        Command::Remember(args) => crate::memory::remember(vault, args, json)?,
+        // For a kb on another computer, which has the code the facts cite
+        // and prints them.
+        Command::Recall(args) => output::json(&vault.recall(&crate::memory::query(args))?),
         // Refused above.
         Command::Init { .. }
         | Command::Whoami
@@ -815,6 +858,7 @@ pub(crate) fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result
         | Command::Vaults { .. }
         | Command::Config { .. }
         | Command::Plugin { .. }
+        | Command::Memory { command: None }
         | Command::Ssh(_) => unreachable!("not a vault command"),
     }
     Ok(())

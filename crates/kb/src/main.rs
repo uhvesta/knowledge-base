@@ -1,6 +1,7 @@
 mod cli;
 mod hook;
 mod mcp;
+mod memory;
 mod output;
 mod remote;
 mod run;

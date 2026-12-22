@@ -24,6 +24,8 @@ use crate::settings::Settings;
 use crate::status::Status;
 use crate::view::NoteView;
 
+#[cfg(all(feature = "git", feature = "global"))]
+mod memory;
 mod review;
 
 /// The section `kb shelve` appends handoffs to.

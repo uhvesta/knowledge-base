@@ -79,7 +79,7 @@ impl Server {
         let answer = match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools() })),
+            "tools/list" => Ok(json!({ "tools": listed() })),
             "tools/call" => Ok(self.call(&params)),
             "resources/list" => Ok(json!({ "resources": [] })),
             "prompts/list" => Ok(json!({ "prompts": [] })),
@@ -103,11 +103,15 @@ impl Server {
             .and_then(Value::as_str)
             .unwrap_or(PROTOCOL);
         let version = if PROTOCOLS.contains(&asked) { asked } else { PROTOCOL };
+        let mut instructions = INSTRUCTIONS.to_string();
+        if crate::memory::is_on() {
+            instructions.push_str(crate::memory::INSTRUCTIONS);
+        }
         json!({
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": "kb", "title": "Knowledge Base", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": INSTRUCTIONS,
+            "instructions": instructions,
         })
     }
 
@@ -122,7 +126,10 @@ impl Server {
             let vault = crate::run::open_folder(&self.cli, actor(Some(&name)), "kb mcp")?;
             self.vault = Some(vault);
         }
-        Ok(self.vault.as_ref().expect("opened above"))
+        let vault = self.vault.as_mut().expect("opened above");
+        // A setting can change while a session runs.
+        vault.set_settings(kb_core::global::settings());
+        Ok(vault)
     }
 
     fn call(&mut self, params: &Value) -> Value {
@@ -167,18 +174,18 @@ fn bad(message: impl Into<String>) -> CliError {
     Error::Invalid(message.into()).into()
 }
 
-fn string(args: &Value, key: &str) -> Result<String, CliError> {
+pub(crate) fn string(args: &Value, key: &str) -> Result<String, CliError> {
     args.get(key)
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| bad(format!("`{key}` is needed, as text.")))
 }
 
-fn optional(args: &Value, key: &str) -> Option<String> {
+pub(crate) fn optional(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
-fn strings(args: &Value, key: &str) -> Vec<String> {
+pub(crate) fn strings(args: &Value, key: &str) -> Vec<String> {
     match args.get(key) {
         Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
         Some(Value::String(one)) => vec![one.clone()],
@@ -397,6 +404,8 @@ pub(crate) fn run_tool(vault: &Vault, name: &str, args: &Value) -> Result<Value,
                 .map_err(|e| bad(format!("That isn't an op: {e}")))?;
             ops::apply(vault, op)?
         }
+        "recall" => crate::memory::recall_tool(vault, args)?,
+        "remember" => crate::memory::remember_tool(vault, args)?,
         other => return Err(bad(format!("There's no tool called {other}."))),
     })
 }
@@ -476,6 +485,17 @@ fn update(vault: &Vault, args: &Value) -> Result<Value, CliError> {
         "note": vault.resolve(&note)?.summary,
         "commits": changes.iter().filter_map(|c| c.commit.clone()).collect::<Vec<_>>(),
     }))
+}
+
+/// The tools an agent sees: memory's only while it's on.
+fn listed() -> Value {
+    let mut tools = tools();
+    if let Value::Array(tools) = &mut tools
+        && crate::memory::is_on()
+    {
+        tools.extend(crate::memory::tools());
+    }
+    tools
 }
 
 /// The tools, with their input schemas.

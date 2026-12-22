@@ -304,7 +304,7 @@ pub(crate) enum Command {
     /// Settings for every vault on this computer: `kb config` lists them,
     /// `kb config todos off` switches to-do lists off.
     Config {
-        /// The setting: todos.
+        /// The setting: todos, plugin or memory.
         key: Option<String>,
         /// on or off.
         value: Option<String>,
@@ -317,6 +317,22 @@ pub(crate) enum Command {
         /// on, off, or nothing to see which.
         state: Option<PluginState>,
     },
+    /// Memory: short facts that you and your agents can recall. Off until
+    /// you turn it on with `kb memory on`.
+    ///
+    /// With no word, says whether it's on. The facts are files in the
+    /// vault's `.kb/memory/`, so they have history and `kb undo` works.
+    Memory {
+        #[command(subcommand)]
+        command: Option<MemoryCommand>,
+    },
+    /// Save a fact: a rule, a decision, a fix, a dead end or a gotcha.
+    Remember(RememberArgs),
+    /// Find the facts that bear on some words, an error or a question.
+    ///
+    /// Looks at the facts about the repository you're in and those that
+    /// apply everywhere, and says nothing when none fits.
+    Recall(RecallArgs),
     /// Use this computer's vault from another one over SSH.
     ///
     /// Puts a kb that fits the other computer there (in ~/.local/bin),
@@ -706,6 +722,96 @@ fn parse_lines(value: &str) -> Result<(usize, usize), String> {
 pub(crate) enum PluginState {
     On,
     Off,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+pub(crate) enum MemoryCommand {
+    /// Turn memory on for this computer.
+    On,
+    /// Turn memory off for this computer. The facts stay in their vaults.
+    Off,
+    /// List what's remembered, newest first. Replaced facts show only with
+    /// --state replaced.
+    Ls {
+        /// current, suggested, replaced or wrong.
+        #[arg(long)]
+        state: Option<kb_core::memory::State>,
+        /// Only facts about this repository and those about everywhere.
+        #[arg(long, value_name = "REPO")]
+        repo: Option<String>,
+    },
+    /// Make a rule that an agent suggested a rule. Agents can't.
+    Confirm { id: String },
+    /// Mark a fact wrong: it's no longer recalled.
+    Wrong {
+        id: String,
+        /// Why it's wrong.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Delete every fact in this vault, as one change that `kb undo` takes
+    /// back. Agents can't.
+    Clear,
+}
+
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub(crate) struct RememberArgs {
+    /// The fact, in one statement of up to 280 characters. `-` reads stdin.
+    pub(crate) fact: String,
+    /// rule, decision, fix, dead-end or gotcha.
+    #[arg(long)]
+    pub(crate) kind: kb_core::memory::Kind,
+    /// The repository it applies in, such as owner/name. Defaults to the
+    /// one you're in, and without one, to everywhere.
+    #[arg(long, value_name = "REPO", conflicts_with = "everywhere")]
+    pub(crate) repo: Option<String>,
+    /// It applies in every repository.
+    #[arg(long)]
+    pub(crate) everywhere: bool,
+    /// Another word or name to find it by. Repeat for more.
+    #[arg(long, value_name = "WORDS")]
+    pub(crate) about: Vec<String>,
+    /// The note it comes from.
+    #[arg(long)]
+    pub(crate) note: Option<String>,
+    /// The commit it was learned at. Defaults to the one checked out.
+    #[arg(long)]
+    pub(crate) commit: Option<String>,
+    /// The code it's about, so recall can say if that changed: a path,
+    /// path:7 or path:7-12. Repeat for more.
+    #[arg(long, value_name = "PATH[:LINES]")]
+    #[serde(default)]
+    pub(crate) code: Vec<String>,
+    /// Take the place of this fact.
+    #[arg(long, value_name = "ID")]
+    pub(crate) replaces: Option<String>,
+    /// Save it though one much like it is there.
+    #[arg(long)]
+    pub(crate) new: bool,
+    /// The code in `--code`, once it's been read.
+    #[arg(skip)]
+    #[serde(default)]
+    pub(crate) cites: Vec<kb_core::memory::Cite>,
+}
+
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub(crate) struct RecallArgs {
+    /// What it's about: words, a file's name, an error. `-` reads stdin.
+    #[arg(required = true)]
+    pub(crate) words: Vec<String>,
+    /// The repository to recall for. Defaults to the one you're in, and
+    /// without one, to all of them.
+    #[arg(long, value_name = "REPO", conflicts_with = "all")]
+    pub(crate) repo: Option<String>,
+    /// Look at every repository's facts.
+    #[arg(long)]
+    pub(crate) all: bool,
+    /// Only this kind: rule, decision, fix, dead-end or gotcha.
+    #[arg(long)]
+    pub(crate) kind: Option<kb_core::memory::Kind>,
+    /// The most facts to show.
+    #[arg(long, default_value_t = crate::memory::LIMIT)]
+    pub(crate) limit: usize,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]

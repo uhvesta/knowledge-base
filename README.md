@@ -148,6 +148,23 @@ A vault can also be another computer's: `kb vaults add http://devbox:7777 --toke
 
 `kb plugin off` turns the kb plugin off for every coding agent on this computer in one step: it takes the skills out of the agents and stops the Stop hook. `kb plugin on` puts them back, and `kb plugin` says which it is.
 
+### Memory
+
+Memory is optional and off until you run `kb memory on`, for this computer. It holds short facts that you and your agents can recall later: rules, decisions, fixes, dead ends and gotchas.
+
+```bash
+kb remember "The runner has no keychain, so sign on a Mac." --kind gotcha --code scripts/sign.sh:10-24
+kb recall "why does signing fail on the runner"
+kb memory ls                                      # what's remembered
+kb memory wrong m_k3x9p1 --reason "It has one now."
+```
+
+- **A fact** is one statement of up to 280 characters. It applies in the repository you're in, or everywhere with `--everywhere`. Longer explanations stay in notes, which `--note` points to, and `--about` adds other words to find it by.
+- **Recall** looks for shared names (files, errors, commands) and uncommon words, says what matched, and says nothing when nothing fits. It runs on your computer, with no model.
+- **Code** that a fact cites with `--code` is checked when it's recalled, so you're told when it has changed since.
+- **Agents** on `kb mcp` get `recall` and `remember` as tools while memory is on, and don't see them while it's off. A rule from an agent is only a suggestion until you run `kb memory confirm <id>`.
+- **It's all files:** each fact is a small markdown file in the vault's `.kb/memory/` and each change a commit, so `kb undo` works. Anything that looks like a password or a token is refused. `kb memory off` keeps the facts, and `kb memory clear` deletes them.
+
 ### Another computer over SSH
 
 `kb ssh devbox` makes this computer's vault the default vault on `devbox`:

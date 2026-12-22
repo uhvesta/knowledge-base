@@ -23,6 +23,8 @@ pub mod clock;
 pub mod due;
 #[cfg(feature = "global")]
 pub mod global;
+#[cfg(all(feature = "git", feature = "global"))]
+pub mod memory;
 #[cfg(feature = "net")]
 pub mod net;
 pub mod ops;

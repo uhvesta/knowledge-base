@@ -49,20 +49,37 @@ impl Client {
         }
     }
 
+    /// The facts the server's vault recalls. They come as JSON, to be
+    /// checked against the code on this computer and printed here.
+    pub(crate) fn recall(&self, cli: &Cli) -> Result<Vec<kb_core::memory::Recalled>, CliError> {
+        let reply = self.send(cli.command.clone(), true, cli.dry_run, Vec::new())?;
+        if !reply.stderr.is_empty() {
+            output::warn(reply.stderr.trim_end());
+        }
+        match reply.code {
+            0 => serde_json::from_slice(&reply.stdout).map_err(|e| self.failed(e)),
+            code => Err(CliError::Exit(code)),
+        }
+    }
+
+    fn send(&self, command: Command, json: bool, dry_run: bool, files: Vec<Upload>) -> Result<CliReply, CliError> {
+        let request = CliRequest {
+            command: serde_json::to_value(&command).map_err(|e| self.failed(e))?,
+            actor: self.actor.to_string(),
+            json,
+            dry_run,
+            files,
+            extra: Default::default(),
+        };
+        self.post("/api/cli", &request)
+    }
+
     /// Runs `cli`'s command on the server's vault, printing what it printed.
     pub(crate) fn run(&self, cli: &Cli) -> Result<(), CliError> {
         let mut command = cli.command.clone();
         let mut files = Vec::new();
         let out = prepare(&mut command, &mut files)?;
-        let request = CliRequest {
-            command: serde_json::to_value(&command).map_err(|e| self.failed(e))?,
-            actor: self.actor.to_string(),
-            json: cli.json,
-            dry_run: cli.dry_run,
-            files,
-            extra: Default::default(),
-        };
-        let reply: CliReply = self.post("/api/cli", &request)?;
+        let reply = self.send(command, cli.json, cli.dry_run, files)?;
         match out {
             Some(path) if reply.code == 0 => {
                 std::fs::write(&path, &reply.stdout)
@@ -260,8 +277,19 @@ fn run_here(root: &Path, request: CliRequest) -> Result<(), CliError> {
         Command::Attachments { out, .. } => *out = None,
         _ => {}
     }
+    let settings = kb_core::global::settings();
+    let memory = matches!(
+        command,
+        Command::Memory { .. } | Command::Remember(_) | Command::Recall(_)
+    );
+    if memory && !settings.memory {
+        return Err(kb_core::Error::Refused(
+            "memory is off on the computer that serves this vault. `kb memory on` there turns it on.".into(),
+        )
+        .into());
+    }
     let mut vault = Vault::open(root, actor)?;
-    vault.set_settings(kb_core::global::settings());
+    vault.set_settings(settings);
     vault.set_dry_run(request.dry_run);
     crate::run::with_vault(&vault, &command, request.json)
 }
