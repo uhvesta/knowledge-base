@@ -15,13 +15,23 @@ jobs:
   test:
     name: Test (macos-latest)
     runs-on: macos-latest
+    # A whole run takes 10 to 20 minutes. Now and then one stalled until
+    # GitHub stopped it hours later, with no log to say where.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # nextest names a test that runs long, and stops one that runs far too
+      # long, so a stalled test fails the run with its name instead of
+      # holding the runner. See .config/nextest.toml.
+      - run: cargo nextest run --workspace --locked --profile ci
+      - run: cargo test --workspace --locked --doc
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   full:

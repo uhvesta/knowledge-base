@@ -1,0 +1,7 @@
+# The Mac test run's settings (.github/workflows/mac-tests.yml).
+[profile.ci]
+# Every test runs to the end, so one failure doesn't hide another.
+fail-fast = false
+# A test still running after a minute is named in the log; after ten, it's
+# stopped and fails the run. The longest tests take about two minutes.
+slow-timeout = { period = "60s", terminate-after = 10 }
