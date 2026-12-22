@@ -16,7 +16,7 @@ use crate::error::Error;
 
 /// Goes up when the table or the way words are read changes, so an older
 /// table is made again.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 pub(crate) struct Index {
     /// The folder the facts are in.
@@ -332,7 +332,8 @@ fn needed(asked: &Terms, found: &Found) -> f64 {
         .map(|(w, (class, _))| worth(w, *class, &found.common).min(1.0))
         .sum();
     if there <= 1.5 {
-        there.max(0.5)
+        // A few everyday words: most of them, since that's all there is.
+        (there * 2.0 / 3.0).max(0.5)
     } else if there <= 5.0 {
         1.5
     } else if there <= 10.0 {

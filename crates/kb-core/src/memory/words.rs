@@ -207,7 +207,7 @@ fn stem(word: &str) -> String {
     } else if w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") && !w.ends_with("is") {
         w.pop();
     }
-    for end in ["ation", "ment", "ing", "ion", "ed", "ly", "er"] {
+    for end in ["ation", "ment", "ing", "ion", "ed", "ly"] {
         if let Some(s) = w.strip_suffix(end)
             && s.len() >= 3
             && s.contains(['a', 'e', 'i', 'o', 'u', 'y'])

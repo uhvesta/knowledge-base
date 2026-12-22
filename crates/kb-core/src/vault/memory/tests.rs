@@ -244,3 +244,22 @@ fn clearing_takes_every_fact_and_undo_brings_them_back() {
     vault.undo().unwrap();
     assert_eq!(vault.facts().unwrap().len(), 2);
 }
+
+/// Short questions in everyday words, such as the README's.
+#[test]
+fn a_short_plain_question_finds_its_fact() {
+    let folder = Folder::new();
+    let vault = folder.open(person());
+    let fact = saved(vault.remember(new(Kind::Gotcha, "The runner has no keychain, so sign on a Mac.")));
+    for asked in [
+        "why does signing fail on the runner",
+        "signing fails on the runner",
+        "keychain",
+        "sign on mac",
+    ] {
+        assert_eq!(recall(&vault, asked), std::slice::from_ref(&fact.id), "{asked}");
+    }
+    for asked in ["thanks, looks good", "run the tests", "what's next on the list?"] {
+        assert!(recall(&vault, asked).is_empty(), "{asked}");
+    }
+}
