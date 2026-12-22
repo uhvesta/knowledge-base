@@ -666,7 +666,7 @@ fn rows() -> Vec<Value> {
           "tags": [{ "key": "jira", "value": "SYNC-420", "by": "jeff", "at": AT }] }),
         json!({ "name": "sync-39", "path": "/home/jeff/rb/sync-39", "repo": "acme/sync", "pr": 39,
           "number": 4, "opened_by": "Claude", "opened_at": AT - 5 * 86_400, "kind": "self", "slug": "acme/sync",
-          "status": "closed", "title": "Bump the lint rules", "branch": "lint", "base": "main" }),
+          "status": "closed", "title": "Sync the lint rules with CI", "branch": "lint", "base": "main" }),
         json!({ "name": "api-118", "path": "/home/jeff/rb/api-118", "repo": "acme/api", "pr": 118,
           "number": 3, "opened_by": "Ada", "opened_at": AT - 9 * 86_400, "kind": "external", "slug": "acme/api",
           "status": "archived", "title": "Rate limits for the public API", "branch": "rate-limiter", "base": "main" }),

@@ -772,6 +772,29 @@ fn screens() {
     screen.act(|window, cx| window.click("suggest-0", cx));
     screen.settle();
     assert!(screen.state(|s| s.pulls_filter().starts_with("jira:")));
+    // A bare word, with no key and in any case, offers the tag values that
+    // have it in them, then the reviews whose titles do.
+    screen.send(Action::PullsQuery("sync".into()));
+    screen.send(Action::PullsSuggest(true));
+    screen.until("the suggestions", |window, _| {
+        window.try_find("pulls-suggestions").is_some()
+    });
+    let offered = screen.state(|s| s.suggestions());
+    let tags: Vec<String> = offered
+        .iter()
+        .filter_map(|o| match o {
+            rb_query::Suggestion::Word { key, value, .. } => Some(format!("{key}:{value}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tags, ["jira:SYNC-412", "jira:SYNC-418", "jira:SYNC-420"]);
+    let first_review = offered
+        .iter()
+        .position(|o| matches!(o, rb_query::Suggestion::Review { .. }))
+        .expect("a review whose title has sync in it");
+    assert_eq!(first_review, tags.len(), "{offered:?}");
+    screen.shoot(&mut snapshots, "pull-list-bare-word");
+    screen.send(Action::PullsSuggest(false));
     // One repository, from the name at the top.
     screen.send(Action::PullsQuery("is:open is:external".into()));
     screen.act(|window, cx| window.click("repo-picker", cx));
