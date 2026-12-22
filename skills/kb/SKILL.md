@@ -110,5 +110,6 @@ A thread on code has a `code` anchor (`attachment`, `path`, `side`, `start`, `en
 
 - **Command not found:** `kb` is not installed on this machine. Tell the user; do not try to write the files by hand.
 - **Not in a vault:** inside a vault's folder kb uses that vault; elsewhere it uses the default vault. If there's none, `kb vaults --json` lists the vaults this computer knows: pass `--vault <name or path>` for the one the user means, and ask them if it isn't clear. Don't set a default yourself unless they ask. The vault may be on another computer (`kb whoami --json` shows its provider); commands work the same.
+- **"left out <file>" on stderr:** that file can't be read as a note, so the answer doesn't include it. Tell the user which file and what's wrong with it.
 - **Refused by limits:** report the refusal as it was given. Do not retry under another name or through another command.
 - **A change went wrong:** `kb undo --agent <name>` reverts your most recent change as a new commit; `kb undo <commit> --agent <name>` reverts one named commit and keeps the changes after it. Tell the user what you undid.

@@ -192,6 +192,9 @@ pub struct Library {
     /// The settings in use, from the global store.
     #[serde(default)]
     pub settings: crate::Settings,
+    /// Files that couldn't be read as notes, which `notes` leaves out.
+    #[serde(default)]
+    pub unreadable: Vec<crate::UnreadableNote>,
 }
 
 impl Library {
@@ -346,6 +349,7 @@ pub fn library(vault: &Vault) -> Result<Library, Error> {
         actor: vault.actor().to_string(),
         uncommitted: vault.uncommitted()?,
         settings: vault.settings(),
+        unreadable: vault.unreadable(),
     })
 }
 
@@ -354,7 +358,7 @@ pub fn detail(vault: &Vault, note: &str) -> Result<Detail, Error> {
     // The vault's notes are read once, and everything below is found in
     // that one read.
     let notes = vault.notes()?;
-    let stored = crate::vault::resolve_in(&notes, note)?;
+    let stored = vault.find_in(&notes, note)?;
     let history = vault.log(Some(stored), HISTORY)?;
     let view = crate::NoteView::build(stored, &crate::Graph::build(&notes));
     let snippets = view

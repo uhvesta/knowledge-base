@@ -998,3 +998,50 @@ fn the_library_marks_the_notes_an_agent_changed_last() {
     assert_eq!(change("Mine"), None);
     assert_eq!(change("Taken back"), None);
 }
+
+#[test]
+fn a_file_that_cant_be_read_never_hides_the_other_notes() {
+    let (dir, vault) = vault();
+    for title in ["One", "Two", "Three"] {
+        new(&vault, title);
+    }
+    assert!(vault.notes().unwrap().len() == 3 && vault.unreadable().is_empty());
+    let bad = dir.path().join("standup-tuesday.md");
+    std::fs::write(&bad, "---\ntitle: Standup: notes for Tuesday\n---\nhi\n").unwrap();
+    std::fs::write(dir.path().join("odd-status.md"), "---\nstatus: someday\n---\n").unwrap();
+    std::fs::write(dir.path().join("bytes.md"), [0xff, 0xfe, 0x00]).unwrap();
+
+    assert_eq!(vault.list(&Filter::default()).unwrap().len(), 3);
+    let left_out = vault.unreadable();
+    let paths: Vec<&str> = left_out.iter().map(|n| n.path.as_str()).collect();
+    assert_eq!(paths, ["bytes.md", "odd-status.md", "standup-tuesday.md"]);
+    assert!(left_out[2].problem.contains("isn't valid YAML"), "{left_out:?}");
+    // The other notes open and change as before, and the app gets both.
+    vault.set_status("One", Status::Active, None).unwrap();
+    let library = kb_core::screens::library(&vault).unwrap();
+    assert_eq!((library.notes.len(), library.unreadable), (3, left_out));
+
+    // Asking for the file says what's wrong with it, not that it's missing.
+    for name in ["standup-tuesday", "standup-tuesday.md", "Standup Tuesday"] {
+        assert!(matches!(vault.resolve(name), Err(Error::Parse { .. })), "{name}");
+    }
+    let handoff = Handoff {
+        title: "Standup Tuesday".into(),
+        ..Handoff::default()
+    };
+    assert!(matches!(vault.handoff(handoff), Err(Error::Parse { .. })));
+    // A new note never takes the file's place.
+    assert_eq!(new_path(&vault, "Standup Tuesday"), "standup-tuesday-2.md");
+
+    std::fs::write(&bad, "---\ntitle: \"Standup: notes for Tuesday\"\n---\nhi\n").unwrap();
+    assert_eq!(
+        vault.resolve("standup-tuesday.md").unwrap().summary.title,
+        "Standup: notes for Tuesday"
+    );
+    assert_eq!(vault.unreadable().len(), 2);
+}
+
+fn new_path(vault: &Vault, title: &str) -> String {
+    let id = new(vault, title);
+    vault.resolve(&id).unwrap().summary.path
+}

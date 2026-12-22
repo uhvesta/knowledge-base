@@ -139,7 +139,15 @@ impl Server {
             .unwrap_or_default()
             .to_string();
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-        let result = self.vault().and_then(|vault| run_tool(vault, &name, &args));
+        let result = self.vault().and_then(|vault| {
+            let mut value = run_tool(vault, &name, &args)?;
+            // The tools that list notes say which files they left out.
+            let unreadable = vault.unreadable();
+            if matches!(name.as_str(), "tree" | "list" | "search") && !unreadable.is_empty() {
+                value["unreadable"] = json!(unreadable);
+            }
+            Ok(value)
+        });
         match result {
             Ok(value) => json!({
                 "content": [{ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() }],

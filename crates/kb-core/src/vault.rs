@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde_yaml_ng::Value;
 
@@ -61,6 +63,16 @@ pub struct NewNote {
     pub links: Vec<String>,
     /// The day it's due.
     pub due: Option<jiff::civil::Date>,
+}
+
+/// A markdown file kb can't read as a note, such as one whose frontmatter
+/// isn't valid YAML. It's left out of the vault's notes, and the rest load.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct UnreadableNote {
+    /// The file, relative to the vault's root.
+    pub path: String,
+    /// What's wrong with it, and how to fix it where that's known.
+    pub problem: String,
 }
 
 /// Which notes to list.
@@ -162,6 +174,8 @@ pub struct Vault {
     comments: Comments,
     dry_run: bool,
     settings: Settings,
+    /// What the last read of every note left out.
+    unreadable: Mutex<Vec<UnreadableNote>>,
 }
 
 impl Vault {
@@ -218,6 +232,7 @@ impl Vault {
             actor,
             dry_run: false,
             settings: Settings::default(),
+            unreadable: Mutex::default(),
         })
     }
 
@@ -297,9 +312,56 @@ impl Vault {
     }
 
     /// Every note in the vault, sorted by path. Hidden folders such as
-    /// `.git` and `.kb` are skipped.
+    /// `.git` and `.kb` are skipped. A file that can't be read as a note is
+    /// left out, so it never hides the others; [`Vault::unreadable`] says
+    /// which.
     pub fn notes(&self) -> Result<Vec<StoredNote>, Error> {
-        self.note_paths()?.iter().map(|path| self.read(path)).collect()
+        let mut notes = Vec::new();
+        let mut unreadable = Vec::new();
+        for path in self.note_paths()? {
+            let problem = match self.read(&path) {
+                Ok(note) => {
+                    notes.push(note);
+                    continue;
+                }
+                // Deleted since the folder was listed.
+                Err(Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => continue,
+                Err(Error::Io { source, .. }) if source.kind() == ErrorKind::InvalidData => {
+                    "it isn't UTF-8 text.".to_string()
+                }
+                Err(Error::Io { source, .. }) => source.to_string(),
+                Err(Error::Parse { source, .. }) => source.to_string(),
+                Err(Error::BadStatus { source, .. }) => source.to_string(),
+                Err(other) => return Err(other),
+            };
+            unreadable.push(UnreadableNote { path, problem });
+        }
+        *self.unreadable.lock().unwrap_or_else(PoisonError::into_inner) = unreadable;
+        Ok(notes)
+    }
+
+    /// The files the last read of the vault's notes left out, sorted by path.
+    pub fn unreadable(&self) -> Vec<UnreadableNote> {
+        self.unreadable.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The note `query` names among `notes`, just read. When it names a file
+    /// that couldn't be read, the error says what's wrong with the file, not
+    /// that there's no such note.
+    pub(crate) fn find_in<'a>(&self, notes: &'a [StoredNote], query: &str) -> Result<&'a StoredNote, Error> {
+        resolve_in(notes, query).map_err(|err| {
+            let Error::NotFound { .. } = err else { return err };
+            let q = query.trim();
+            let named = |path: &str| {
+                let stem = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".md");
+                path.eq_ignore_ascii_case(q) || stem.eq_ignore_ascii_case(q) || stem == slug(q)
+            };
+            self.unreadable()
+                .iter()
+                .find(|n| named(&n.path))
+                .and_then(|n| self.read(&n.path).err())
+                .unwrap_or(err)
+        })
     }
 
     /// The paths of every note, relative to the root, with `/` separators,
@@ -345,7 +407,7 @@ impl Vault {
     /// title fragment works too when exactly one note's title contains it.
     pub fn resolve(&self, query: &str) -> Result<StoredNote, Error> {
         let notes = self.notes()?;
-        resolve_in(&notes, query).cloned()
+        self.find_in(&notes, query).cloned()
     }
 
     pub fn graph(&self) -> Result<Graph, Error> {
@@ -431,11 +493,11 @@ impl Vault {
         }
         note.add_tags(new.tags.iter().map(String::as_str));
         for link in &new.links {
-            let target = resolve_in(&notes, link)?;
+            let target = self.find_in(&notes, link)?;
             note.add_link(&target.summary.title, None);
         }
         if let Some(parent) = &new.parent {
-            let parent = resolve_in(&notes, parent)?;
+            let parent = self.find_in(&notes, parent)?;
             self.check_open(parent)?;
             note.set_parent(&parent.summary.title);
         }
@@ -614,10 +676,10 @@ impl Vault {
     pub fn link(&self, from: &str, to: &str, label: Option<&str>) -> Result<Change, Error> {
         let _lock = self.lock()?;
         let notes = self.notes()?;
-        let mut stored = resolve_in(&notes, from)?.clone();
+        let mut stored = self.find_in(&notes, from)?.clone();
         self.check_write(&stored)?;
         self.check_open(&stored)?;
-        let target = resolve_in(&notes, to)?;
+        let target = self.find_in(&notes, to)?;
         if target.summary.id == stored.summary.id {
             return Err(Error::Invalid("a note can't link to itself.".into()));
         }
@@ -660,10 +722,10 @@ impl Vault {
     pub fn unlink(&self, from: &str, to: &str, label: Option<&str>) -> Result<Change, Error> {
         let _lock = self.lock()?;
         let notes = self.notes()?;
-        let mut stored = resolve_in(&notes, from)?.clone();
+        let mut stored = self.find_in(&notes, from)?.clone();
         self.check_write(&stored)?;
         self.check_open(&stored)?;
-        let target = resolve_in(&notes, to)?;
+        let target = self.find_in(&notes, to)?;
         let lookup = Lookup::new(&notes);
         let mut written: Vec<String> = stored
             .note
@@ -725,7 +787,7 @@ impl Vault {
     pub fn move_to(&self, query: &str, parent: Option<&str>) -> Result<Change, Error> {
         let _lock = self.lock()?;
         let notes = self.notes()?;
-        let mut stored = resolve_in(&notes, query)?.clone();
+        let mut stored = self.find_in(&notes, query)?.clone();
         self.check_write(&stored)?;
         self.check_open(&stored)?;
         let graph = Graph::build(&notes);
@@ -733,7 +795,7 @@ impl Vault {
         let new_parent = match parent {
             None => None,
             Some(parent) => {
-                let parent = resolve_in(&notes, parent)?;
+                let parent = self.find_in(&notes, parent)?;
                 if parent.summary.id == stored.summary.id {
                     return Err(Error::Invalid("a note can't be its own parent.".into()));
                 }
@@ -1344,7 +1406,7 @@ impl Vault {
         }
         let _lock = self.lock()?;
         let notes = self.notes()?;
-        let (mut stored, created) = match resolve_in(&notes, &handoff.title) {
+        let (mut stored, created) = match self.find_in(&notes, &handoff.title) {
             Ok(found) => (found.clone(), false),
             Err(Error::NotFound { .. }) => {
                 let title = handoff.title.trim();
@@ -1390,7 +1452,7 @@ impl Vault {
             events.push(self.event(&stored, EventKind::Tagged { tags: added }));
         }
         if let Some(parent) = &handoff.parent {
-            let parent = resolve_in(&notes, parent)?;
+            let parent = self.find_in(&notes, parent)?;
             let graph = Graph::build(&notes);
             if parent.summary.id == stored.summary.id
                 || graph.descendants(&stored.summary.id).contains(&parent.summary.id)
@@ -1413,7 +1475,7 @@ impl Vault {
             }
         }
         for link in &handoff.links {
-            let target = resolve_in(&notes, link)?;
+            let target = self.find_in(&notes, link)?;
             if target.summary.id != stored.summary.id && stored.note.add_link(&target.summary.title, None) {
                 events.push(self.event(
                     &stored,
@@ -1468,7 +1530,7 @@ impl Vault {
     /// the note to active.
     pub fn resume(&self, query: &str) -> Result<ResumePack, Error> {
         let notes = self.notes()?;
-        let mut stored = resolve_in(&notes, query)?.clone();
+        let mut stored = self.find_in(&notes, query)?.clone();
         self.check_write(&stored)?;
         self.check_open(&stored)?;
         let graph = Graph::build(&notes);

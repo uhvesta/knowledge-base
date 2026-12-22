@@ -91,7 +91,9 @@ fn read_link(item: &Value) -> Option<FrontmatterLink> {
 /// A frontmatter block that isn't valid YAML, or isn't a mapping.
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
-    #[error("the frontmatter isn't valid YAML ({source}). Fix the YAML between the `---` lines.")]
+    #[error(
+        "the frontmatter isn't valid YAML ({source}). Fix the YAML between the `---` lines. A value with a colon in it needs quotes."
+    )]
     Yaml {
         #[source]
         source: serde_yaml_ng::Error,

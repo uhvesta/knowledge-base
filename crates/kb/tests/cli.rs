@@ -1019,3 +1019,29 @@ fn a_note_can_have_a_due_date_and_lose_it() {
     let meta = kb_in(d, &["meta", "set", "No date", "due=2027-02-01"], None);
     assert_ne!(meta.code, 0);
 }
+
+#[test]
+fn one_bad_note_is_named_and_the_rest_still_list() {
+    let dir = vault();
+    let d = dir.path();
+    for title in ["One", "Two", "Three"] {
+        ok(d, &["new", title, "--json"]);
+    }
+    std::fs::write(
+        d.join("standup.md"),
+        "---\ntitle: Standup: notes for Tuesday\n---\nhi\n",
+    )
+    .unwrap();
+    for args in [&["ls", "--json"][..], &["tree", "--json"]] {
+        let run = kb_in(d, args, None);
+        assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
+        // Stdout is the same list as ever, for scripts; stderr names the file.
+        let notes: Value = serde_json::from_str(&run.stdout).unwrap();
+        assert_eq!(notes.as_array().unwrap().len(), 3, "{notes}");
+        assert!(run.stderr.starts_with("kb: left out standup.md: "), "{}", run.stderr);
+    }
+    assert_eq!(ok(d, &["show", "Two", "--json"])["note"]["title"], "Two");
+    let run = kb_in(d, &["show", "standup"], None);
+    assert_eq!(run.code, 4);
+    assert!(run.stderr.contains("isn't valid YAML"), "{}", run.stderr);
+}

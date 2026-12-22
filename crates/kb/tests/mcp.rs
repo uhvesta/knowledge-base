@@ -112,3 +112,23 @@ fn an_agent_builds_a_tree_and_each_edit_is_its_own_commit_under_its_name() {
         "{authors:?}"
     );
 }
+
+#[test]
+fn an_agent_is_told_which_files_the_tree_leaves_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    assert!(kb(dir.path(), home.path()).arg("init").status().unwrap().success());
+    std::fs::write(dir.path().join("fine.md"), "---\ntitle: Fine\n---\n").unwrap();
+    std::fs::write(dir.path().join("bad.md"), "---\ntitle: Bad: one\n---\n").unwrap();
+    let answers = session(
+        dir.path(),
+        home.path(),
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            call(2, "tree", json!({})),
+        ],
+    );
+    let result = &answers[1]["result"]["structuredContent"];
+    assert_eq!(result["tree"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["unreadable"][0]["path"], "bad.md");
+}

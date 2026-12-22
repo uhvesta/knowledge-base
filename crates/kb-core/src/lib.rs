@@ -52,7 +52,7 @@ pub use search::SearchHit;
 pub use settings::Settings;
 pub use status::{Status, UnknownStatus};
 pub use vault::{
-    AGENTS_FILE, Change, Filter, HANDOFF_SECTION, Handoff, KB_DIR, LinkedNote, NewNote, ResumePack, StoredNote, Vault,
-    find_root, latest_handoff, slug,
+    AGENTS_FILE, Change, Filter, HANDOFF_SECTION, Handoff, KB_DIR, LinkedNote, NewNote, ResumePack, StoredNote,
+    UnreadableNote, Vault, find_root, latest_handoff, slug,
 };
 pub use view::{LinkView, NoteView};

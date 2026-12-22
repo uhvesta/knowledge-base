@@ -3239,3 +3239,33 @@ fn the_outline_shows_the_tree_with_progress_and_adds_items_in_place(cx: &mut Tes
         app.workspace.read(cx).read(|s| s.layout().outline)
     });
 }
+
+#[gpui_kit::test]
+fn a_note_that_cant_be_read_is_named_above_the_tree(cx: &mut TestAppContext) {
+    let app = open(cx);
+    app.act(cx, |window, _| assert!(window.try_find("unreadable").is_none()));
+    let bad = app.root().join("standup.md");
+    std::fs::write(&bad, "---\ntitle: Standup: notes for Tuesday\n---\nhi\n").unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    // The other notes stay in the tree.
+    app.until(cx, "the file to be named", |window, _| {
+        window.try_find("note-title").is_some()
+            && window
+                .try_find("unreadable")
+                .and_then(|u| u.label().map(|l| l == "1 note can't be read: standup.md"))
+                .unwrap_or(false)
+    });
+    let id = app.id("Read the Logseq DB post");
+    app.act(cx, |window, _| {
+        assert!(window.try_find(SharedString::from(format!("note-{id}"))).is_some())
+    });
+    std::fs::write(&bad, "---\ntitle: \"Standup: notes for Tuesday\"\n---\nhi\n").unwrap();
+    app.workspace.update(cx, |workspace, cx| {
+        workspace.send(kb_app::model::Action::VaultChanged, cx)
+    });
+    app.until(cx, "the mark to go", |window, _| {
+        window.try_find("unreadable").is_none()
+    });
+}

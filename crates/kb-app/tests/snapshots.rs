@@ -1073,6 +1073,18 @@ fn screens_match_their_snapshots() {
         };
         walk(&mut screen, &mut snapshots, true);
 
+        // A file that can't be read is named above the notes, which stay.
+        std::fs::write(
+            folder.path().join("vault/standup.md"),
+            "---\ntitle: Standup: notes for Tuesday\n---\n",
+        )
+        .unwrap();
+        workspace.update(&mut *screen.cx, |w, cx| w.send(kb_app::model::Action::VaultChanged, cx));
+        screen.until("the unreadable note", |window, _| {
+            window.try_find("unreadable").is_some()
+        });
+        screen.shoot(&mut snapshots, "unreadable");
+
         let welcome: AnyWindowHandle = cx
             .open_window(size(px(560.), px(400.)), |window, cx| {
                 let welcome = cx.new(|_| ui::welcome::Welcome::new(Actor::Human("jeff".into()), |_, _, _| {}));

@@ -378,7 +378,17 @@ pub(crate) fn on_the_vault(command: &Command) -> bool {
     )
 }
 
+/// Runs a command on `vault`, then says on stderr which files it left out
+/// because they can't be read as notes. Stdout holds only the answer.
 pub(crate) fn with_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliError> {
+    on_vault(vault, command, json)?;
+    for note in vault.unreadable() {
+        output::warn(format_args!("kb: left out {}: {}", note.path, note.problem));
+    }
+    Ok(())
+}
+
+fn on_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliError> {
     match command {
         command if !on_the_vault(command) => {
             return Err(CliError::Remote(

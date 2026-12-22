@@ -11,7 +11,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kb_core::screens::AgentChange;
-use kb_core::{Status, TreeNode};
+use kb_core::{Status, TreeNode, UnreadableNote};
 
 use tca::LocalStore;
 
@@ -225,6 +225,7 @@ impl Render for SidebarView {
                 .border_r_1()
                 .border_color(color(HAIRLINE))
                 .child(top(&self.filter, filtering, cx))
+                .children(state.library.as_ref().and_then(|l| unreadable(&l.unreadable)))
                 .child(
                     div()
                         .id("sidebar-rows")
@@ -349,6 +350,61 @@ fn top(filter: &Entity<InputState>, filtering: bool, cx: &mut Context<SidebarVie
                 }))
                 .child(svg().path(icon("plus")).size(px(14.)).text_color(color(SOFT))),
         )
+}
+
+/// How many unreadable files the sidebar names before it only counts them.
+const UNREADABLE_SHOWN: usize = 3;
+
+/// The files the vault holds that can't be read as notes, and what's wrong
+/// with each. They aren't in the tree, so without this a note would just be
+/// gone.
+fn unreadable(files: &[UnreadableNote]) -> Option<AnyElement> {
+    if files.is_empty() {
+        return None;
+    }
+    let heading = match files.len() {
+        1 => "1 note can't be read".to_string(),
+        n => format!("{n} notes can't be read"),
+    };
+    let more = files.len().saturating_sub(UNREADABLE_SHOWN);
+    let names: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    Some(
+        div()
+            .id("unreadable")
+            .test_support()
+            .role(Role::Status)
+            .aria_label(format!("{heading}: {}", names.join(", ")))
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(4.))
+            .mx(px(10.))
+            .mb(px(6.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(7.))
+            .bg(color(WHITE))
+            .border_1()
+            .border_color(color(CONTROL))
+            .text_size(px(12.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(PENDING))
+                    .child(heading),
+            )
+            .children(files.iter().take(UNREADABLE_SHOWN).map(|file| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(label(file.path.clone()))
+                    .child(div().text_color(color(MUTED)).child(file.problem.clone()))
+            }))
+            .when(more > 0, |d| {
+                d.child(div().text_color(color(MUTED)).child(format!("and {more} more")))
+            })
+            .into_any_element(),
+    )
 }
 
 /// A section's title, which folds the section away or opens it.
