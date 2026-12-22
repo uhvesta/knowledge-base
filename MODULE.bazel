@@ -96,6 +96,7 @@ crate.from_cargo(
         "//crates/kb-web:Cargo.toml",
         "//crates/rb:Cargo.toml",
         "//crates/rb-app:Cargo.toml",
+        "//crates/rb-query:Cargo.toml",
         "//crates/rb-web:Cargo.toml",
     ],
     supported_platform_triples = [

@@ -1,0 +1,18 @@
+load("@cargo_meta//:defs.bzl", "VERSION")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+exports_files(["Cargo.toml"])
+
+rust_library(
+    name = "rb-query",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "rb_query",
+    version = VERSION,
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "unit",
+    size = "small",
+    crate = ":rb-query",
+)

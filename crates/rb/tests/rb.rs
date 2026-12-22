@@ -319,7 +319,7 @@ fn an_agent_submits_a_pull_request_and_links_to_it() {
     assert_eq!(opened["number"], 2);
     assert_eq!(opened["title"], "Retry failed copies");
     assert_eq!(opened["opened_by"], "Claude");
-    assert_eq!(opened["link"], "http://localhost:7420/pull/2");
+    assert_eq!(opened["link"], "http://localhost:7420/local/mine/pull/2");
     assert!(opened["opened_at"].as_u64().unwrap() > 0);
 
     // Submitting again updates it and keeps its number.
@@ -336,15 +336,15 @@ fn an_agent_submits_a_pull_request_and_links_to_it() {
     // Links, by number, #number, a link rb printed or the folder.
     assert_eq!(
         world.rb(&world.root, &["link", "2"]).trim(),
-        "http://localhost:7420/pull/2"
+        "http://localhost:7420/local/mine/pull/2"
     );
     assert_eq!(
         world.rb(&world.root, &["link", "#2"]).trim(),
-        "http://localhost:7420/pull/2"
+        "http://localhost:7420/local/mine/pull/2"
     );
     assert_eq!(
         world.rb(&mine, &["link", "--file", "keep.txt", "--line", "1"]).trim(),
-        "http://localhost:7420/pull/2/files#keep.txt:1"
+        "http://localhost:7420/local/mine/pull/2/files#keep.txt:1"
     );
     assert_eq!(
         world
@@ -355,7 +355,7 @@ fn an_agent_submits_a_pull_request_and_links_to_it() {
     // owner/repo#8 is still the pull request on GitHub.
     assert_eq!(
         world.rb(&world.root, &["link", "acme/widgets#8"]).trim(),
-        "http://localhost:7420/pull/1"
+        "http://localhost:7420/acme/widgets/pull/1"
     );
     let listed = world.rb(&world.root, &["ls"]);
     assert!(listed.contains("#1 acme/widgets#8"), "{listed}");
@@ -409,11 +409,11 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         .collect();
     assert_eq!(answers.len(), 11, "the notification gets no answer");
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "rb");
-    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 20);
     let checked = &answers[2]["result"]["structuredContent"];
     // A pull request checked out gets rb's own number, and a link to it.
     assert_eq!(checked["review"]["number"], 1);
-    assert_eq!(checked["review"]["link"], "http://localhost:7420/pull/1");
+    assert_eq!(checked["review"]["link"], "http://localhost:7420/acme/widgets/pull/1");
     assert_eq!(files(checked).len(), 5);
     assert_eq!(answers[3]["result"]["structuredContent"]["text"], "before\n");
     assert_eq!(answers[4]["result"]["structuredContent"]["marked"], 1);
@@ -795,4 +795,184 @@ fn an_agent_tags_its_work_with_its_session_and_resolves_with_a_reason() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A stand-in for gh: answers for acme/widgets' pull requests 7 and 9,
+/// where 9 is stacked on 7, logs every call, and keeps what's posted.
+fn fake_gh(world: &World) -> (PathBuf, PathBuf) {
+    let log = world.root.join("gh.log");
+    let gh = world.root.join("bin/gh");
+    let pull = |n: u64, head: &str, base: &str, title: &str| {
+        json!({
+            "title": title, "state": "open", "merged": false,
+            "base": { "ref": base }, "head": { "ref": head, "sha": "0" },
+            "html_url": format!("https://github.com/acme/widgets/pull/{n}"),
+            "user": { "login": "ada" }, "body": "From GitHub."
+        })
+        .to_string()
+    };
+    let list = json!([
+        { "number": 7, "title": "Seven", "headRefName": "seven", "baseRefName": "main", "state": "OPEN", "reviewDecision": "APPROVED" },
+        { "number": 9, "title": "Nine", "headRefName": "nine", "baseRefName": "seven", "state": "OPEN", "reviewDecision": "REVIEW_REQUIRED" }
+    ]);
+    let script = format!(
+        r#"#!/bin/sh
+echo "$@" >> '{log}'
+case "$1 $2" in
+  "api repos/acme/widgets/pulls/7") echo '{seven}' ;;
+  "api repos/acme/widgets/pulls/9") echo '{nine}' ;;
+  "pr list") echo '{list}' ;;
+  "api --method") cat > '{log}.post'; echo '{{"html_url": "https://github.com/acme/widgets/pull/9"}}' ;;
+  "pr close") ;;
+  "pr reopen") ;;
+  stack*) echo 'unknown command "stack" for "gh"' >&2; exit 1 ;;
+  *) echo "gh: not faked: $@" >&2; exit 1 ;;
+esac
+"#,
+        log = log.display(),
+        seven = pull(7, "seven", "main", "Seven"),
+        nine = pull(9, "nine", "seven", "Nine"),
+        list = list,
+    );
+    world.write(gh.clone(), &script);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    (gh, log)
+}
+
+impl World {
+    /// rb with gh answering, and what it printed and whether it worked.
+    fn rb_gh(&self, gh: &Path, dir: &Path, args: &[&str]) -> (bool, String) {
+        let mut command = Command::new(World::rb_bin());
+        self.env(&mut command);
+        command.env("RB_GITHUB_API", "on").env("RB_GH", gh);
+        let out = command.current_dir(dir).args(args).output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success(), text)
+    }
+}
+
+#[test]
+fn external_reviews_are_tagged_stacked_posted_closed_and_archived_through_gh() {
+    let world = World::new();
+    let origin = world.origin();
+    // Nine is stacked on seven.
+    world.git(&origin, &["checkout", "-q", "seven"]);
+    world.git(&origin, &["checkout", "-q", "-b", "nine"]);
+    world.write(origin.join("change.txt"), "after\nand more\n");
+    world.git(&origin, &["commit", "-q", "-am", "nine"]);
+    world.git(&origin, &["update-ref", "refs/pull/9/head", "nine"]);
+    world.git(&origin, &["checkout", "-q", "main"]);
+    let remote = format!("file://{}", origin.display());
+    let anywhere = world.root.join("home");
+    let (gh, log) = fake_gh(&world);
+    let ok = |args: &[&str]| {
+        let (ok, text) = world.rb_gh(&gh, &anywhere, args);
+        assert!(ok, "rb {} failed: {text}", args.join(" "));
+        text
+    };
+
+    // Checking nine out brings seven, below it in its stack, too.
+    ok(&[
+        "pr",
+        "9",
+        "--repo",
+        "acme/widgets",
+        "--remote",
+        &remote,
+        "--tag",
+        "Jira:SYNC-1",
+    ]);
+    let listed: Value = serde_json::from_str(&ok(&["ls", "--json"])).unwrap();
+    let reviews = listed["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 2, "{listed}");
+    assert_eq!(reviews[0]["kind"], "external");
+    assert_eq!(reviews[0]["slug"], "acme/widgets");
+    assert_eq!(reviews[0]["stack"]["position"], 2);
+    assert_eq!(reviews[0]["stack"]["size"], 2);
+    assert_eq!(reviews[0]["stack"]["layers"][0]["review"], 2, "seven is #2 here");
+    assert_eq!(reviews[0]["link"], "http://localhost:7420/acme/widgets/pull/1");
+    let view = ok(&["stack", "view", "1"]);
+    assert!(view.contains("> 2  #1   Nine  PR 9"), "{view}");
+    assert!(view.contains("  1  #2   Seven  PR 7  Approved"), "{view}");
+
+    // Tags ignore case, and filters find them, or a word in them.
+    ok(&["tag", "2", "jira:sync-1", "kb:Rate limiting"]);
+    let tagged: Value = serde_json::from_str(&ok(&["ls", "JIRA:Sync-1", "--json"])).unwrap();
+    assert_eq!(tagged["reviews"].as_array().unwrap().len(), 2);
+    assert!(ok(&["tags", "jira"]).contains("SYNC-1  2 reviews"));
+    let by_word = ok(&["ls", "rate"]);
+    assert!(by_word.contains("#2") && !by_word.contains("#1 "), "{by_word}");
+    assert!(
+        world
+            .rb_gh(&gh, &anywhere, &["tag", "2", "is:open"])
+            .1
+            .contains("rb's own filter words")
+    );
+
+    // Comments wait as pending until they're posted, and one off the diff
+    // goes in the summary.
+    let nine = PathBuf::from(reviews[0]["path"].as_str().unwrap());
+    world.rb(&nine, &["comment", "change.txt:2", "Why more?"]);
+    world.rb(&nine, &["comment", "keep.txt:1", "Off the diff."]);
+    assert!(ok(&["ls", "is:pending"]).contains("2 pending"));
+    let posted = ok(&["post", "1", "--body", "Looks close.", "--request-changes"]);
+    assert!(posted.contains("Posted a review asking for changes with 1 comment to acme/widgets#9. 1 on lines outside the diff went in the summary."), "{posted}");
+    let sent: Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{}.post", log.display())).unwrap()).unwrap();
+    assert_eq!(sent["event"], "REQUEST_CHANGES");
+    assert_eq!(sent["comments"][0]["path"], "change.txt");
+    assert_eq!(sent["comments"][0]["line"], 2);
+    assert!(sent["body"].as_str().unwrap().contains("`keep.txt:1`: Off the diff."));
+    assert!(ok(&["ls", "is:pending"]).contains("No reviews match"));
+
+    // Links to lists, by filter or by number.
+    assert_eq!(
+        ok(&["link", "--filter", "jira:SYNC-1", "--repo", "acme/widgets"]).trim(),
+        "http://localhost:7420/acme/widgets/pulls?q=is:open+jira:SYNC-1"
+    );
+    assert_eq!(
+        ok(&["link", "1", "2"]).trim(),
+        "http://localhost:7420/pulls?q=is:open+number:1,2"
+    );
+
+    // Closing a pull request closes it on GitHub; archiving is rb's alone.
+    assert!(ok(&["close", "1"]).contains("Closed acme/widgets#9 on GitHub"));
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("pr close 9 --repo acme/widgets")
+    );
+    assert!(ok(&["ls", "is:closed"]).contains("#1"));
+    ok(&["archive", "2"]);
+    assert!(ok(&["ls", "is:archived"]).contains("#2"));
+    ok(&["archive", "2", "--undo"]);
+    assert!(ok(&["ls", "is:open"]).contains("#2"));
+
+    // Rebasing is for your own stacks, and needs gh stack.
+    assert!(
+        world
+            .rb_gh(&gh, &anywhere, &["stack", "rebase", "2"])
+            .1
+            .contains("your own stacks")
+    );
+    ok(&["kind", "2", "self"]);
+    assert!(
+        world
+            .rb_gh(&gh, &anywhere, &["stack", "rebase", "2"])
+            .1
+            .contains("gh extension install github/gh-stack")
+    );
+
+    // Without gh, rb says what to install.
+    let missing = world.root.join("bin/no-gh-here");
+    let (worked, said) = world.rb_gh(&missing, &anywhere, &["close", "2"]);
+    assert!(!worked && said.contains("gh isn't on PATH"), "{said}");
 }

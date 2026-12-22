@@ -6472,6 +6472,7 @@ dependencies = [
  "getrandom 0.3.4",
  "host-link",
  "libc",
+ "review-query",
  "serde",
  "serde_json",
  "sha1_smol",
@@ -6490,6 +6491,7 @@ dependencies = [
  "jiff 0.2.46",
  "knowledge-base-app",
  "knowledge-base-core",
+ "review-query",
  "serde",
  "serde_json",
  "similar",
@@ -6513,6 +6515,10 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
 ]
+
+[[package]]
+name = "review-query"
+version = "0.2.1"
 
 [[package]]
 name = "rgb"

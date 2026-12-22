@@ -1,0 +1,11 @@
+[package]
+name = "review-query"
+description = "rb's filter words, tags and addresses, shared by the rb command and rb web's page"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+name = "rb_query"

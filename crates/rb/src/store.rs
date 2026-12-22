@@ -28,7 +28,7 @@ pub struct State {
 
 /// One checkout under review: a pull request's worktree, or a repository
 /// of the person's own reviewed against a branch with `rb local`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Review {
     /// `owner/repo#12`, or the folder's name for a local review.
     pub name: String,
@@ -90,6 +90,121 @@ pub struct Review {
     /// brought, so the page can say which session made each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pushes: Vec<Push>,
+    /// Which list it's in. Unset, a pull request checked out with `rb pr`
+    /// is external and anything else is a self review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ReviewKind>,
+    /// key:value tags, such as jira:SYNC-412, from people and agents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<Tag>,
+    /// Put away in rb, when, in seconds since 1970. Nothing on GitHub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<u64>,
+    /// Closed, in rb or on GitHub, or merged on GitHub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<Closed>,
+    /// The pull requests it's stacked with on GitHub, bottom first, as
+    /// GitHub last said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<Stack>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewKind {
+    #[serde(rename = "self")]
+    Own,
+    External,
+}
+
+impl Review {
+    /// Which list it's in: as set, or by how it came.
+    pub fn kind(&self) -> ReviewKind {
+        self.kind.unwrap_or(if self.pr.is_some() && !self.local {
+            ReviewKind::External
+        } else {
+            ReviewKind::Own
+        })
+    }
+
+    /// `owner/name`, or `local/folder` with no GitHub remote: what its
+    /// addresses name.
+    pub fn slug(&self) -> String {
+        rb_query::slug(self.repo.as_deref(), &self.path.to_string_lossy())
+    }
+
+    pub fn status(&self) -> rb_query::Status {
+        if self.archived.is_some() {
+            rb_query::Status::Archived
+        } else if self.closed.is_some() {
+            rb_query::Status::Closed
+        } else {
+            rb_query::Status::Open
+        }
+    }
+
+    /// Comments of an external review that haven't gone to GitHub yet.
+    pub fn pending(&self) -> usize {
+        if self.kind() != ReviewKind::External || self.pr.is_none() {
+            return 0;
+        }
+        self.comments
+            .iter()
+            .filter(|c| c.posted.is_none() && !c.resolved)
+            .count()
+    }
+}
+
+/// A tag on a review.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Tag {
+    /// In lower case, such as `jira`.
+    pub key: String,
+    /// As first written, such as `SYNC-412`.
+    pub value: String,
+    pub by: String,
+    /// Seconds since 1970.
+    pub at: u64,
+    /// The agent session that added it, when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Meta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Closed {
+    pub at: u64,
+    pub by: String,
+    /// Closed on GitHub too, not only in rb.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub github: bool,
+    /// Merged on GitHub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merged: bool,
+}
+
+/// Pull requests on GitHub that each merge into the one below, bottom
+/// first, down to the trunk.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Stack {
+    /// The branch the bottom one merges into, such as `main`.
+    pub trunk: String,
+    pub layers: Vec<Layer>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Layer {
+    /// Its number on GitHub, or 0 for a branch with none.
+    #[serde(default)]
+    pub pr: u64,
+    #[serde(default)]
+    pub title: String,
+    pub branch: String,
+    /// open, closed or merged.
+    #[serde(default)]
+    pub state: String,
+    /// GitHub's review decision: APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
 }
 
 /// What an agent says about the session it works in, so the person can
@@ -207,6 +322,10 @@ pub struct Comment {
     /// The agent session that left it, when it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
+    /// When it was posted to the pull request on GitHub, for an external
+    /// review. Until then it's pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted: Option<u64>,
 }
 
 /// The reviewer's call on a comment an agent left in a self-review.

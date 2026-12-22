@@ -11,6 +11,7 @@ mod full;
 mod git;
 mod github;
 mod install;
+mod lists;
 mod mcp;
 mod remote;
 mod review;
@@ -98,6 +99,29 @@ enum ContextAction {
     Rm { id: u64 },
 }
 
+/// What rb ls, rb link --filter and rb web's search bar take.
+pub(crate) const FILTER_HELP: &str = "Filters, as GitHub's search bar takes them:
+  is:open, is:closed, is:archived   where the review is
+  is:self, is:external              which list it's in
+  is:pending                        comments not yet posted to GitHub
+  repo:acme/api  number:11,12  author:ada  session:a1f4
+  key:value                         a tag, such as jira:SYNC-412; jira: is any jira tag
+  a word                            in titles, branches and tag values
+  -word                             leave out what it matches
+Keys and values ignore case.";
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum StackAction {
+    /// Show the stack, bottom to top, down to its trunk.
+    View { review: String },
+    /// Rebase your stack onto its trunk and push it: gh stack rebase, then
+    /// gh stack push, in the review's folder.
+    Rebase { review: String },
+    /// Merge your stack up to and including this review's pull request on
+    /// GitHub: gh stack merge.
+    Merge { review: String },
+}
+
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Check a pull request out in its own folder, or bring it up to date,
@@ -124,6 +148,19 @@ enum Command {
         /// Open it in VS Code.
         #[arg(long)]
         code: bool,
+        /// Put it in Self reviews: a pull request of your own.
+        #[arg(long = "self", conflicts_with = "external")]
+        own: bool,
+        /// Put it in External reviews, where a pull request rb checks out
+        /// goes anyway: someone asked you to review it.
+        #[arg(long)]
+        external: bool,
+        /// Tag it, as key:value, such as jira:SYNC-412. Repeat for more.
+        #[arg(long = "tag", value_name = "KEY:VALUE")]
+        tags: Vec<String>,
+        /// Only this pull request, not the others in its stack.
+        #[arg(long)]
+        no_stack: bool,
     },
     /// Review a repository you already have against a branch: what your
     /// commits and your working tree changed since it.
@@ -160,14 +197,29 @@ enum Command {
         /// Who's opening it, such as Claude; git's user.name by default.
         #[arg(long = "as", value_name = "NAME")]
         author: Option<String>,
+        /// Put it in External reviews: code someone else asked you to
+        /// review. It goes in Self reviews otherwise.
+        #[arg(long)]
+        external: bool,
+        /// Tag it, as key:value, such as jira:SYNC-412. Repeat for more.
+        #[arg(long = "tag", value_name = "KEY:VALUE")]
+        tags: Vec<String>,
     },
     /// Print the link to a review in rb web, such as
     /// http://localhost:7420/pull/7, for an agent to hand you. With a file,
     /// the link opens it in Files changed, at the line if one is given.
     Link {
         /// The review: its number, its name or a folder in it. The one the
-        /// current folder is in by default.
-        review: Option<String>,
+        /// current folder is in by default. Several give one link to a list
+        /// of them all.
+        reviews: Vec<String>,
+        /// A link to a list instead: every review the filter keeps, such as
+        /// "is:external jira:SYNC-412".
+        #[arg(long, value_name = "FILTER", conflicts_with = "file")]
+        filter: Option<String>,
+        /// With --filter, keep to one repository: owner/name, or local/folder.
+        #[arg(long, value_name = "OWNER/NAME")]
+        repo: Option<String>,
         /// A file in the review.
         #[arg(long)]
         file: Option<String>,
@@ -407,11 +459,75 @@ enum Command {
         path: Option<PathBuf>,
     },
     /// List the reviews.
+    #[command(after_help = FILTER_HELP)]
     Ls {
+        /// Keep only what this filter matches, as rb web's search bar takes
+        /// it: is:external jira:SYNC-412, or a word.
+        filter: Vec<String>,
         /// Only the reviews an agent session worked on; the start of its id
         /// is enough.
         #[arg(long, value_name = "ID")]
         session: Option<String>,
+    },
+    /// Tag a review, as key:value, such as jira:SYNC-412 or kb:"Rate
+    /// limiting", or take tags off with --rm. Keys and values ignore case.
+    /// rb web's search bar and `rb ls` filter by them. Tags stay in rb.
+    #[command(after_help = sessions::HELP)]
+    Tag {
+        /// The review: its number, its name or a folder in it.
+        review: String,
+        #[arg(value_name = "KEY:VALUE")]
+        tags: Vec<String>,
+        /// Take these tags off instead; key: alone takes off every one with
+        /// that key.
+        #[arg(long)]
+        rm: bool,
+        #[arg(long = "as", value_name = "NAME")]
+        author: Option<String>,
+    },
+    /// The tags in use, with how many reviews have each: every key, or one
+    /// key's values.
+    Tags { key: Option<String> },
+    /// Move a review between Self reviews and External reviews.
+    Kind {
+        review: String,
+        /// self or external.
+        kind: String,
+    },
+    /// Put reviews away in rb's Archived, or bring them back with --undo.
+    /// Nothing changes on GitHub.
+    Archive {
+        #[arg(required = true)]
+        reviews: Vec<String>,
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Close a review. A pull request on GitHub is closed there too, through
+    /// gh, as you: everyone on it sees that. --reopen opens it again.
+    Close {
+        review: String,
+        #[arg(long)]
+        reopen: bool,
+    },
+    /// Post an external review's pending comments to its pull request on
+    /// GitHub, through gh, as you, with a summary: GitHub's Finish your
+    /// review. Comments stay pending in rb until this.
+    Post {
+        review: String,
+        /// The review's summary, in Markdown, or - to read it from stdin.
+        #[arg(long, short)]
+        body: Option<String>,
+        #[arg(long, conflicts_with = "request_changes")]
+        approve: bool,
+        #[arg(long)]
+        request_changes: bool,
+    },
+    /// The stack a review is in: view it, or for your own stack on GitHub,
+    /// rebase it or merge it up to the review, through the gh stack
+    /// extension (gh extension install github/gh-stack).
+    Stack {
+        #[command(subcommand)]
+        action: StackAction,
     },
     /// Print a review's folder, as in `cd $(rb path 12)`.
     Path { review: String },
@@ -611,17 +727,73 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             kb,
             no_deleted,
             code,
+            own,
+            external,
+            tags,
+            no_stack,
         } => {
+            let kind = if own {
+                Some(store::ReviewKind::Own)
+            } else if external {
+                Some(store::ReviewKind::External)
+            } else {
+                None
+            };
             let wanted = Wanted {
                 target: pr,
                 repo,
-                remote,
+                remote: remote.clone(),
                 base,
                 kb,
                 show_deleted: !no_deleted,
+                kind,
             };
             let i = review::checkout(&store, &mut state, wanted)?;
+            if !tags.is_empty() {
+                let who = comments::default_author(&state.reviews[i]);
+                lists::tag(&mut state, i, &tags, &[], &who, meta.clone())?;
+            }
             store.save(&state)?;
+            // The rest of its stack, so each layer is a review too.
+            if !no_stack && let Some(stack) = state.reviews[i].stack.clone() {
+                let repo = state.reviews[i].repo.clone().unwrap_or_default();
+                let mine = state.reviews[i].pr;
+                for layer in stack
+                    .layers
+                    .iter()
+                    .filter(|l| l.pr > 0 && Some(l.pr) != mine && l.state == "open")
+                {
+                    let wanted = Wanted {
+                        target: format!("{repo}#{}", layer.pr),
+                        repo: None,
+                        remote: remote.clone(),
+                        base: None,
+                        kb: None,
+                        show_deleted: !no_deleted,
+                        kind,
+                    };
+                    match review::checkout(&store, &mut state, wanted) {
+                        Ok(j) => {
+                            if !tags.is_empty() {
+                                let who = comments::default_author(&state.reviews[j]);
+                                let _ = lists::tag(&mut state, j, &tags, &[], &who, meta.clone());
+                            }
+                            store.save(&state)?;
+                            let _ = writeln!(
+                                err,
+                                "rb: {}/{} in its stack: #{} {repo}#{}",
+                                layer_position(&stack, layer.pr),
+                                stack.layers.len(),
+                                state.reviews[j].number,
+                                layer.pr
+                            );
+                        }
+                        Err(e) => {
+                            let _ = writeln!(err, "rb: couldn't check out {repo}#{} from its stack: {e}", layer.pr);
+                        }
+                    }
+                }
+            }
             let review = &state.reviews[i];
             if code {
                 open_in_code(&review.path);
@@ -663,6 +835,8 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             body,
             base,
             author,
+            external,
+            tags,
         } => {
             let i = match branch {
                 // From a remote computer: the branch it pushed.
@@ -691,9 +865,19 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                 .map(|b| review::commits(review, &b).into_iter().map(|c| c.sha).collect())
                 .unwrap_or_default();
             sessions::record_submit(review, &who, meta.clone(), &commits);
+            if external {
+                review.kind = Some(store::ReviewKind::External);
+            }
+            // Its stack on GitHub, if its branch has pull requests there.
+            if let (Some(repo), Some(head)) = (review.repo.clone(), review.branch.clone()) {
+                review.stack = github::stack(&repo, &head, &lists::base_name(review));
+            }
+            if !tags.is_empty() {
+                lists::tag(&mut state, i, &tags, &[], &who, meta.clone())?;
+            }
             store.save(&state)?;
             let review = &state.reviews[i];
-            let link = review::link(review.number, None);
+            let link = review::link_for(review, None);
             if json {
                 let mut about = review::about(review);
                 about["link"] = json!(link);
@@ -721,14 +905,51 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                 }
             }
         }
-        Command::Link { review, file, line } => {
-            let i = match review {
-                Some(name) => state.find(&name)?,
+        Command::Link {
+            reviews,
+            filter,
+            repo,
+            file,
+            line,
+        } => {
+            if filter.is_some() || reviews.len() > 1 || (repo.is_some() && reviews.is_empty()) {
+                let mut query = filter.unwrap_or_default();
+                if reviews.len() > 1 {
+                    let numbers: Vec<String> = reviews
+                        .iter()
+                        .map(|r| state.find(r).map(|i| state.reviews[i].number.to_string()))
+                        .collect::<Result<_, _>>()?;
+                    query = format!("number:{} {query}", numbers.join(","));
+                }
+                let parsed = rb_query::Query::parse(&query);
+                if parsed.status().is_none() {
+                    query = format!("is:open {query}");
+                }
+                let query = rb_query::Query::parse(&query).to_string();
+                let link = review::list_link(repo.as_deref(), &query);
+                let count = lists::filter(&state, &query)
+                    .into_iter()
+                    .filter(|i| {
+                        repo.as_deref()
+                            .is_none_or(|r| state.reviews[*i].slug().eq_ignore_ascii_case(r))
+                    })
+                    .count();
+                if json {
+                    say(pretty(
+                        &json!({ "link": link, "filter": query, "repo": repo, "reviews": count }),
+                    ));
+                } else {
+                    say(link);
+                }
+                return Ok(());
+            }
+            let i = match reviews.first() {
+                Some(name) => state.find(name)?,
                 None => pick(&state, None, &here)?,
             };
             let r = &state.reviews[i];
             let file = file.map(|f| review::relative(&r.path, &here.join(&f).to_string_lossy()).unwrap_or(f));
-            let link = review::link(r.number, file.as_deref().map(|f| (f, line)));
+            let link = review::link_for(r, file.as_deref().map(|f| (f, line)));
             if json {
                 say(pretty(&json!({ "review": r.name, "number": r.number, "link": link })));
             } else {
@@ -1126,38 +1347,270 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                 ));
             }
         }
-        Command::Ls { session } => {
+        Command::Tag {
+            review,
+            tags,
+            rm,
+            author,
+        } => {
+            let i = state.find(&review)?;
+            if tags.is_empty() {
+                return Err(Error::new("Name a tag, as key:value, like jira:SYNC-412."));
+            }
+            let who = author.unwrap_or_else(|| comments::default_author(&state.reviews[i]));
+            let after = if rm {
+                lists::tag(&mut state, i, &[], &tags, &who, meta.clone())?
+            } else {
+                lists::tag(&mut state, i, &tags, &[], &who, meta.clone())?
+            };
+            store.save(&state)?;
+            if json {
+                say(pretty(
+                    &json!({ "review": state.reviews[i].name, "number": state.reviews[i].number, "tags": after }),
+                ));
+            } else {
+                let words: Vec<String> = after.iter().map(|t| rb_query::tag_word(&t.key, &t.value)).collect();
+                say(format!(
+                    "#{} {}",
+                    state.reviews[i].number,
+                    if words.is_empty() {
+                        "has no tags".to_string()
+                    } else {
+                        words.join("  ")
+                    }
+                ));
+            }
+        }
+        Command::Tags { key } => {
+            let mut counts: std::collections::BTreeMap<(String, String), (String, usize)> = Default::default();
+            for r in &state.reviews {
+                for t in &r.tags {
+                    if key.as_deref().is_some_and(|k| !k.eq_ignore_ascii_case(&t.key)) {
+                        continue;
+                    }
+                    counts
+                        .entry((t.key.to_lowercase(), t.value.to_lowercase()))
+                        .or_insert_with(|| (t.value.clone(), 0))
+                        .1 += 1;
+                }
+            }
+            if json {
+                let list: Vec<_> = counts
+                    .iter()
+                    .map(|((k, _), (v, n))| json!({ "key": k, "value": v, "reviews": n }))
+                    .collect();
+                say(pretty(&json!({ "tags": list })));
+            } else if counts.is_empty() {
+                say(match key {
+                    Some(k) => format!("No review has a {k}: tag."),
+                    None => "No review has tags yet. `rb tag 12 jira:SYNC-412` adds one.".to_string(),
+                });
+            } else {
+                for ((k, _), (v, n)) in &counts {
+                    let what = if key.is_some() {
+                        v.clone()
+                    } else {
+                        rb_query::tag_word(k, v)
+                    };
+                    say(format!(
+                        "  {what}  {}",
+                        if *n == 1 {
+                            "1 review".to_string()
+                        } else {
+                            format!("{n} reviews")
+                        }
+                    ));
+                }
+            }
+        }
+        Command::Kind { review, kind } => {
+            let i = state.find(&review)?;
+            let kind = match rb_query::Kind::from_word(&kind) {
+                Some(rb_query::Kind::Own) => store::ReviewKind::Own,
+                Some(rb_query::Kind::External) => store::ReviewKind::External,
+                None => return Err(Error::new(format!("{kind} isn't a list: say self or external."))),
+            };
+            state.reviews[i].kind = Some(kind);
+            store.save(&state)?;
+            say(format!(
+                "#{} is in {} now.",
+                state.reviews[i].number,
+                if kind == store::ReviewKind::Own {
+                    "Self reviews"
+                } else {
+                    "External reviews"
+                }
+            ));
+        }
+        Command::Archive { reviews, undo } => {
+            let mut done = Vec::new();
+            for name in &reviews {
+                let i = state.find(name)?;
+                lists::archive(&mut state, i, !undo);
+                done.push(format!("#{}", state.reviews[i].number));
+            }
+            store.save(&state)?;
+            say(format!(
+                "{} {}.",
+                if undo { "Brought back" } else { "Archived" },
+                done.join(", ")
+            ));
+        }
+        Command::Close { review, reopen } => {
+            let i = state.find(&review)?;
+            let who = comments::default_author(&state.reviews[i]);
+            let said = lists::close(&mut state, i, &who, reopen)?;
+            store.save(&state)?;
+            say(said);
+        }
+        Command::Post {
+            review,
+            body,
+            approve,
+            request_changes,
+        } => {
+            let i = state.find(&review)?;
+            let body = match body {
+                Some(text) => words(vec![text])?,
+                None => String::new(),
+            };
+            let event = if approve {
+                "APPROVE"
+            } else if request_changes {
+                "REQUEST_CHANGES"
+            } else {
+                "COMMENT"
+            };
+            let posted = lists::post(&mut state, i, &body, event)?;
+            store.save(&state)?;
+            if json {
+                say(pretty(&posted));
+            } else {
+                let what = match event {
+                    "APPROVE" => "an approving review",
+                    "REQUEST_CHANGES" => "a review asking for changes",
+                    _ => "a review",
+                };
+                say(format!(
+                    "Posted {what} with {} to {}#{}.{}",
+                    if posted["comments"] == 1 {
+                        "1 comment".to_string()
+                    } else {
+                        format!("{} comments", posted["comments"])
+                    },
+                    posted["repo"].as_str().unwrap_or_default(),
+                    posted["pr"],
+                    match posted["in_summary"].as_u64() {
+                        Some(n) if n > 0 => format!(" {n} on lines outside the diff went in the summary."),
+                        _ => String::new(),
+                    }
+                ));
+            }
+        }
+        Command::Stack { action } => match action {
+            StackAction::View { review } => {
+                let i = state.find(&review)?;
+                let Some(stack) = lists::stack(&state, i) else {
+                    say(format!("#{} isn't in a stack.", state.reviews[i].number));
+                    return Ok(());
+                };
+                if json {
+                    say(pretty(&stack));
+                } else {
+                    let here_at = stack["position"].as_u64().unwrap_or(0);
+                    for layer in stack["layers"].as_array().into_iter().flatten().rev() {
+                        let at = layer["position"].as_u64().unwrap_or(0);
+                        let number = layer["review"]
+                            .as_u64()
+                            .map(|n| format!("#{n}"))
+                            .unwrap_or_else(|| "  ".into());
+                        let github = layer["pr"].as_u64().map(|n| format!("  PR {n}")).unwrap_or_default();
+                        let status = match (layer["decision"].as_str(), layer["pending"].as_u64()) {
+                            (_, Some(n)) if n > 0 => format!("{n} pending"),
+                            (Some("APPROVED"), _) => "Approved".into(),
+                            (Some("CHANGES_REQUESTED"), _) => "Changes requested".into(),
+                            (Some(_), _) => "Review required".into(),
+                            _ => String::new(),
+                        };
+                        say(format!(
+                            "{} {at}  {number:<4} {}{github}  {status}",
+                            if at == here_at { ">" } else { " " },
+                            layer["title"].as_str().unwrap_or_default(),
+                        ));
+                    }
+                    say(format!("      {}", stack["trunk"].as_str().unwrap_or_default()));
+                }
+            }
+            StackAction::Rebase { review } => {
+                let i = state.find(&review)?;
+                let out = lists::stack_action(&state, i, false)?;
+                say(format!(
+                    "Rebased and pushed #{}'s stack.\n{}",
+                    state.reviews[i].number,
+                    out.trim()
+                ));
+            }
+            StackAction::Merge { review } => {
+                let i = state.find(&review)?;
+                let out = lists::stack_action(&state, i, true)?;
+                say(format!(
+                    "Merged #{}'s stack up to it.\n{}",
+                    state.reviews[i].number,
+                    out.trim()
+                ));
+            }
+        },
+        Command::Ls { filter, session } => {
+            let query = filter.join(" ");
+            let kept = lists::filter(&state, &query);
             let mut rows = Vec::new();
-            for review in state
+            for (i, review) in state
                 .reviews
                 .iter()
-                .filter(|r| session.as_deref().is_none_or(|s| sessions::touched(r, s)))
+                .enumerate()
+                .filter(|(i, _)| kept.contains(i))
+                .filter(|(_, r)| session.as_deref().is_none_or(|s| sessions::touched(r, s)))
             {
                 let open = review::changes(review)
                     .map(|c| c.iter().filter(|c| !c.seen).count())
                     .ok();
-                rows.push((review, open));
+                rows.push((i, review, open));
             }
             if json {
                 let list: Vec<_> = rows
                     .iter()
-                    .map(|(review, open)| {
+                    .map(|(i, review, open)| {
                         let mut about = review::about(review);
+                        lists::describe(&state, *i, &mut about);
                         about["open"] = json!(open);
                         about
                     })
                     .collect();
                 say(pretty(&json!({ "reviews": list })));
+            } else if rows.is_empty() && !query.trim().is_empty() {
+                say(format!("No reviews match {query}."));
             } else if rows.is_empty() {
                 say("No reviews. `rb pr owner/repo#12` checks a pull request out; `rb submit` opens one from this branch.".into());
             } else {
-                for (review, open) in rows {
+                for (_, review, open) in rows {
                     let title = review.title.as_deref().map(|t| format!("  {t}")).unwrap_or_default();
                     let open = open.map_or("gone".to_string(), files);
+                    let mut marks = vec![match review.kind() {
+                        store::ReviewKind::Own => "self".to_string(),
+                        store::ReviewKind::External => "external".to_string(),
+                    }];
+                    if review.status() != rb_query::Status::Open {
+                        marks.push(review.status().word().to_string());
+                    }
+                    if review.pending() > 0 {
+                        marks.push(format!("{} pending", review.pending()));
+                    }
+                    marks.extend(review.tags.iter().map(|t| rb_query::tag_word(&t.key, &t.value)));
                     say(format!(
-                        "#{} {}{title}\n  {} to review, in {}",
+                        "#{} {}{title}\n  {}\n  {} to review, in {}",
                         review.number,
                         review.name,
+                        marks.join("  "),
                         open,
                         review.path.display()
                     ));
@@ -1260,6 +1713,11 @@ fn plural_comments(n: usize) -> String {
     } else {
         format!("{n} comments")
     }
+}
+
+/// Where a pull request sits in its stack, from 1 at the bottom.
+fn layer_position(stack: &store::Stack, pr: u64) -> usize {
+    stack.layers.iter().position(|l| l.pr == pr).map_or(0, |p| p + 1)
 }
 
 fn files(n: usize) -> String {

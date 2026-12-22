@@ -12,6 +12,7 @@ publish = false
 name = "rb_app"
 
 [dependencies]
+rb-query.workspace = true
 gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
 # Its fonts, icons, syntax colours and markdown, so the two apps look alike.
 kb-app.workspace = true

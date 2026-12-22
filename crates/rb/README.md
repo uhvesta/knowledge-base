@@ -86,8 +86,20 @@ rb pr https://github.com/owner/repo/pull/12 --code   # and open VS Code
 rb submit -t "Retry failed copies" -b -   # open your branch as a pull request in rb
 rb ls                         # every review, with rb's number for it: #1, #2, ...
 cd "$(rb path 7)"             # review 7; owner/repo#12 is GitHub's pull request 12
-rb link 7                     # http://localhost:7420/pull/7
+rb link 7                     # http://localhost:7420/owner/repo/pull/7
 rb link 7 --file src/sync.rs --line 9   # .../pull/7/files#src/sync.rs:9
+rb link --filter "is:external jira:SYNC-412"   # a link to a filtered list
+
+rb ls is:external jira:SYNC-412   # filter as rb web's search bar does
+rb tag 7 jira:SYNC-412        # tag a review; rb tag 7 --rm jira: takes it off
+rb tags jira                  # each jira value in use, with how many reviews
+rb kind 7 self                # move it between Self reviews and External reviews
+rb post 7 -b "Looks close." --approve   # post its pending comments to GitHub
+rb close 7                    # close it; a GitHub pull request closes there too
+rb archive 7                  # put it away in rb only; --undo brings it back
+rb stack view 7               # the stack it's in
+rb stack rebase 7             # your own stack: gh stack rebase and push
+rb stack merge 7              # your own stack: merge up to 7 with gh stack
 
 rb status                     # what's left to review, in the folder you're in
 rb clear src/                 # mark a folder's files as seen
@@ -118,10 +130,34 @@ rb web --classic              # the earlier page, built on Monaco
 rb web --full                 # the whole of VS Code with the rb extension, at localhost:7421
 ```
 
-`rb pr` asks GitHub for the pull request's title and base branch, with a
-token from `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token` when there is one.
-Without one it compares with the repository's default branch; `--base`
-names another. It clones over HTTPS unless you're in a checkout of the
+rb reaches GitHub only through the GitHub CLI, `gh`, on your PATH and signed
+in as you (`gh auth login`). `rb pr` asks it for the pull request's title,
+base branch and the stack it's in, and checks the other pull requests in
+the stack out too (`--no-stack` leaves them). Without gh it compares with
+the repository's default branch; `--base` names another. Posting, closing
+and `rb stack rebase`/`merge` need gh, and the last two the `gh stack`
+extension: `gh extension install github/gh-stack` (gh 2.90 or later). Stacks
+show without it, worked out from each pull request's base branch.
+
+### Self reviews and external reviews
+
+`rb pr` puts a pull request in External reviews: one someone asked you to
+review. `rb submit` and `rb local` go in Self reviews. `--self` or
+`--external` on either, or `rb kind`, moves one. Comments on an external
+review are pending, in rb only, until `rb post` or rb web's Finish your
+review posts them to the pull request as you; a comment on a line outside
+the diff goes in the review's summary, since GitHub takes comments only on
+lines in it.
+
+Tags are any `key:value`, such as `jira:SYNC-412` or `kb:"Rate limiting"`;
+keys and values ignore case, so `Jira:sync-412` is the same tag. Filters
+read like GitHub's search: `is:open`, `is:closed`, `is:archived`,
+`is:self`, `is:external`, `is:pending`, `repo:owner/name`, `number:7,8`,
+`author:`, `session:`, a tag, a bare word, and `-` before any to leave it
+out. rb web's addresses carry them: `/pulls?q=is:open+jira:SYNC-412` for
+every repository, `/owner/repo/pulls` for one, `/owner/repo/pull/7` for a
+review; a folder with no GitHub remote is `local/<folder>`, and `/pull/7`
+still works. It clones over HTTPS unless you're in a checkout of the
 repository, when it uses that checkout's `origin`; `--remote` names any
 other address, such as an SSH one. Every git step is your own `git`, with
 your credentials.

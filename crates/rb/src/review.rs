@@ -61,6 +61,8 @@ pub struct Wanted {
     pub base: Option<String>,
     pub kb: Option<String>,
     pub show_deleted: bool,
+    /// Which list it goes in; external unless said.
+    pub kind: Option<crate::store::ReviewKind>,
 }
 
 /// Checks a pull request out in its own worktree, or brings an existing
@@ -139,6 +141,16 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
     }
 
     let kb_before = existing.and_then(|i| state.reviews[i].kb.clone());
+    let stack = info.as_ref().and_then(|i| github::stack(&repo, &i.head, &i.base));
+    let closed = info
+        .as_ref()
+        .filter(|i| i.state == "closed")
+        .map(|i| crate::store::Closed {
+            at: crate::store::now(),
+            by: "GitHub".into(),
+            github: true,
+            merged: i.merged,
+        });
     let mut review = Review {
         name: name.clone(),
         number: 0,
@@ -164,9 +176,17 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
         context: Vec::new(),
         opened_meta: None,
         pushes: Vec::new(),
+        kind: wanted.kind,
+        stack,
+        closed: closed.clone(),
+        ..Review::default()
     };
     let i = match existing {
         Some(i) => {
+            // GitHub says whether it's closed; open again there, it's open here.
+            if info.is_some() && closed.is_none() && state.reviews[i].closed.as_ref().is_some_and(|c| c.github) {
+                state.reviews[i].closed = None;
+            }
             review.seen = std::mem::take(&mut state.reviews[i].seen);
             review.number = state.reviews[i].number;
             review.opened_by = review.opened_by.take().or(state.reviews[i].opened_by.take());
@@ -175,6 +195,7 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
             review.context = std::mem::take(&mut state.reviews[i].context);
             review.opened_meta = state.reviews[i].opened_meta.take();
             review.pushes = std::mem::take(&mut state.reviews[i].pushes);
+            keep_marks(&state.reviews[i], &mut review);
             state.reviews[i] = review;
             i
         }
@@ -211,6 +232,22 @@ pub fn checkout(store: &Store, state: &mut State, wanted: Wanted) -> Result<usiz
         }
     }
     Ok(i)
+}
+
+/// What rb keeps about a review across a refresh, which the refresh
+/// itself doesn't know: its list, tags, and whether it's put away.
+fn keep_marks(old: &Review, new: &mut Review) {
+    new.kind = new.kind.or(old.kind);
+    if new.tags.is_empty() {
+        new.tags = old.tags.clone();
+    }
+    new.archived = new.archived.or(old.archived);
+    if new.closed.is_none() {
+        new.closed = old.closed.clone();
+    }
+    if new.stack.is_none() {
+        new.stack = old.stack.clone();
+    }
 }
 
 /// A branch a remote computer pushed and sent with `rb submit`: where its
@@ -373,10 +410,12 @@ pub fn branch(store: &Store, state: &mut State, wanted: Branch) -> Result<usize,
         context: Vec::new(),
         opened_meta: None,
         pushes: Vec::new(),
+        ..Review::default()
     };
     let i = match existing {
         Some(i) => {
             let old = std::mem::replace(&mut state.reviews[i], review);
+            keep_marks(&old, &mut state.reviews[i]);
             let r = &mut state.reviews[i];
             r.number = old.number;
             r.opened_by = old.opened_by;
@@ -456,6 +495,7 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
         context: Vec::new(),
         opened_meta: None,
         pushes: Vec::new(),
+        ..Review::default()
     };
     let i = match state.reviews.iter().position(|r| canonical(&r.path) == root) {
         Some(i) => {
@@ -477,6 +517,11 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
                 opened_by: state.reviews[i].opened_by.clone(),
                 opened_at: state.reviews[i].opened_at,
                 title: state.reviews[i].title.clone(),
+                kind: state.reviews[i].kind,
+                tags: std::mem::take(&mut state.reviews[i].tags),
+                archived: state.reviews[i].archived,
+                closed: state.reviews[i].closed.take(),
+                stack: state.reviews[i].stack.take(),
                 ..review
             };
             i
@@ -606,7 +651,7 @@ pub fn about_at(review: &Review, merge_base: Option<&str>) -> Value {
     json!({
         "name": review.name,
         "number": review.number,
-        "link": link(review.number, None),
+        "link": link_for(review, None),
         "opened_by": review.opened_by,
         "opened_at": review.opened_at,
         "path": review.path,
@@ -713,16 +758,33 @@ pub fn line_counts(review: &Review, merge_base: &str, changes: &[Change]) -> BTr
 /// `http://localhost:7420/pull/7`, `.../pull/7/files#src/sync.rs:9`. The
 /// port is rb web's own, so links stay good from one run to the next;
 /// `RB_WEB_URL` names another address, such as one forwarded over SSH.
-pub fn link(number: u64, file: Option<(&str, Option<u32>)>) -> String {
+/// A review's link with its repository in it, as
+/// `http://localhost:7420/acme/api/pull/12`.
+pub fn link_for(review: &Review, file: Option<(&str, Option<u32>)>) -> String {
+    page(&format!("/{}/pull/{}", review.slug(), review.number), file)
+}
+
+/// A list's link: every repository's reviews, or one's, with a filter.
+pub fn list_link(repo: Option<&str>, query: &str) -> String {
+    format!("{}{}", web_base(), rb_query::list_address(repo, query))
+}
+
+/// Where rb web is, as the person opens it: `RB_WEB_URL`, or
+/// localhost at rb web's port.
+fn web_base() -> String {
     let base = std::env::var("RB_WEB_URL")
         .ok()
         .filter(|u| !u.trim().is_empty())
         .unwrap_or_else(|| format!("http://localhost:{}", crate::web::DEFAULT_PORT));
-    let base = base.trim_end_matches('/');
+    base.trim_end_matches('/').to_string()
+}
+
+fn page(path: &str, file: Option<(&str, Option<u32>)>) -> String {
+    let base = web_base();
     match file {
-        None => format!("{base}/pull/{number}"),
-        Some((path, None)) => format!("{base}/pull/{number}/files#{path}"),
-        Some((path, Some(line))) => format!("{base}/pull/{number}/files#{path}:{line}"),
+        None => format!("{base}{path}"),
+        Some((file, None)) => format!("{base}{path}/files#{file}"),
+        Some((file, Some(line))) => format!("{base}{path}/files#{file}:{line}"),
     }
 }
 

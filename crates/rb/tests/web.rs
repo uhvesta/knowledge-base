@@ -489,7 +489,7 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
     assert_eq!(review["commits"].as_array().unwrap().len(), 1);
     assert_eq!(review["commits"][0]["subject"], "feature");
     assert_eq!(review["review"]["number"], 1);
-    assert_eq!(review["review"]["link"], "http://localhost:7420/pull/1");
+    assert_eq!(review["review"]["link"], "http://localhost:7420/local/widgets/pull/1");
     // A review's address opens the page, which reads where it is.
     let (status, _, page) = server.request("GET", "/pull/1/files", None, &[]);
     assert_eq!(status, 200);

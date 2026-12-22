@@ -157,6 +157,25 @@ pub(crate) fn answer(result: Result<Value, Error>) -> Value {
     }
 }
 
+fn strings(args: &Value, key: &str) -> Vec<String> {
+    match args.get(key) {
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(String::from).collect(),
+        Some(Value::String(one)) => vec![one.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn kind_arg(args: &Value) -> Result<Option<crate::store::ReviewKind>, Error> {
+    match text(args, "kind").as_deref() {
+        None => Ok(None),
+        Some(word) => match rb_query::Kind::from_word(word) {
+            Some(rb_query::Kind::Own) => Ok(Some(crate::store::ReviewKind::Own)),
+            Some(rb_query::Kind::External) => Ok(Some(crate::store::ReviewKind::External)),
+            None => Err(Error::new(format!("kind is self or external, not {word}."))),
+        },
+    }
+}
+
 fn text(args: &Value, key: &str) -> Option<String> {
     match args.get(key) {
         Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
@@ -189,8 +208,13 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                 base: text(args, "base"),
                 kb: text(args, "kb"),
                 show_deleted: args.get("show_deleted").and_then(Value::as_bool).unwrap_or(true),
+                kind: kind_arg(args)?,
             };
             let i = review::checkout(&store, &mut state, wanted)?;
+            let tags = strings(args, "tags");
+            if !tags.is_empty() {
+                crate::lists::tag(&mut state, i, &tags, &[], &author(), meta(args)?)?;
+            }
             store.save(&state)?;
             let changes = review::changes(&state.reviews[i])?;
             Ok(review::status_json(&state.reviews[i], &changes, false))
@@ -231,30 +255,94 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                 .map(|b| review::commits(review, &b).into_iter().map(|c| c.sha).collect())
                 .unwrap_or_default();
             crate::sessions::record_submit(review, &who, meta(args)?, &commits);
+            if let Some(kind) = kind_arg(args)? {
+                review.kind = Some(kind);
+            }
+            let tags = strings(args, "tags");
+            if !tags.is_empty() {
+                crate::lists::tag(&mut state, i, &tags, &[], &who, meta(args)?)?;
+            }
             store.save(&state)?;
             let changes = review::changes(&state.reviews[i])?;
             Ok(review::status_json(&state.reviews[i], &changes, false))
         }
         "review_link" => {
+            let several: Vec<String> = match args.get("reviews") {
+                Some(Value::Array(list)) => list
+                    .iter()
+                    .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let filter = text(args, "filter");
+            let repo = text(args, "repo");
+            if filter.is_some() || !several.is_empty() || (repo.is_some() && text(args, "review").is_none()) {
+                let mut query = filter.unwrap_or_default();
+                if !several.is_empty() {
+                    let numbers: Vec<String> = several
+                        .iter()
+                        .map(|r| state.find(r).map(|i| state.reviews[i].number.to_string()))
+                        .collect::<Result<_, _>>()?;
+                    query = format!("number:{} {query}", numbers.join(","));
+                }
+                if rb_query::Query::parse(&query).status().is_none() {
+                    query = format!("is:open {query}");
+                }
+                let query = rb_query::Query::parse(&query).to_string();
+                let count = crate::lists::filter(&state, &query)
+                    .into_iter()
+                    .filter(|i| {
+                        repo.as_deref()
+                            .is_none_or(|r| state.reviews[*i].slug().eq_ignore_ascii_case(r))
+                    })
+                    .count();
+                return Ok(
+                    json!({ "link": review::list_link(repo.as_deref(), &query), "filter": query, "repo": repo, "reviews": count }),
+                );
+            }
             let i = state.find(&need(args, "review")?)?;
             let r = &state.reviews[i];
             let path = text(args, "path");
             let line = args.get("line").and_then(Value::as_u64).map(|l| l as u32);
             Ok(
-                json!({ "review": r.name, "number": r.number, "link": review::link(r.number, path.as_deref().map(|p| (p, line))) }),
+                json!({ "review": r.name, "number": r.number, "link": review::link_for(r, path.as_deref().map(|p| (p, line))) }),
             )
         }
         "list_reviews" => {
-            let list: Vec<Value> = state
-                .reviews
+            let query = text(args, "filter").unwrap_or_default();
+            let kept = crate::lists::filter(&state, &query);
+            let list: Vec<Value> = kept
                 .iter()
-                .map(|r| {
+                .map(|i| {
+                    let r = &state.reviews[*i];
                     let mut about = review::about(r);
+                    crate::lists::describe(&state, *i, &mut about);
                     about["open"] = json!(review::changes(r).ok().map(|c| c.iter().filter(|c| !c.seen).count()));
                     about
                 })
                 .collect();
             Ok(json!({ "reviews": list }))
+        }
+        "tag_review" => {
+            let i = state.find(&need(args, "review")?)?;
+            let add = strings(args, "tags");
+            let remove = strings(args, "remove");
+            if add.is_empty() && remove.is_empty() {
+                return Err(Error::new(
+                    "Give tags to add, or remove to take some off, as key:value.",
+                ));
+            }
+            let who = text(args, "author").unwrap_or_else(author);
+            let tags = crate::lists::tag(&mut state, i, &add, &remove, &who, meta(args)?)?;
+            store.save(&state)?;
+            Ok(json!({ "review": state.reviews[i].name, "number": state.reviews[i].number, "tags": tags }))
+        }
+        "archive_review" => {
+            let i = state.find(&need(args, "review")?)?;
+            let undo = args.get("undo").and_then(Value::as_bool).unwrap_or(false);
+            crate::lists::archive(&mut state, i, !undo);
+            store.save(&state)?;
+            Ok(json!({ "review": state.reviews[i].name, "number": state.reviews[i].number, "archived": !undo }))
         }
         "review_status" => {
             let i = state.find(&need(args, "review")?)?;
@@ -440,6 +528,9 @@ fn tools() -> Value {
         },
         "additionalProperties": { "type": "string" }
     });
+    let filter_help = "Filter words, as rb web's search bar takes them: is:open, is:closed, is:archived, is:self, is:external, is:pending, repo:owner/name, number:11,12, session:ID, a tag as key:value such as jira:SYNC-412, or a bare word. Keys and values ignore case.";
+    let kind_schema = json!({ "type": "string", "enum": ["self", "external"], "description": "Which list it goes in: self for the person's own change, external for one someone asked them to review. A pull request checked out is external, and a submitted change self, unless said." });
+    let tags_schema = json!({ "type": "array", "items": { "type": "string" }, "description": "Tags as key:value, such as jira:SYNC-412." });
     let review = json!({ "type": "string", "description": "The review: rb's number for it (7 or #7, as in its link localhost:7420/pull/7), owner/repo#12 for a GitHub pull request, a local review's name, or a path in its folder." });
     json!([
         {
@@ -452,7 +543,9 @@ fn tools() -> Value {
                 "remote": { "type": "string", "description": "Clone from this address instead of GitHub's HTTPS one." },
                 "base": { "type": "string", "description": "Compare with this branch instead of the one it merges into." },
                 "kb": { "type": "string", "description": "A Knowledge Base note to attach the pull request to, when kb is installed." },
-                "show_deleted": { "type": "boolean", "description": "Write deleted files back read-only so editors show them. Default true." }
+                "show_deleted": { "type": "boolean", "description": "Write deleted files back read-only so editors show them. Default true." },
+                "kind": kind_schema,
+                "tags": tags_schema
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
         },
@@ -476,27 +569,57 @@ fn tools() -> Value {
                 "body": { "type": "string", "description": "The description, in Markdown: what changed and why, and anything to look at closely." },
                 "base": { "type": "string", "description": "The branch it would merge into. Default: origin's default branch." },
                 "author": { "type": "string", "description": "Who's opening it, such as Claude." },
+                "kind": kind_schema,
+                "tags": tags_schema,
                 "meta": meta
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
         },
         {
             "name": "review_link",
-            "title": "Link to a review",
-            "description": "The link that opens a review in rb web, or one file of it at a line, for you to give the person whenever you mention the review or a comment.",
-            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+            "title": "Link to a review or a list",
+            "description": "The link that opens a review in rb web, or one file of it at a line, for you to give the person whenever you mention the review or a comment. With reviews (several) or filter, one link to a list of them, such as every review you just added: give that link to the person so they can see them together.",
+            "inputSchema": { "type": "object", "properties": {
                 "review": review,
                 "path": { "type": "string", "description": "A file in the review, relative to its folder." },
-                "line": { "type": "integer", "description": "A line in that file." }
+                "line": { "type": "integer", "description": "A line in that file." },
+                "reviews": { "type": "array", "items": { "type": "string" }, "description": "Several reviews, for one link to a list of them." },
+                "filter": { "type": "string", "description": filter_help },
+                "repo": { "type": "string", "description": "Keep the list to one repository: owner/name, or local/folder." }
             }},
             "annotations": { "readOnlyHint": true }
         },
         {
             "name": "list_reviews",
             "title": "List reviews",
-            "description": "Every review with its folder and how many files are left to review.",
-            "inputSchema": { "type": "object", "properties": {} },
+            "description": "Reviews with their folder, list (self or external), tags, stack and how many files are left to review: every one, or those a filter keeps.",
+            "inputSchema": { "type": "object", "properties": {
+                "filter": { "type": "string", "description": filter_help }
+            }},
             "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "tag_review",
+            "title": "Tag a review",
+            "description": "Add tags to a review as key:value, such as jira:SYNC-412 or kb:Rate limiting, or take them off with remove. Use them to say what the review is about, so the person can filter by ticket, note or anything else. Keys and values ignore case, and a tag it has already isn't added again. Pass meta with your session id, so the person sees which session added it.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review,
+                "tags": { "type": "array", "items": { "type": "string" }, "description": "Tags to add, as key:value." },
+                "remove": { "type": "array", "items": { "type": "string" }, "description": "Tags to take off, as key:value; key: alone takes every one with that key." },
+                "author": { "type": "string", "description": "Who's tagging, such as Claude." },
+                "meta": meta
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+        },
+        {
+            "name": "archive_review",
+            "title": "Archive a review",
+            "description": "Put a review away in rb's Archived, or bring it back with undo. Nothing changes on GitHub.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review,
+                "undo": { "type": "boolean", "description": "Bring it back instead." }
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
         },
         {
             "name": "review_status",

@@ -995,6 +995,49 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                 crate::context::remove(state, i, id)?;
                 Ok(json!({ "id": id }))
             }),
+            ("POST", "/api/tag") => change(shared, &body, |state, i| {
+                let who = author(state, i);
+                let tags = crate::lists::tag(state, i, &strings(&body["add"]), &strings(&body["remove"]), &who, None)?;
+                Ok(json!({ "tags": tags }))
+            }),
+            ("POST", "/api/kind") => change(shared, &body, |state, i| {
+                let kind = match body["kind"].as_str().and_then(rb_query::Kind::from_word) {
+                    Some(rb_query::Kind::Own) => crate::store::ReviewKind::Own,
+                    Some(rb_query::Kind::External) => crate::store::ReviewKind::External,
+                    None => return Err(Error::new("kind is self or external.")),
+                };
+                state.reviews[i].kind = Some(kind);
+                Ok(json!({ "kind": kind }))
+            }),
+            ("POST", "/api/archive") => change(shared, &body, |state, i| {
+                let on = !body["undo"].as_bool().unwrap_or(false);
+                crate::lists::archive(state, i, on);
+                Ok(json!({ "archived": on }))
+            }),
+            // These act on GitHub as the person, through gh; the page asks
+            // first.
+            ("POST", "/api/close") => change(shared, &body, |state, i| {
+                let who = author(state, i);
+                let said = crate::lists::close(state, i, &who, body["reopen"].as_bool().unwrap_or(false))?;
+                Ok(json!({ "said": said }))
+            }),
+            ("POST", "/api/post") => change(shared, &body, |state, i| {
+                crate::lists::post(
+                    state,
+                    i,
+                    body["body"].as_str().unwrap_or_default(),
+                    body["event"].as_str().unwrap_or("COMMENT"),
+                )
+            }),
+            ("POST", "/api/stack") => change(shared, &body, |state, i| {
+                let merge = match body["action"].as_str() {
+                    Some("merge") => true,
+                    Some("rebase") => false,
+                    _ => return Err(Error::new("action is rebase or merge.")),
+                };
+                let out = crate::lists::stack_action(state, i, merge)?;
+                Ok(json!({ "said": out.trim() }))
+            }),
             (_, _) if !get && !matches!(request.method.as_str(), "POST") => {
                 Ok(Response::error(405, "rb web takes GET and POST."))
             }
@@ -1123,10 +1166,12 @@ fn reviews(shared: &Shared) -> Result<Response, Error> {
         state
             .reviews
             .iter()
+            .enumerate()
             .zip(jobs)
-            .map(|(r, job)| {
+            .map(|((i, r), job)| {
                 let snapshot = job.join().ok().flatten();
                 let mut about = review::about_at(r, snapshot.as_ref().map(|s| s.base.as_str()));
+                crate::lists::describe(&state, i, &mut about);
                 about["open"] = json!(snapshot.map(|s| s.changes.iter().filter(|c| !c.seen).count()));
                 about["comments"] = json!(r.comments.iter().filter(|c| !c.resolved).count());
                 about["new"] = json!(comments::new_count(r));
@@ -1143,11 +1188,14 @@ fn reviews(shared: &Shared) -> Result<Response, Error> {
 
 fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
     let state = shared.store().load()?;
-    let review = &state.reviews[index(&state, name)?];
+    let i = index(&state, name)?;
+    let review = &state.reviews[i];
     let snapshot = snapshot(shared, review)?;
     let counts = review::line_counts(review, &snapshot.base, &snapshot.changes);
+    let mut about = review::about_at(review, Some(&snapshot.base));
+    crate::lists::describe(&state, i, &mut about);
     Ok(Response::json(&json!({
-        "review": review::about_at(review, Some(&snapshot.base)),
+        "review": about,
         // With each file's hash, so the page keeps what it's read of a file
         // until that changes, and its lines added and removed.
         "files": snapshot.changes.iter().map(|c| {

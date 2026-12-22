@@ -141,6 +141,13 @@ pub fn routed(command: &Command) -> bool {
             | Command::Untag { .. }
             | Command::Ls { .. }
             | Command::Rm { .. }
+            | Command::Tag { .. }
+            | Command::Tags { .. }
+            | Command::Kind { .. }
+            | Command::Archive { .. }
+            | Command::Close { .. }
+            | Command::Post { .. }
+            | Command::Stack { .. }
     )
 }
 

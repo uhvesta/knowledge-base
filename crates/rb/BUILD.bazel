@@ -38,6 +38,7 @@ rust_binary(
         ":build_script",
         "//crates/agent-setup",
         "//crates/host-link",
+        "//crates/rb-query",
     ],
 )
 

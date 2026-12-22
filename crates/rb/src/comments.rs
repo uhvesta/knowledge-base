@@ -88,6 +88,7 @@ pub fn add(state: &mut State, i: usize, new: New) -> Result<u64, Error> {
         verdict: None,
         acked: None,
         meta: new.meta,
+        posted: None,
     });
     Ok(id)
 }
@@ -487,6 +488,7 @@ mod tests {
             verdict: None,
             acked: None,
             meta: None,
+            posted: None,
         }
     }
 

@@ -25,8 +25,14 @@ export RB_AGENT_SESSION="<your session id>"   # first, once: tags what you do be
 rb --json submit --title "Retry failed copies" --body - --as "<your name>"  # open your branch for review; description from stdin
 rb --json pr 12                         # in a checkout of the repository
 rb --json pr owner/repo#12              # anywhere; or the pull request's address
-rb link                                 # the review's link in rb web, like http://localhost:7420/pull/7
+rb --json pr owner/repo#12 --tag jira:SYNC-412   # a review someone asked for goes in External reviews, tagged
+rb link                                 # the review's link in rb web, like http://localhost:7420/owner/repo/pull/7
 rb link 7 --file src/sync.rs --line 9   # a link to one line of one file
+rb link 7 8 9                           # one link to a list of several reviews
+rb link --filter "is:external jira:SYNC-412"   # one link to every review a filter keeps
+rb tag 7 jira:SYNC-412 kb:"Rate limiting"   # tag a review: any key:value; case doesn't matter
+rb --json ls is:external jira:SYNC-412  # reviews a filter keeps, as rb web's search bar takes it
+rb stack view 7                         # the stack a review is in, bottom to top
 rb --json local                         # the repository you're in, against its default branch
 rb --json local --base release/1.2
 rb --json status                        # changed files not yet seen, in the review you're in
@@ -55,7 +61,22 @@ rb comment path/to/file:42 --self-review --as "<your name>" Text  # a self-revie
 Every review has rb's own number, shown by `rb ls`: `7` and `#7` name review
 7 in any command, and `owner/repo#12` names GitHub's pull request 12. When you
 tell the user about a review, a file or a comment, give them its `rb link`, so
-one click opens it in rb web.
+one click opens it in rb web. When you add or touch several reviews, hand
+the user one `rb link 7 8 9` or `rb link --filter ...` for all of them.
+
+## Self reviews and external reviews
+
+rb keeps two lists. Self reviews are the user's own changes (`rb submit`,
+`rb local`); external reviews are pull requests someone asked them to review
+(`rb pr`). `--self` or `--external` puts a review in the other one. On an
+external review your comments stay pending in rb until the user posts them to
+GitHub themselves: never post, close, rebase or merge for them.
+
+Tag reviews with what they're about, such as `jira:SYNC-412` or `kb:<note
+name>`, so the user can filter by it; pass your session so they see who
+tagged it. Filters: `is:open`, `is:closed`, `is:archived`, `is:self`,
+`is:external`, `is:pending`, `repo:owner/name`, `number:7,8`, `session:ID`,
+any `key:value` tag, or a bare word.
 
 ## Tag your work (strongly encouraged)
 
