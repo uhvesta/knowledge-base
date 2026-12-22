@@ -107,6 +107,9 @@ impl Server {
         if crate::memory::is_on() {
             instructions.push_str(crate::memory::INSTRUCTIONS);
         }
+        if crate::history::is_on() {
+            instructions.push_str(crate::history::INSTRUCTIONS);
+        }
         json!({
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": false } },
@@ -413,6 +416,7 @@ pub(crate) fn run_tool(vault: &Vault, name: &str, args: &Value) -> Result<Value,
             ops::apply(vault, op)?
         }
         "recall" => crate::memory::recall_tool(vault, args)?,
+        "past_sessions" => crate::history::tool(vault, args)?,
         "remember" => crate::memory::remember_tool(vault, args)?,
         other => return Err(bad(format!("There's no tool called {other}."))),
     })
@@ -498,10 +502,13 @@ fn update(vault: &Vault, args: &Value) -> Result<Value, CliError> {
 /// The tools an agent sees: memory's only while it's on.
 fn listed() -> Value {
     let mut tools = tools();
-    if let Value::Array(tools) = &mut tools
-        && crate::memory::is_on()
-    {
-        tools.extend(crate::memory::tools());
+    if let Value::Array(tools) = &mut tools {
+        if crate::memory::is_on() {
+            tools.extend(crate::memory::tools());
+        }
+        if crate::history::is_on() {
+            tools.extend(crate::history::tools());
+        }
     }
     tools
 }

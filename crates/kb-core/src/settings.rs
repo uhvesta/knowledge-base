@@ -124,7 +124,7 @@ impl Settings {
             Ok(())
         } else {
             Err(Error::Refused(
-                "history is off on this computer. `kb history on` turns it on.".into(),
+                "history is off on this computer. `kb memory on history` turns it on.".into(),
             ))
         }
     }

@@ -4,7 +4,7 @@ use jiff::civil::{Date, Weekday};
 use jiff::{ToSpan, Unit};
 
 /// The first and last day a question is about.
-pub(super) type Days = (Date, Date);
+pub type Days = (Date, Date);
 
 const MONTHS: [&str; 12] = [
     "january",
@@ -21,9 +21,19 @@ const MONTHS: [&str; 12] = [
     "december",
 ];
 
+/// The days a text says and nothing else: `dec 19`, `last week`, or
+/// `2026-12-01..2026-12-19`.
+pub fn days(text: &str, today: Date) -> Option<Days> {
+    if let Some((from, to)) = text.split_once("..") {
+        return Some((from.trim().parse().ok()?, to.trim().parse().ok()?));
+    }
+    let (days, rest) = take(text, today);
+    days.filter(|_| rest.is_empty())
+}
+
 /// Takes the days a text names out of it. What's left is the rest of its
 /// words. Days are in the past, so `dec 19` in January is last year's.
-pub(super) fn take(text: &str, today: Date) -> (Option<Days>, String) {
+pub fn take(text: &str, today: Date) -> (Option<Days>, String) {
     let words: Vec<&str> = text.split_whitespace().collect();
     let bare: Vec<String> = words
         .iter()

@@ -100,7 +100,7 @@ fn keeps_what_happened_and_nothing_else() {
     );
     assert_eq!(r.files, [".github/workflows/ci.yml"]);
     assert_eq!(r.tickets, ["SYNC-412", "SYNC-9"]);
-    assert_eq!(r.topics, ["infra", "ci", "bazel"]);
+    assert_eq!(r.topics, ["infra", "ci", "bazel", "tests"]);
     assert_eq!(r.branch.as_deref(), Some("SYNC-9-fix"));
     assert_eq!(
         (r.started.to_string(), r.ended.to_string()),

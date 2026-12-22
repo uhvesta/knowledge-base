@@ -304,7 +304,7 @@ pub(crate) enum Command {
     /// Settings for every vault on this computer: `kb config` lists them,
     /// `kb config todos off` switches to-do lists off.
     Config {
-        /// The setting: todos, plugin or memory.
+        /// The setting: todos, plugin, memory or history.
         key: Option<String>,
         /// on or off.
         value: Option<String>,
@@ -333,6 +333,17 @@ pub(crate) enum Command {
     /// Looks at the facts about the repository you're in and those that
     /// apply everywhere, and says nothing when none fits.
     Recall(RecallArgs),
+    /// What your agents did: `kb history infra bugs last week`. Off until
+    /// you turn it on with `kb memory on history`.
+    ///
+    /// Give it words, a day, a ticket or a topic. Asked for bugs, errors or
+    /// failures it lists those, the same one on different days as one;
+    /// asked for tickets it lists tickets. Answers come only from the
+    /// records in the vault's `.kb/sessions/`, which kb writes from each
+    /// session's own file: no model sums anything up.
+    ///
+    /// `kb history import` records the sessions already on this computer.
+    History(HistoryArgs),
     /// Use this computer's vault from another one over SSH.
     ///
     /// Puts a kb that fits the other computer there (in ~/.local/bin),
@@ -365,8 +376,12 @@ pub(crate) enum Command {
 pub(crate) enum HookCommand {
     /// Claude Code's Stop hook. Reads the hook's JSON on stdin; if the agent
     /// read a note this turn and wrote nothing back, prints a decision that
-    /// has it update the notes before it finishes. Asks once per turn.
+    /// has it update the notes before it finishes. Asks once per turn. With
+    /// history on, brings the session's record up to date too.
     Stop,
+    /// Claude Code's SessionEnd hook: with history on, saves the session's
+    /// record.
+    End,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
@@ -726,10 +741,17 @@ pub(crate) enum PluginState {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 pub(crate) enum MemoryCommand {
-    /// Turn memory on for this computer.
-    On,
-    /// Turn memory off for this computer. The facts stay in their vaults.
-    Off,
+    /// Turn memory on for this computer: `lessons`, the facts you and your
+    /// agents save, or `history`, a record of each session.
+    On {
+        #[arg(default_value = "lessons")]
+        layer: Layer,
+    },
+    /// Turn it off for this computer. What's saved stays in the vaults.
+    Off {
+        #[arg(default_value = "lessons")]
+        layer: Layer,
+    },
     /// List what's remembered, newest first. Replaced facts show only with
     /// --state replaced.
     Ls {
@@ -752,6 +774,57 @@ pub(crate) enum MemoryCommand {
     /// Delete every fact in this vault, as one change that `kb undo` takes
     /// back. Agents can't.
     Clear,
+}
+
+/// A part of memory, with a switch of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+pub(crate) enum Layer {
+    Lessons,
+    History,
+}
+
+#[derive(Debug, Clone, Default, Args, Serialize, Deserialize)]
+pub(crate) struct HistoryArgs {
+    /// What to look for, such as `bazel bugs`, `SYNC-412` or `dec 19`. With
+    /// nothing, the newest sessions.
+    pub(crate) words: Vec<String>,
+    /// Only this topic, such as infra, ci or tests. Repeat for more.
+    #[arg(long)]
+    pub(crate) topic: Vec<String>,
+    /// List errors, the same one on different days as one.
+    #[arg(long, conflicts_with = "tickets")]
+    pub(crate) failures: bool,
+    /// List tickets.
+    #[arg(long)]
+    pub(crate) tickets: bool,
+    /// Only this day, or days: `dec 19`, `yesterday`, `last week`.
+    #[arg(long)]
+    pub(crate) day: Option<String>,
+    /// Only from this day on.
+    #[arg(long, conflicts_with = "day")]
+    pub(crate) since: Option<String>,
+    /// Only this agent's sessions, such as claude-code.
+    #[arg(long = "by", value_name = "AGENT")]
+    pub(crate) by: Option<String>,
+    /// Only sessions in this repository, such as owner/name.
+    #[arg(long, value_name = "REPO")]
+    pub(crate) repo: Option<String>,
+    /// The most to list.
+    #[arg(long, default_value_t = crate::history::LIMIT)]
+    pub(crate) limit: usize,
+    /// Show one record whole.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["words", "delete"])]
+    pub(crate) show: Option<String>,
+    /// Take one record out of the vault. Agents can't.
+    #[arg(long, value_name = "ID", conflicts_with = "words")]
+    pub(crate) delete: Option<String>,
+    /// With `import`, record them. Without it, only says what there is.
+    #[arg(long)]
+    pub(crate) yes: bool,
+    /// Records from another computer, to keep.
+    #[arg(skip)]
+    #[serde(default)]
+    pub(crate) keep: Vec<kb_core::sessions::Session>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]

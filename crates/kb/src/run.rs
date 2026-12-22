@@ -105,7 +105,7 @@ impl CliError {
 }
 
 /// The name of this machine, as recorded in `cli:<machine>`.
-fn machine() -> String {
+pub(crate) fn machine() -> String {
     let name = ["HOSTNAME", "COMPUTERNAME"]
         .iter()
         .find_map(|key| std::env::var(key).ok())
@@ -141,7 +141,7 @@ pub(crate) enum Target {
 
 /// Where `--vault` (or `KB_VAULT`) points, or with neither, the vault
 /// around the current folder, else the default vault.
-fn locate(cli: &Cli, global: Option<&Global>) -> Result<Location, CliError> {
+pub(crate) fn locate(cli: &Cli, global: Option<&Global>) -> Result<Location, CliError> {
     let named = cli.vault.as_deref().map(str::trim).filter(|v| !v.is_empty());
     let known = |name: &str| -> Result<Option<KnownVault>, CliError> {
         Ok(match global {
@@ -187,13 +187,23 @@ fn locate(cli: &Cli, global: Option<&Global>) -> Result<Location, CliError> {
     })
 }
 
-fn open(cli: &Cli, actor: Actor) -> Result<Target, CliError> {
+pub(crate) fn open(cli: &Cli, actor: Actor) -> Result<Target, CliError> {
     let global = Global::open().ok();
-    match locate(cli, global.as_ref())? {
+    open_at(locate(cli, global.as_ref())?, global.as_ref(), cli.dry_run, actor)
+}
+
+/// Opens a vault that's been found.
+pub(crate) fn open_at(
+    location: Location,
+    global: Option<&Global>,
+    dry_run: bool,
+    actor: Actor,
+) -> Result<Target, CliError> {
+    match location {
         Location::Folder { root } => {
             let mut vault = Vault::open(&root, actor)?;
-            vault.set_dry_run(cli.dry_run);
-            if let Some(global) = &global {
+            vault.set_dry_run(dry_run);
+            if let Some(global) = global {
                 // Best effort: a store that can't be written only means the
                 // vault isn't listed.
                 let _ = global.add(vault.root(), None);
@@ -202,7 +212,7 @@ fn open(cli: &Cli, actor: Actor) -> Result<Target, CliError> {
             Ok(Target::Folder(vault))
         }
         Location::Http { url, token } => {
-            if let Some(global) = &global {
+            if let Some(global) = global {
                 let _ = global.add_http(&url, None, None);
             }
             Ok(Target::Http(crate::remote::Client::new(&url, token, actor)))
@@ -297,7 +307,7 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
                 }
             }
         }
-        Command::Hook(HookCommand::Stop) => {
+        Command::Hook(hook) => {
             let mut input = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).map_err(CliError::Stdin)?;
             // `kb plugin off` stops the hook at once, even in sessions that
@@ -305,9 +315,11 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
             if !global::settings().plugin {
                 return Ok(());
             }
-            if let Some(decision) = crate::hook::stop(&input) {
+            let ended = matches!(hook, HookCommand::End);
+            if !ended && let Some(decision) = crate::hook::stop(&input) {
                 output::line(decision);
             }
+            crate::history::hook(&cli, &input, ended);
         }
         Command::Skill(command) => skill(command, cli.dry_run, json)?,
         Command::InstallSkills(args) => install_skills(args, cli.dry_run, json)?,
@@ -329,11 +341,12 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
             crate::memory::switch(None, facts, cli.dry_run, json)?;
         }
         Command::Memory {
-            command: Some(MemoryCommand::On),
-        } => crate::memory::switch(Some(true), None, cli.dry_run, json)?,
+            command: Some(MemoryCommand::On { layer }),
+        } => crate::memory::switch(Some((*layer, true)), None, cli.dry_run, json)?,
         Command::Memory {
-            command: Some(MemoryCommand::Off),
-        } => crate::memory::switch(Some(false), None, cli.dry_run, json)?,
+            command: Some(MemoryCommand::Off { layer }),
+        } => crate::memory::switch(Some((*layer, false)), None, cli.dry_run, json)?,
+        Command::History(_) => crate::history::command(&cli)?,
         Command::Recall(_) | Command::Remember(_) | Command::Memory { .. } => {
             let mut cli = cli;
             crate::memory::fill(&mut cli.command)?;
@@ -343,7 +356,7 @@ pub(crate) fn run(cli: Cli) -> Result<(), CliError> {
                     crate::memory::show(&vault.recall(&crate::memory::query(args))?, json)?;
                 }
                 (Command::Recall(_), Target::Http(client)) => {
-                    crate::memory::show(&client.recall(&cli)?, json)?;
+                    crate::memory::show(&client.ask::<Vec<_>>(&cli)?, json)?;
                 }
                 (command, Target::Folder(vault)) => with_vault(vault, command, json)?,
                 (_, Target::Http(client)) => client.run(&cli)?,
@@ -372,7 +385,7 @@ pub(crate) fn on_the_vault(command: &Command) -> bool {
             | Command::Config { .. }
             | Command::Plugin { .. }
             | Command::Memory {
-                command: None | Some(MemoryCommand::On | MemoryCommand::Off)
+                command: None | Some(MemoryCommand::On { .. } | MemoryCommand::Off { .. })
             }
             | Command::Ssh(_)
     )
@@ -854,6 +867,7 @@ fn on_vault(vault: &Vault, command: &Command, json: bool) -> Result<(), CliError
         }
         Command::Memory { command: Some(command) } => crate::memory::on_vault(vault, command, json)?,
         Command::Remember(args) => crate::memory::remember(vault, args, json)?,
+        Command::History(args) => crate::history::on_vault(vault, args, json)?,
         // For a kb on another computer, which has the code the facts cite
         // and prints them.
         Command::Recall(args) => output::json(&vault.recall(&crate::memory::query(args))?),

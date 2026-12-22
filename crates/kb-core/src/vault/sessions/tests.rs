@@ -75,7 +75,7 @@ fn keeps_a_session_once_and_stays_out_of_the_way() {
             .ask_history(&ask("ci"))
             .unwrap_err()
             .to_string()
-            .contains("kb history on")
+            .contains("kb memory on history")
     );
     let vault = open(dir.path(), agent());
     let before = vault.log(None, 10).unwrap();

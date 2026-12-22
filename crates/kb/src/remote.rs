@@ -49,9 +49,10 @@ impl Client {
         }
     }
 
-    /// The facts the server's vault recalls. They come as JSON, to be
-    /// checked against the code on this computer and printed here.
-    pub(crate) fn recall(&self, cli: &Cli) -> Result<Vec<kb_core::memory::Recalled>, CliError> {
+    /// A command's answer as data. Recalled facts come this way, to be
+    /// checked against the code on this computer and printed here, and so
+    /// do history's answers, to show days in this computer's time zone.
+    pub(crate) fn ask<T: serde::de::DeserializeOwned>(&self, cli: &Cli) -> Result<T, CliError> {
         let reply = self.send(cli.command.clone(), true, cli.dry_run, Vec::new())?;
         if !reply.stderr.is_empty() {
             output::warn(reply.stderr.trim_end());
@@ -62,7 +63,13 @@ impl Client {
         }
     }
 
-    fn send(&self, command: Command, json: bool, dry_run: bool, files: Vec<Upload>) -> Result<CliReply, CliError> {
+    pub(crate) fn send(
+        &self,
+        command: Command,
+        json: bool,
+        dry_run: bool,
+        files: Vec<Upload>,
+    ) -> Result<CliReply, CliError> {
         let request = CliRequest {
             command: serde_json::to_value(&command).map_err(|e| self.failed(e))?,
             actor: self.actor.to_string(),
@@ -285,6 +292,12 @@ fn run_here(root: &Path, request: CliRequest) -> Result<(), CliError> {
     if memory && !settings.memory {
         return Err(kb_core::Error::Refused(
             "memory is off on the computer that serves this vault. `kb memory on` there turns it on.".into(),
+        )
+        .into());
+    }
+    if matches!(command, Command::History(_)) && !settings.history {
+        return Err(kb_core::Error::Refused(
+            "history is off on the computer that serves this vault. `kb memory on history` there turns it on.".into(),
         )
         .into());
     }

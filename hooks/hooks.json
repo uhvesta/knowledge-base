@@ -1,5 +1,5 @@
 {
-  "description": "Keeps the Knowledge Base current: when the agent read a kb note this turn and wrote nothing back, it updates the note before it finishes.",
+  "description": "Keeps the Knowledge Base current: when the agent read a kb note this turn and wrote nothing back, it updates the note before it finishes. With history on, keeps a record of the session too.",
   "hooks": {
     "Stop": [
       {
@@ -7,6 +7,17 @@
           {
             "type": "command",
             "command": "kb hook stop || true",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "kb hook end || true",
             "timeout": 30
           }
         ]

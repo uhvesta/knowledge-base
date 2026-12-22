@@ -334,12 +334,15 @@ fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Show
         let mut any = false;
         for failure in &shown.session.failures {
             let text = format!("{} {}", failure.error, failure.command);
-            let about = topics(
-                [failure.error.as_str()].into_iter(),
-                [failure.command.as_str()].into_iter(),
-            );
+            let (error, command) = (failure.error.as_str(), failure.command.as_str());
+            let about = topics([error, command].into_iter(), [command].into_iter());
+            let is = |topic: &str| about.iter().any(|a| a == topic);
             let words = terms(&text);
-            let share = looked_for.share(|t| about.iter().any(|a| a == t), |w| words.contains_key(w));
+            let mut share = looked_for.share(is, |w| words.contains_key(w));
+            // `bazel` failing in a session about CI is one of CI's.
+            if share == 0.0 && is("infra") && looked_for.topics.iter().any(|t| is_infra(t)) {
+                share = f64::EPSILON;
+            }
             if share == 0.0 {
                 continue;
             }

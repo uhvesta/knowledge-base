@@ -7,8 +7,9 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use jiff::Zoned;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
+pub use jiff::{SignedDuration, Timestamp};
 
 static FROZEN: OnceLock<Timestamp> = OnceLock::new();
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);

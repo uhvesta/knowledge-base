@@ -20,6 +20,7 @@ mod topics;
 
 pub(crate) use ask::answer;
 pub use ask::{Answer, Ask, Problem, Show, Shown, Ticket, Understood};
+pub use dates::{Days, days, take as take_days};
 pub use read::Reader;
 pub use record::{Asked, CommitMade, Failure, Session};
 pub use topics::all as all_topics;

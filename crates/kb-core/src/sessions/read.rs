@@ -271,7 +271,7 @@ impl Reader {
             .asked
             .iter()
             .map(|a| &a.text)
-            .chain(record.failures.iter().map(|f| &f.error));
+            .chain(record.failures.iter().flat_map(|f| [&f.error, &f.command]));
         let words = words
             .chain(record.commits.iter().map(|c| &c.summary))
             .map(String::as_str);
