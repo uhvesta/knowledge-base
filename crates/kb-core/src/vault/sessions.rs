@@ -1,5 +1,6 @@
 //! A vault's records of what agents did. See `crate::sessions`.
 
+use std::collections::HashMap;
 use std::fs;
 
 use super::{Vault, write_file};
@@ -48,8 +49,20 @@ impl Vault {
         let _lock = self.lock()?;
         let folder = self.root.join(SESSIONS_DIR);
         let mut paths = Vec::new();
+        // One that's there keeps its name, whatever the time zone here says.
+        let mut names: HashMap<String, String> = HashMap::new();
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if let Some(name) = entry.file_name().to_str().and_then(|n| n.strip_suffix(".md"))
+                && let Some((_, key)) = name.rsplit_once('-')
+            {
+                names.insert(key.to_string(), name.to_string());
+            }
+        }
         for session in sessions.iter().filter(|s| !s.is_empty()) {
-            let path = format!("{SESSIONS_DIR}/{}.md", session.id());
+            let path = format!(
+                "{SESSIONS_DIR}/{}.md",
+                names.get(&session.key()).cloned().unwrap_or_else(|| session.id())
+            );
             let full = self.root.join(&path);
             let text = session.to_markdown();
             if fs::read_to_string(&full).is_ok_and(|old| old == text) {

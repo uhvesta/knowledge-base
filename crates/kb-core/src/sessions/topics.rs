@@ -5,7 +5,7 @@
 const TOPICS: &[(&str, &str, &[&str])] = &[
     (
         "ci",
-        "ci pipeline pipelines workflow workflows runner runners",
+        "ci workflow workflows runner runners",
         &[
             ".github/workflows",
             ".gitlab-ci",
@@ -46,11 +46,7 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
         "test tests testing",
         &["/tests/", "_test.", ".test.", ".spec."],
     ),
-    (
-        "flake",
-        "flake flakes flaky flakiness intermittent intermittently rerun reran sometimes",
-        &[],
-    ),
+    ("flake", "flake flakes flaky flakiness intermittent intermittently", &[]),
     (
         "database",
         "database databases postgres postgresql mysql sqlite migration migrations",

@@ -29,7 +29,43 @@ const MORE: usize = 2;
 
 /// Words that look like tickets and aren't.
 const NOT_TICKETS: &[&str] = &[
-    "UTF", "SHA", "ISO", "RFC", "CVE", "GPT", "HTTP", "TLS", "MD", "AES", "RSA", "IPV", "ES", "WCAG", "COVID", "PEP",
+    "UTF",
+    "SHA",
+    "ISO",
+    "RFC",
+    "CVE",
+    "GPT",
+    "HTTP",
+    "TLS",
+    "MD",
+    "AES",
+    "RSA",
+    "IPV",
+    "ES",
+    "WCAG",
+    "COVID",
+    "PEP",
+    "MIGRATION",
+    "STEP",
+    "PHASE",
+    "PART",
+    "PORT",
+    "ERROR",
+    "LINE",
+    "VERSION",
+    "TOP",
+    "JAN",
+    "FEB",
+    "MAR",
+    "APR",
+    "MAY",
+    "JUN",
+    "JUL",
+    "AUG",
+    "SEP",
+    "OCT",
+    "NOV",
+    "DEC",
 ];
 
 /// A record in the making, and how far the session's file was read.
@@ -388,7 +424,6 @@ fn error_lines(output: &str) -> Vec<String> {
     const WRAPPERS: &[&str] = &[
         "0 failed",
         "0 errors",
-        "process completed with exit code",
         "make: ***",
         "npm err! code",
         "npm error code",
@@ -397,7 +432,19 @@ fn error_lines(output: &str) -> Vec<String> {
         "elifecycle",
         "for more information",
     ];
-    let lines: Vec<String> = output.lines().map(plain).filter(|l| l.chars().count() > 3).collect();
+    let says_nothing = |line: &str| {
+        let lower = line.to_lowercase();
+        let words = lower
+            .split(|c: char| !c.is_alphabetic())
+            .filter(|w| !w.is_empty())
+            .count();
+        words < 2
+            || ["0 failed", "0 errors", "process completed with exit code"]
+                .iter()
+                .any(|n| lower.contains(n))
+    };
+    let lines = output.lines().map(plain).filter(|l| l.chars().count() > 3);
+    let lines: Vec<String> = lines.filter(|l| !says_nothing(l)).collect();
     let mut found: Vec<(usize, &String)> = Vec::new();
     for line in &lines {
         let lower = line.to_lowercase();
@@ -412,12 +459,7 @@ fn error_lines(output: &str) -> Vec<String> {
     // A wrapper's line only when there's nothing else.
     let telling = found.iter().filter(|(tier, _)| *tier < SIGNS.len()).count();
     found.truncate(telling.clamp(1, 1 + MORE));
-    let says_nothing = |line: &str| line.contains("0 failed") || line.contains("0 errors");
-    found
-        .into_iter()
-        .map(|(_, line)| line.clone())
-        .filter(|l| !says_nothing(l))
-        .collect()
+    found.into_iter().map(|(_, line)| line.clone()).collect()
 }
 
 /// A line without colours, or the time and job a CI log starts it with.

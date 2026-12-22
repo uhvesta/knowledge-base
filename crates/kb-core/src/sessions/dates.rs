@@ -53,12 +53,29 @@ pub fn take(text: &str, today: Date) -> (Option<Days>, String) {
                 let start = monday(from)?;
                 Some(((start, start.checked_add(6.days()).ok()?), n + 2))
             }),
-            _ => at(i),
+            _ => at(i).map(|((from, to), n)| {
+                // `thanksgiving week`.
+                let whole = word(i) == "thanksgiving" && word(i + n) == "week";
+                let start = monday(from).filter(|_| whole);
+                let end = start.and_then(|s| s.checked_add(6.days()).ok());
+                start.zip(end).map_or(((from, to), n), |days| (days, n + 1))
+            }),
         };
         match taken {
             Some((days, count)) => {
                 found = Some(days);
                 i += count;
+                // `last week, mon to fri`.
+                if days.0 < days.1
+                    && let (Some(a), "to" | "through", Some(b)) = (weekday(word(i)), word(i + 1), weekday(word(i + 2)))
+                    && let Some(start) = monday(days.0)
+                {
+                    let on = |w: Weekday| start.checked_add(i64::from(w.since(Weekday::Monday)).days()).ok();
+                    if let (Some(from), Some(to)) = (on(a), on(b)) {
+                        found = Some((from, to));
+                        i += 3;
+                    }
+                }
                 // `dec 1 to dec 3`.
                 if matches!(word(i), "to" | "through" | "until")
                     && let Some(((to, _), count)) = days_at([word(i + 1), word(i + 2), word(i + 3)], today)
@@ -103,6 +120,31 @@ fn one_place(words: [&str; 3], today: Date) -> Option<(Days, usize)> {
             let start = monday(ago(7)?)?;
             return Some(((start, start.checked_add(6.days()).ok()?), 2));
         }
+        ("weekend", _) | ("last" | "past" | "the" | "this", "weekend") => {
+            let sunday = ago(i64::from(today.weekday().since(Weekday::Sunday)))?;
+            let saturday = if today.weekday() == Weekday::Saturday {
+                today
+            } else {
+                sunday.yesterday().ok()?
+            };
+            let to = if saturday == today { today } else { sunday };
+            return Some(((saturday, to), if first == "weekend" { 1 } else { 2 }));
+        }
+        ("thanksgiving", _) => {
+            // The fourth Thursday of November.
+            let on = |year| {
+                Date::new(year, 11, 1)
+                    .ok()?
+                    .nth_weekday_of_month(4, Weekday::Thursday)
+                    .ok()
+            };
+            let day = on(today.year())
+                .filter(|d| *d <= today)
+                .or_else(|| on(today.year() - 1))?;
+            return Some((one(day), 1));
+        }
+        ("halloween", _) => return Some((one(past(today, 10, 31)?), 1)),
+        ("christmas", _) => return Some((one(past(today, 12, 25)?), 1)),
         ("this", "month") => return Some(((today.first_of_month(), today), 2)),
         ("last" | "past", "month") => {
             let before = today.first_of_month().yesterday().ok()?;
@@ -237,6 +279,15 @@ mod tests {
             ("2026-11-02 ci", "2026-11-02", "2026-11-02", "ci"),
             ("last week", "2026-12-14", "2026-12-20", ""),
             ("this week", "2026-12-21", "2026-12-22", ""),
+            (
+                "anything over the weekend?",
+                "2026-12-19",
+                "2026-12-20",
+                "anything over",
+            ),
+            ("thanksgiving week", "2026-11-23", "2026-11-29", ""),
+            ("on halloween", "2026-10-31", "2026-10-31", "on"),
+            ("last week, mon to fri", "2026-12-14", "2026-12-18", ""),
             ("last month", "2026-11-01", "2026-11-30", ""),
             ("last 3 days", "2026-12-19", "2026-12-22", ""),
             ("3 days ago", "2026-12-19", "2026-12-19", ""),

@@ -279,7 +279,7 @@ pub(crate) fn on_vault(vault: &Vault, args: &HistoryArgs, json: bool) -> Result<
     } else if let Some(id) = &args.show {
         let (id, session) = vault.session(id)?;
         if json {
-            output::json(&Shown { id, session });
+            output::json(&Shown::new(id, session));
         } else {
             output::line(session.to_markdown().trim_end());
         }
@@ -363,6 +363,13 @@ fn upshot(answer: &Answer) -> String {
     } else {
         format!("{}{}.", count(answer.total, what), about(answer))
     };
+    if listed(answer) < answer.total {
+        out.push_str(&format!(" Only {} are listed.", listed(answer)));
+    }
+    if answer.total > 0 && !answer.problems.is_empty() && !answer.sessions.is_empty() {
+        let more = count(answer.sessions.len(), "more session");
+        out.push_str(&format!(" {more} about it, with no error recorded."));
+    }
     if !answer.understood.in_no_record.is_empty() {
         out.push_str(&format!(
             " No record has {}.",
@@ -375,6 +382,15 @@ fn upshot(answer: &Answer) -> String {
         day(since)
     ));
     out
+}
+
+/// How many of what was asked for are in the answer.
+fn listed(answer: &Answer) -> usize {
+    match answer.understood.show {
+        Show::Sessions => answer.sessions.len(),
+        Show::Problems => answer.problems.len(),
+        Show::Tickets => answer.tickets.len(),
+    }
 }
 
 fn print(answer: &Answer) {
@@ -394,25 +410,19 @@ fn print(answer: &Answer) {
         output::line("");
         print_session(shown);
     }
-    if !answer.closest.is_empty() {
+    let closest = if answer.is_empty() { &answer.closest[..] } else { &[] };
+    if !closest.is_empty() {
         output::line("\nThe closest records, which may be about something else:");
     }
-    for shown in &answer.closest {
+    for shown in closest {
         output::line("");
         print_session(shown);
     }
-    let listed = answer.problems.len()
-        + answer.tickets.len()
-        + if answer.understood.show == Show::Sessions {
-            answer.sessions.len()
-        } else {
-            0
-        };
-    if listed < answer.total {
-        output::line(format_args!(
-            "\nThat's {listed} of {}. --limit shows more.",
-            answer.total
-        ));
+    if listed(answer) < answer.total {
+        output::line(
+            "
+--limit shows more.",
+        );
     }
 }
 
@@ -455,7 +465,7 @@ fn print_ticket(ticket: &Ticket) {
 fn print_session(shown: &Shown) {
     const ASKED: usize = 4;
     const ERRORS: usize = 3;
-    let Shown { id, session } = shown;
+    let Shown { id, session, .. } = shown;
     let mut about = vec![days(session.started, session.ended)];
     about.extend(session.repo.clone());
     about.push(format!("{} on {}", session.agent, session.machine));
@@ -625,7 +635,7 @@ pub(crate) fn tools() -> Vec<Value> {
     vec![json!({
         "name": "past_sessions",
         "title": "Past sessions",
-        "description": "What agents did in earlier sessions, from records kb made of each one: what the person asked, commits, pull requests, tickets, and errors with the command that gave them. Use it for questions like what an agent was doing on a day, what a past bug was, all the infra bugs, or which tickets came up. `problems` groups the same error over all its days, and `committed_after` is what was committed next, which may or may not be the fix. `total` is how many there are, and `since` the day the records start. When nothing fits, try once more with the words an error or a commit would use, or by topic or day; then say nothing is recorded. `closest` holds near misses: only use one if it plainly answers the question. Not for notes (`search`) or for what was learned (`recall`).",
+        "description": "What agents did in earlier sessions, from records kb made of each one: what the person asked, commits, pull requests, tickets, and errors with the command that gave them. Use it for questions like what an agent was doing on a day, what a past bug was, all the infra bugs, or which tickets came up. `problems` groups the same error over all its days, and `committed_after` is what was committed next, which may or may not be the fix. `total` is how many there are, and `since` the day the records start. When nothing fits, try once more with the words an error or a commit would use, or by topic or day; then say nothing is recorded. `closest` holds near misses, which can be an earlier or later part of the same thing or something else entirely: read them, and only use one that plainly answers. Say days from `days`; other times are UTC. Not for notes (`search`) or for what was learned (`recall`).",
         "inputSchema": { "type": "object", "properties": {
             "about": { "type": "string", "description": "Words, names, an error or a ticket, as the person said them." },
             "topics": { "type": "array", "items": { "enum": topics } },

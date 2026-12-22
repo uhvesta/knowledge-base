@@ -37,7 +37,8 @@ const TICKETS: &str = "ticket tickets jira linear";
 const ASKING: &str = "ai agent agents claude assistant bot doing did hit find found happened happening list all history \
     session sessions record records worked working work days day continue fix fixing fixed run ran runs recorded named \
     mentioned whats thats wheres hows story deal recap summary summarize show tell time times kept keeps saying ship \
-    shipped finish finished cause caused ppl people guys remind remember recall again week happen happens app apps thing things stuff project touch touched someone";
+    shipped finish finished cause caused ppl people guys remind remember recall again week happen happens app apps thing things stuff project touch touched someone dealt \
+    dealing hitting broken wouldnt couldnt didnt doesnt cant dont wont isnt wasnt werent hasnt shouldnt havent im ive";
 
 /// A question about what agents did.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -98,8 +99,7 @@ pub struct Answer {
     /// The sessions. When problems were asked for, those that fit but have
     /// no recorded error that does.
     pub sessions: Vec<Shown>,
-    /// When nothing fits: the sessions that come closest, which may well be
-    /// about something else.
+    /// Sessions that nearly fit, which may well be about something else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closest: Vec<Shown>,
     /// How many records the vault has, and the day of the first.
@@ -114,6 +114,8 @@ pub struct Answer {
 pub struct Shown {
     /// The record's name, as `kb history show` takes it.
     pub id: String,
+    /// The days it was at work, by the clock here. Its times are in UTC.
+    pub days: Vec<Date>,
     #[serde(flatten)]
     pub session: Session,
 }
@@ -136,6 +138,9 @@ pub struct Problem {
     /// What the latest of them committed after it. Often the fix, but the
     /// records can't say.
     pub committed_after: Vec<CommitMade>,
+    /// How the latest of them ended, in its agent's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_with: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +151,22 @@ pub struct Ticket {
     pub sessions: Vec<String>,
     /// What was asked when it first came up.
     pub asked: Option<String>,
+}
+
+impl Shown {
+    pub fn new(id: String, session: Session) -> Shown {
+        let zone = crate::clock::time_zone();
+        let asked = session.asked.iter().map(|a| a.at);
+        let done = session
+            .commits
+            .iter()
+            .map(|c| c.at)
+            .chain(session.failures.iter().map(|f| f.at));
+        let mut days: Vec<Date> = asked.chain(done).map(|at| at.to_zoned(zone.clone()).date()).collect();
+        days.sort_unstable();
+        days.dedup();
+        Shown { id, days, session }
+    }
 }
 
 impl Answer {
@@ -255,7 +276,7 @@ fn read(ask: &Ask, today: Date, total: usize, has: impl Fn(&str) -> usize, keys:
     // The rarer a word is in the records, the more it says. One that's in
     // none says that this isn't there, unless it's an everyday one.
     let weight = |key: &str, class: Class| match has(key) {
-        0 if class == Class::Common => 0.4,
+        0 if class == Class::Common => 0.15,
         0 => 1.0,
         n => {
             let all = total as f64;
@@ -314,7 +335,10 @@ pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
         ask.agent
             .as_ref()
             .is_none_or(|a| s.agent.to_lowercase().contains(&a.to_lowercase()))
-            && ask.repo.as_ref().is_none_or(|a| s.repo.as_ref() == Some(a))
+            && ask
+                .repo
+                .as_ref()
+                .is_none_or(|a| s.repo.as_ref().is_some_and(|r| is_repo(r, a)))
             && understood
                 .tickets
                 .iter()
@@ -343,13 +367,7 @@ pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
                 // The agent's last words belong to the last day.
                 session.said = session.said.filter(|_| on_days(session.ended));
             }
-            Some((
-                share,
-                Shown {
-                    id: r.id.clone(),
-                    session,
-                },
-            ))
+            Some((share, Shown::new(r.id.clone(), session)))
         })
         .collect();
     // Those that fit best first; they came newest first, and stay so.
@@ -381,10 +399,8 @@ pub(crate) fn answer(records: &[Found], ask: &Ask) -> Answer {
             out.total = out.tickets.len();
         }
     }
-    if out.is_empty() {
-        close.truncate(CLOSEST.min(ask.limit));
-        out.closest = close;
-    }
+    close.truncate(CLOSEST.min(ask.limit));
+    out.closest = close;
     out.problems.truncate(ask.limit);
     out.tickets.truncate(ask.limit);
     out.sessions.truncate(ask.limit);
@@ -429,6 +445,7 @@ fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Show
                         repos: Vec::new(),
                         sessions: Vec::new(),
                         committed_after: after(),
+                        ended_with: shown.session.said.clone(),
                     },
                 )
             });
@@ -441,6 +458,7 @@ fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Show
                 problem.more.clone_from(&failure.more);
                 problem.command.clone_from(&failure.command);
                 problem.committed_after = after();
+                problem.ended_with.clone_from(&shown.session.said);
             }
             if let Some(repo) = shown.session.repo.as_ref().filter(|r| !problem.repos.contains(r)) {
                 problem.repos.push(repo.clone());
@@ -456,6 +474,11 @@ fn problems(sessions: Vec<Shown>, looked_for: &Terms) -> (Vec<Problem>, Vec<Show
     (found.into_iter().map(|(_, p)| p).collect(), without)
 }
 
+/// `owner/app` is `app` too.
+fn is_repo(repo: &str, asked: &str) -> bool {
+    repo == asked || repo.rsplit('/').next() == Some(asked)
+}
+
 /// Whether a ticket is the one asked for, or starts with it: `PLAT-231`
 /// with `PLAT`.
 fn is_ticket(ticket: &str, asked: &str) -> bool {
@@ -466,7 +489,7 @@ fn is_ticket(ticket: &str, asked: &str) -> bool {
 
 fn tickets_in(sessions: &[Shown], only: &[String]) -> Vec<Ticket> {
     let mut found: BTreeMap<&str, Ticket> = BTreeMap::new();
-    for Shown { id, session } in sessions {
+    for Shown { id, session, .. } in sessions {
         for name in session
             .tickets
             .iter()

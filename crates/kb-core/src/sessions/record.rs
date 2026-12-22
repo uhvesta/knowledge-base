@@ -95,9 +95,15 @@ impl Session {
     /// The record's file name, without `.md`: the day it started, so the
     /// folder reads in order, and the end of the session's id.
     pub fn id(&self) -> String {
+        let day = self.started.to_zoned(crate::clock::time_zone()).date();
+        format!("{day}-{}", self.key())
+    }
+
+    /// The end of the session's id, which tells it from the others.
+    pub(crate) fn key(&self) -> String {
         let key: String = self.session.chars().filter(char::is_ascii_alphanumeric).collect();
         let from = key.len().saturating_sub(8);
-        format!("{}-{}", self.started.strftime("%Y-%m-%d"), key[from..].to_lowercase())
+        key[from..].to_lowercase()
     }
 
     /// Whether there's anything in it worth keeping.
