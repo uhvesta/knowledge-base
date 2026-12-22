@@ -1,6 +1,6 @@
 ---
 name: kb-goal
-description: Turn a messy problem into a short goal note in the user's Knowledge Base, with the outcome wanted, how to tell it's solved, the evidence, and ideas. Use this when the user pastes a stack trace, an error, a log, a bug report, a complaint or a half-formed idea and wants it condensed, written up, made clear, turned into a goal or put in kb as something to solve, or says "kb goal this". It investigates first and asks only what is being solved and why. Writes through the `kb` CLI; read the kb skill for the general rules.
+description: Turn a messy problem into a short goal note in the user's Knowledge Base, with the outcome wanted, how to tell it's solved, what not to do, the evidence, and ideas. Use this when the user pastes a stack trace, an error, a log, a bug report, a complaint or a half-formed idea and wants it condensed, written up, made clear, turned into a goal or put in kb as something to solve, or says "kb goal this". It investigates first and asks only what is being solved and why. Writes through the `kb` CLI; read the kb skill for the general rules.
 ---
 
 # Goals
@@ -25,7 +25,7 @@ Write the goal for each way of reading the input. If the evidence picks one, or 
 
 A loose idea usually names a feature, not a problem. Work out what goes wrong without it. If two different problems would make someone want it, that's a fork, so ask which one they have, even if you have a favorite.
 
-Ask only **what is being solved** or **why it matters**. How it works, the title, place, tags, wording, limits and severity are yours to decide.
+Ask only **what is being solved** or **why it matters**. How it works, the title, place, tags, wording, numbers and severity are yours to decide. Never ask for constraints: use the ones they gave and the ones you find.
 
 One question at a time, two at most. It must make sense to someone who has forgotten the input:
 
@@ -46,6 +46,9 @@ If nobody is there to answer, take your guess and say so in the note.
 ## Solved when
 - <a check with a yes or no answer: do this, see that. Today: what happens instead.>
 
+## Don't
+- Don't <something whoever solves this might do>: <why>.
+
 ## Evidence
 - **Seen:** <a fact, and where: file:line, a command and its output, who said it>
 - **Guess:** <what you believe but didn't confirm, and what would confirm it>
@@ -54,10 +57,11 @@ If nobody is there to answer, take your guess and say so in the note.
 - <a way to get there>
 ```
 
-Aim for 150 words and never pass 200. One check is best and three is the most; the same goes for evidence and ideas. Run `wc -w draft.md` as its own step and cut before you create the note. Drop anything that wouldn't change what someone does, starting with setup steps and details they could work out.
+Aim for 150 words and never pass 200. One check is best and three is the most; the same goes for the other sections. Run `wc -w draft.md` as its own step and cut before you create the note. Drop anything that wouldn't change what someone does, starting with setup steps and details they could work out.
 
 - **Goal:** the outcome, never the fix. "Any note opens, whatever characters it holds", not "Use char_indices in snippet()".
 - **Solved when:** one line a stranger or an agent could act on: the input, the action, the result. No "works properly" or "is faster". If the exact commands don't fit, attach them as a file and keep the line readable without it.
+- **Don't:** a limit on the solution, such as a tempting shortcut that would hurt something else. Put the user's in as they said them. Add your own only when the code, the notes or the project's rules back it, and end it with "(guess)". A don't that only restates the goal or good practice is noise. If there's none, leave the section out.
 - **Evidence:** why this is worth solving. Seen means you ran it, read it or the user said it, their answer to your question included. The rest is a Guess: a likely cause, a number you picked.
 
 ```bash
