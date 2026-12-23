@@ -766,7 +766,8 @@ fn finish_dialog(workbench: &Workbench, state: &State, row: &ReviewRow, send: &S
 /// The Pending mark on an external review's comment not yet posted.
 pub(crate) fn pending_mark(state: &State, comment: &Comment) -> Option<AnyElement> {
     let row = state.review.as_deref().and_then(|n| state.review_row(n))?;
-    let waiting = row.external() && comment.posted.is_none() && !comment.resolved && !comment.suggested;
+    let waiting =
+        row.external() && comment.posted.is_none() && !comment.resolved && !comment.suggested && !comment.note;
     if comment.posted.is_some() {
         return Some(
             div()

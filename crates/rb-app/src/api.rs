@@ -447,13 +447,21 @@ pub struct Comment {
     pub meta: Option<Meta>,
     /// When it went to GitHub with a review, for an external review.
     pub posted: Option<u64>,
+    /// An agent's note on what a hunk does and why.
+    pub note: bool,
 }
 
 impl Comment {
     /// Whether `rb pull` gives it to the agent: the reviewer's own, and a
     /// self-review comment once accepted or answered, unless dismissed.
+    /// A hunk note nobody but its writer has answered: it needs nobody.
+    pub fn untouched_note(&self) -> bool {
+        self.note && self.replies.iter().all(|r| r.author == self.author)
+    }
+
     pub fn pulled(&self) -> bool {
         !self.resolved
+            && !self.untouched_note()
             && (!self.suggested
                 || match self.verdict {
                     Some(Verdict::Accepted) => true,
@@ -533,25 +541,6 @@ pub struct Commit {
     pub meta: Option<Meta>,
 }
 
-/// A note on one side of a hunk: what that part of the change does and
-/// why. Not a comment: nobody answers it and it's never posted.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-#[serde(default)]
-pub struct Annotation {
-    pub id: u64,
-    pub path: String,
-    /// Base for the removed lines, head for the added ones.
-    pub side: Side,
-    pub from: u32,
-    /// The last line, where the note shows.
-    pub line: u32,
-    pub what: String,
-    /// Empty when nothing the change records says why.
-    pub why: String,
-    pub source: Option<String>,
-    pub author: String,
-}
-
 /// Everything about the open review.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
@@ -566,8 +555,6 @@ pub struct Detail {
     pub commits: Vec<Commit>,
     /// The agent sessions that worked on it, oldest first.
     pub sessions: Vec<Session>,
-    /// What each hunk does and why, as an agent noted it.
-    pub annotations: Vec<Annotation>,
 }
 
 impl Detail {

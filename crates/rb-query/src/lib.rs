@@ -13,7 +13,8 @@
 //!
 //! The comments view reads a few more, about conversations rather than
 //! reviews: `is:unresolved` (its default), `is:resolved`, `is:pending`,
-//! `is:posted`, `is:self-review`, `author:`, `session:` and `path:`.
+//! `is:posted`, `is:self-review`, `is:note` (an agent's hunk notes),
+//! `author:`, `session:` and `path:`.
 //!
 //! A list's `order=` puts reviews in an order an agent chose, by their
 //! numbers. It only sorts, so nothing in it can hide a review: numbers it
@@ -726,6 +727,8 @@ pub struct Note<'a> {
     pub pending: bool,
     /// An agent's note on its own change.
     pub self_review: bool,
+    /// An agent's note on what a hunk does and why.
+    pub hunk_note: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -734,6 +737,7 @@ enum NoteTerm {
     Pending,
     Posted,
     SelfReview,
+    HunkNote,
     Author(String),
     Session(String),
     Path(String),
@@ -764,6 +768,7 @@ impl Conversations {
                     ("is", "pending") => Some(NoteTerm::Pending),
                     ("is", "posted") => Some(NoteTerm::Posted),
                     ("is", "self-review") => Some(NoteTerm::SelfReview),
+                    ("is", "note") => Some(NoteTerm::HunkNote),
                     ("author", _) if !value.is_empty() => Some(NoteTerm::Author(value)),
                     ("session", _) if !value.is_empty() => Some(NoteTerm::Session(value)),
                     ("path", _) if !value.is_empty() => Some(NoteTerm::Path(value)),
@@ -812,6 +817,7 @@ impl Conversations {
                 NoteTerm::Pending => note.pending,
                 NoteTerm::Posted => note.posted,
                 NoteTerm::SelfReview => note.self_review,
+                NoteTerm::HunkNote => note.hunk_note,
                 NoteTerm::Author(a) => note.people.iter().any(|p| contains(p, a)),
                 NoteTerm::Session(s) => note.sessions.iter().any(|x| starts(x, s)),
                 NoteTerm::Path(p) => contains(note.path, p),

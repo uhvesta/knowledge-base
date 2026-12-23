@@ -88,6 +88,62 @@ impl Fake {
                 }],
             }),
         ];
+        // An agent's notes on what each hunk does and why.
+        let note = |id: u64, path: &str, side: &str, from: u32, line: u32, what: &str, why: &str| {
+            json!({
+                "id": id, "path": path, "side": side, "from": from, "line": line, "note": true,
+                "author": "rb-annotator", "at": AT + 700, "meta": session_a(),
+                "body": format!("**What:** {what}\n\n**Why:** {why}"),
+            })
+        };
+        let mut comments = comments;
+        comments.extend([
+            note(
+                5,
+                "src/lib.rs",
+                "base",
+                2,
+                2,
+                "The crate no longer has the old module.",
+                "Nobody calls it. (the description)",
+            ),
+            note(
+                6,
+                "src/lib.rs",
+                "head",
+                1,
+                1,
+                "The crate has a retry module.",
+                "Not recorded.",
+            ),
+            note(
+                7,
+                "src/old.rs",
+                "base",
+                1,
+                2,
+                "old() is gone, with its file.",
+                "Nobody calls it. (the description)",
+            ),
+            note(
+                8,
+                "src/sync.rs",
+                "base",
+                3,
+                7,
+                "A failed copy no longer ends the sync on its first try.",
+                "Not recorded.",
+            ),
+            note(
+                9,
+                "src/sync.rs",
+                "head",
+                3,
+                9,
+                "Each copy is tried up to three times, 200 ms apart, before the sync gives up.",
+                "Copies over a flaky network drive fail now and then. (the description)",
+            ),
+        ]);
         let context = vec![
             json!({
                 "id": 1, "kind": "description", "title": "Retry failed copies", "author": "GitHub",
@@ -107,7 +163,7 @@ impl Fake {
                 context,
                 seen: Vec::new(),
                 removed: Vec::new(),
-                next: 5,
+                next: 10,
                 calls: Vec::new(),
                 rows: rows(),
             })),
@@ -136,12 +192,19 @@ impl Fake {
         let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         match (method, route) {
             ("GET", "/api/reviews") => {
-                let open = review.comments.iter().filter(|c| c["resolved"] != true).count();
+                let untouched = |c: &&Value| c["note"] == true && c["replies"].as_array().is_none_or(|r| r.is_empty());
+                let open = review
+                    .comments
+                    .iter()
+                    .filter(|c| c["resolved"] != true && !untouched(c))
+                    .count();
                 let new = review.comments.iter().filter(|c| fresh(c)).count();
                 let unposted = review
                     .comments
                     .iter()
-                    .filter(|c| c["resolved"] != true && c["suggested"] != true && c["posted"].is_null())
+                    .filter(|c| {
+                        c["resolved"] != true && c["suggested"] != true && c["note"] != true && c["posted"].is_null()
+                    })
                     .count();
                 let reviews: Vec<Value> = review
                     .rows
@@ -213,22 +276,6 @@ impl Fake {
                           "comments": 0, "replies": 1, "resolved": 1 },
                     ],
                     "files": files, "tree": tree, "context": review.context,
-                    "annotations": [
-                        { "id": 1, "path": "src/lib.rs", "side": "base", "from": 2, "line": 2, "author": "rb-annotator",
-                          "what": "The crate no longer has the old module.",
-                          "why": "Nobody calls it.", "source": "the description" },
-                        { "id": 2, "path": "src/lib.rs", "side": "head", "from": 1, "line": 1, "author": "rb-annotator",
-                          "what": "The crate has a retry module." },
-                        { "id": 3, "path": "src/old.rs", "side": "base", "from": 1, "line": 2, "author": "rb-annotator",
-                          "what": "old() is gone, with its file.",
-                          "why": "Nobody calls it.", "source": "the description" },
-                        { "id": 4, "path": "src/sync.rs", "side": "base", "from": 3, "line": 7, "author": "rb-annotator",
-                          "what": "A failed copy no longer ends the sync on its first try." },
-                        { "id": 5, "path": "src/sync.rs", "side": "head", "from": 3, "line": 9, "author": "rb-annotator",
-                          "what": "Each copy is tried up to three times, 200 ms apart, before the sync gives up.",
-                          "why": "Copies over a flaky network drive fail now and then; the nightly sync failed twice last week on one file each time.",
-                          "source": "the description and the note Why" },
-                    ],
                     "comments": review.comments.iter().map(|c| {
                         let mut c = c.clone();
                         c["new"] = json!(fresh(&c));
@@ -385,11 +432,12 @@ impl Fake {
             }
             ("POST", "/api/post") => {
                 let mut n = 0;
-                for c in review
-                    .comments
-                    .iter_mut()
-                    .filter(|c| c["resolved"] != true && c["suggested"] != true && c["posted"].is_null())
-                {
+                for c in review.comments.iter_mut().filter(|c| {
+                    c["resolved"] != true
+                        && c["suggested"] != true
+                        && (c["note"] != true || body["notes"] == true)
+                        && c["posted"].is_null()
+                }) {
                     c["posted"] = json!(AT + 1000);
                     n += 1;
                 }
@@ -712,6 +760,13 @@ fn messages(c: &Value) -> u64 {
 /// As rb decides it: open, someone other than jeff said the last word, and
 /// jeff hasn't acked it since.
 fn fresh(c: &Value) -> bool {
+    // A hunk note nobody answered needs nobody, as in rb.
+    let answered = c["replies"]
+        .as_array()
+        .is_some_and(|r| r.iter().any(|r| r["author"] != c["author"]));
+    if c["note"] == true && !answered {
+        return false;
+    }
     let last = c["replies"]
         .as_array()
         .and_then(|r| r.last())

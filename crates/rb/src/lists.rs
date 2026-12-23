@@ -341,8 +341,9 @@ fn commentable(review: &Review) -> BTreeMap<String, Hunks> {
 /// Posts an external review's pending comments to its pull request on
 /// GitHub, with a summary and a verdict: COMMENT, APPROVE or
 /// REQUEST_CHANGES. Comments on lines outside the diff, which GitHub
-/// won't take on a line, go in the summary. Returns what was posted.
-pub fn post(state: &mut State, i: usize, body: &str, event: &str) -> Result<Value, Error> {
+/// won't take on a line, go in the summary. Hunk notes stay behind unless
+/// `notes` asks for them. Returns what was posted.
+pub fn post(state: &mut State, i: usize, body: &str, event: &str, notes: bool) -> Result<Value, Error> {
     let review = &state.reviews[i];
     let (Some(repo), Some(pr)) = (review.repo.clone(), review.pr) else {
         return Err(Error::new(format!(
@@ -376,7 +377,11 @@ pub fn post(state: &mut State, i: usize, body: &str, event: &str) -> Result<Valu
     let mut comments = Vec::new();
     let mut outside = Vec::new();
     let mut ids = Vec::new();
-    for c in review.comments.iter().filter(|c| c.posted.is_none() && !c.resolved) {
+    for c in review
+        .comments
+        .iter()
+        .filter(|c| c.posted.is_none() && !c.resolved && (notes || !c.note))
+    {
         let mut text = c.body.clone();
         for r in &c.replies {
             text.push_str(&format!("\n\n**{}:** {}", r.author, r.body));

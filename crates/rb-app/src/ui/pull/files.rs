@@ -169,13 +169,6 @@ pub(crate) enum Row {
         sig: u64,
         last: bool,
     },
-    /// A note on what a hunk's removed or added lines do and why, under
-    /// the side's last line.
-    Annotation {
-        file: u32,
-        id: u64,
-        last: bool,
-    },
     /// A new comment being written under its line.
     Composer {
         file: u32,
@@ -211,20 +204,16 @@ fn rows(state: &State, detail: &Detail) -> Vec<Row> {
     let shown = state.shown_files(detail);
     let at = state.at_file.as_ref().map(|(f, _)| f.as_str());
     let mut threads: HashMap<(&str, bool, u32), Vec<&Comment>> = HashMap::new();
-    for c in detail.comments.iter().filter(|c| !c.resolved) {
+    // Hunk notes hide with the toolbar's Notes.
+    for c in detail
+        .comments
+        .iter()
+        .filter(|c| !c.resolved && !(c.note && state.diff.hide_annotations))
+    {
         threads
             .entry((c.path.as_str(), c.side == Side::Head, c.line))
             .or_default()
             .push(c);
-    }
-    let mut notes: HashMap<(&str, bool, u32), Vec<u64>> = HashMap::new();
-    if !state.diff.hide_annotations {
-        for a in &detail.annotations {
-            notes
-                .entry((a.path.as_str(), a.side == Side::Head, a.line))
-                .or_default()
-                .push(a.id);
-        }
     }
     let composer = state
         .composer
@@ -244,9 +233,6 @@ fn rows(state: &State, detail: &Detail) -> Vec<Row> {
                     // The comments under a line: its open threads, then the
                     // comment being written on it.
                     let under = |rows: &mut Vec<Row>, head: bool, n: u32| {
-                        for &id in notes.get(&(change.path.as_str(), head, n)).into_iter().flatten() {
-                            rows.push(Row::Annotation { file, id, last: false });
-                        }
                         for t in threads.get(&(change.path.as_str(), head, n)).into_iter().flatten() {
                             rows.push(Row::Thread {
                                 file,
@@ -305,12 +291,8 @@ fn rows(state: &State, detail: &Detail) -> Vec<Row> {
                             }
                         }
                     }
-                    if let Some(
-                        Row::Line { last, .. }
-                        | Row::Thread { last, .. }
-                        | Row::Annotation { last, .. }
-                        | Row::Composer { last, .. },
-                    ) = rows.last_mut()
+                    if let Some(Row::Line { last, .. } | Row::Thread { last, .. } | Row::Composer { last, .. }) =
+                        rows.last_mut()
                     {
                         *last = true
                     }
@@ -596,7 +578,6 @@ fn part(r: &Row) -> Option<u64> {
         | Row::Note { file }
         | Row::Line { file, .. }
         | Row::Thread { file, .. }
-        | Row::Annotation { file, .. }
         | Row::Composer { file, .. } => Some(*file as u64),
         Row::Gap => None,
     }
@@ -763,10 +744,6 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
                     .into_any_element(),
             )
         }
-        Row::Annotation { file, id, last } => match detail.annotations.iter().find(|a| a.id == id) {
-            Some(a) => boxed(file, last, annotation_box(a).into_any_element()),
-            None => div().into_any_element(),
-        },
         Row::Composer { file, last, .. } => {
             let field = workbench.composer.as_ref().map(|f| f.input.clone());
             let inner = match (state.composer.as_ref(), field) {
@@ -886,85 +863,9 @@ fn tree_toggle(state: &State, send: &Send) -> impl IntoElement {
     )
 }
 
-/// A note on what part of a hunk does and why, quieter than a comment:
-/// nobody answers it.
-fn annotation_box(a: &crate::api::Annotation) -> impl IntoElement {
-    let side = if a.side == Side::Head { "added" } else { "removed" };
-    let lines = if a.from == a.line {
-        format!("line {}", a.line)
-    } else {
-        format!("lines {}-{}", a.from, a.line)
-    };
-    let label = |text: &'static str| {
-        div()
-            .flex_none()
-            .w(px(36.))
-            .text_color(ink(FG_MUTED))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(text)
-    };
-    // Built before the why, so it reads first when both are selected.
-    let what = crate::ui::select::text("what", a.what.clone());
-    let why = if a.why.trim().is_empty() {
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_color(ink(FG_MUTED))
-            .italic()
-            .child("The reason isn't recorded.")
-    } else {
-        let mut text = a.why.clone();
-        if let Some(source) = a.source.as_deref().filter(|s| !s.is_empty()) {
-            text.push_str(&format!(" ({source})"));
-        }
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_color(ink(FG_MUTED))
-            .child(crate::ui::select::text("why", text))
-    };
-    div()
-        .id(SharedString::from(format!("annotation-{}", a.id)))
-        .test_support()
-        .role(Role::Note)
-        .aria_label(format!("What the {side} {lines} do: {}", a.what))
-        .px(px(12.))
-        .py(px(6.))
-        .flex()
-        .gap(px(8.))
-        .border_t_1()
-        .border_b_1()
-        .border_color(ink(BORDER_MUTED))
-        .bg(tint(ACCENT, 0.05))
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .child(div().pt(px(1.)).child(octicon("light-bulb", FG_MUTED).size(px(14.))))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .child(label("What"))
-                        .child(div().flex_1().min_w_0().text_color(ink(FG)).child(what))
-                        // Which side it's on, since split shows both beside each other.
-                        .child(div().flex_none().text_color(ink(FG_MUTED)).child(format!(
-                            "{} {lines}",
-                            if a.side == Side::Head { "Added" } else { "Removed" }
-                        ))),
-                )
-                .child(div().flex().gap(px(6.)).child(label("Why")).child(why)),
-        )
-}
-
 /// Shows or hides the notes on each hunk, with how many there are.
 fn annotations_toggle(state: &State, detail: &Detail, prefix: &'static str, send: &Send) -> Option<AnyElement> {
-    let count = detail.annotations.len();
+    let count = detail.comments.iter().filter(|c| c.note && !c.resolved).count();
     if count == 0 {
         return None;
     }
@@ -975,9 +876,9 @@ fn annotations_toggle(state: &State, detail: &Detail, prefix: &'static str, send
             .test_support()
             .role(Role::Switch)
             .aria_label(if hidden {
-                format!("Show {count} annotations")
+                format!("Show {count} hunk notes")
             } else {
-                format!("Hide {count} annotations")
+                format!("Hide {count} hunk notes")
             })
             .flex_none()
             .h(px(28.))

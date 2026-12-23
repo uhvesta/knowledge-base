@@ -588,6 +588,9 @@ enum Command {
         approve: bool,
         #[arg(long)]
         request_changes: bool,
+        /// Post the agent's hunk notes too, which stay in rb otherwise.
+        #[arg(long)]
+        notes: bool,
     },
     /// The stack a review is in: view it, or for your own stack on GitHub,
     /// rebase it or merge it up to the review, through the gh stack
@@ -1157,7 +1160,7 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                 None => pick_for(&state, &path, &here)?,
             };
             let author = author.unwrap_or_else(|| comments::default_author(&state.reviews[i]));
-            let (id, replaced) = annotations::add(
+            let (id, outcome) = annotations::add(
                 &mut state,
                 i,
                 annotations::New {
@@ -1174,14 +1177,15 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             )?;
             store.save(&state)?;
             if json {
-                say(pretty(&json!({ "id": id, "replaced": replaced })));
-            } else if replaced.is_empty() {
-                say(format!("Annotation #{id} added."));
+                say(pretty(&json!({ "id": id, "outcome": outcome.word() })));
             } else {
-                say(format!(
-                    "Annotation #{id} added in place of #{}.",
-                    replaced.iter().map(u64::to_string).collect::<Vec<_>>().join(", #")
-                ));
+                say(match outcome {
+                    annotations::Outcome::Added => format!("Note #{id} added."),
+                    annotations::Outcome::Updated => format!("Note #{id} updated."),
+                    annotations::Outcome::Kept => {
+                        format!("Note #{id} kept as it is: it's resolved or someone answered it.")
+                    }
+                });
             }
         }
         Command::Annotations { remove, clear, r#in } => {
@@ -1193,7 +1197,7 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                     say(pretty(&json!({ "removed": removed })));
                 } else {
                     say(format!(
-                        "Took {removed} annotation{} off.",
+                        "Took {removed} note{} off.",
                         if removed == 1 { "" } else { "s" }
                     ));
                 }
@@ -1230,6 +1234,7 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                     author,
                     body: words(text)?,
                     suggested: self_review,
+                    note: false,
                     meta: meta.clone(),
                 },
             )?;
@@ -1660,6 +1665,7 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             body,
             approve,
             request_changes,
+            notes,
         } => {
             let i = state.find(&review)?;
             let body = match body {
@@ -1673,7 +1679,7 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             } else {
                 "COMMENT"
             };
-            let posted = lists::post(&mut state, i, &body, event)?;
+            let posted = lists::post(&mut state, i, &body, event, notes)?;
             store.save(&state)?;
             if json {
                 say(pretty(&posted));

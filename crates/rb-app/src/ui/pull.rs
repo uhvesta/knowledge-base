@@ -1231,7 +1231,11 @@ fn thread_box(
                                         .flex()
                                         .items_center()
                                         .gap(px(6.))
-                                        .child(div().font_weight(FontWeight::SEMIBOLD).child(author.clone()))
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(sel("author", author.clone())),
+                                        )
                                         .child(div().text_size(px(12.)).text_color(ink(FG_MUTED)).child(ago(at)))
                                         .when(is_agent(&author) || meta.is_some(), |d| d.child(role("agent")))
                                         .children(sessions::chip(format!("chip-{id}-{n}"), meta.as_ref(), send))
@@ -1244,6 +1248,19 @@ fn thread_box(
                                                     .test_support()
                                                     .aria_label("New to you")
                                                     .child(label("New", ACCENT)),
+                                            )
+                                        })
+                                        .when(n == 0 && comment.note, |d| {
+                                            d.child(
+                                                div()
+                                                    .id(SharedString::from(format!("note-mark-{id}")))
+                                                    .test_support()
+                                                    .aria_label("An agent's note on what this hunk does and why")
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.))
+                                                    .child(octicon("light-bulb", FG_MUTED).size(px(12.)))
+                                                    .child(label("Hunk note", 0x8B949E)),
                                             )
                                         })
                                         .when(n == 0 && comment.suggested, |d| {

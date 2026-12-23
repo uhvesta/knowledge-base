@@ -459,6 +459,7 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                             author: author(),
                             body,
                             suggested: args.get("self_review").and_then(Value::as_bool).unwrap_or(false),
+                            note: false,
                             meta: meta(args)?,
                         },
                     )?
@@ -570,7 +571,7 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                 Some("head") | None => Side::Head,
                 Some(other) => return Err(Error::new(format!("side is head or base, not {other}."))),
             };
-            let (id, replaced) = crate::annotations::add(
+            let (id, outcome) = crate::annotations::add(
                 &mut state,
                 i,
                 crate::annotations::New {
@@ -590,7 +591,7 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                 },
             )?;
             store.save(&state)?;
-            Ok(json!({ "id": id, "replaced": replaced }))
+            Ok(json!({ "id": id, "outcome": outcome.word() }))
         }
         "remove_annotations" => {
             let i = state.find(&need(args, "review")?)?;
@@ -599,7 +600,9 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_u64).collect());
             if ids.is_none() && args.get("all").and_then(Value::as_bool) != Some(true) {
-                return Err(Error::new("Give ids, or all: true to take every annotation off."));
+                return Err(Error::new(
+                    "Give ids, or all: true to take every unanswered hunk note off.",
+                ));
             }
             let removed = crate::annotations::remove(&mut state, i, ids.as_deref());
             store.save(&state)?;
@@ -856,7 +859,7 @@ fn tools() -> Value {
         {
             "name": "list_hunks",
             "title": "Every hunk, and which still need a note",
-            "description": "Every hunk of the review, file by file, as rb web shows them: its lines, the lines its removed side covers on the base and its added side on the head, and the annotation on each side or null. counts says how many sides are still missing one. why_from has what the change records about why: the title, the description and notes attached to it, and every commit message. annotator names the helper agent and model the person set for writing annotations. Use it before annotating, and again after, to check none is missing.",
+            "description": "Every hunk of the review, file by file, as rb web shows them: its lines, the lines its removed side covers on the base and its added side on the head, and the note on each side (its comment id, body, whether it's resolved and how many replies) or null. counts says how many sides are still missing one. why_from has what the change records about why: the title, the description and notes attached to it, and every commit message. annotator names the helper agent and model the person set for writing annotations. Use it before annotating, and again after, to check none is missing.",
             "inputSchema": { "type": "object", "required": ["review"], "properties": {
                 "review": review,
                 "missing": { "type": "boolean", "description": "Only the hunks that still lack a note on a side." }
@@ -866,7 +869,7 @@ fn tools() -> Value {
         {
             "name": "annotate",
             "title": "Note what a hunk does and why",
-            "description": "Put an annotation on one side of a hunk: on its removed lines (side base) or its added lines (side head). what says what is true once this part is in, as an outcome, not a retelling of the code. why says why, only from what the change records (its description, a commit message, an attached note or the code's own comments); leave it empty when nothing records it, and rb shows that. An annotation isn't a comment: nobody answers it, pull_comments leaves it out and it's never posted to GitHub. A new one on the same lines replaces the old.",
+            "description": "Put a note on one side of a hunk: on its removed lines (side base) or its added lines (side head). what says what is true once this part is in, as an outcome, not a retelling of the code. why says why, only from what the change records (its description, a commit message, an attached note or the code's own comments); leave it empty when nothing records it, and rb says so. The note is a comment marked as a note, which the person can answer and resolve; until someone answers it, it needs nobody, pull_comments leaves it out and posting to GitHub leaves it behind. Where that side has a note already, an unanswered one is rewritten and a resolved or answered one is kept (outcome added, updated or kept), so running again adds none twice.",
             "inputSchema": { "type": "object", "required": ["review", "path", "line", "what"], "properties": {
                 "review": review,
                 "path": { "type": "string", "description": "The file, relative to the review's folder." },
@@ -883,7 +886,7 @@ fn tools() -> Value {
         {
             "name": "remove_annotations",
             "title": "Take annotations off",
-            "description": "Take annotations off a review: the ids given, such as list_hunks' stale ones, or all of them with all: true.",
+            "description": "Take hunk notes nobody has answered off a review: the ids given, such as list_hunks' stale ones, or all of them with all: true. Answered notes are conversations and stay.",
             "inputSchema": { "type": "object", "required": ["review"], "properties": {
                 "review": review,
                 "ids": { "type": "array", "items": { "type": "integer" } },

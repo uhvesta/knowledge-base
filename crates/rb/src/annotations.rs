@@ -1,9 +1,9 @@
-//! Notes on what each hunk of a review does and why, for reading a change
-//! rather than answering it. An agent lists the hunks, writes a note on
-//! each one's removed lines and on its added lines, and lists them again
-//! to see that none is left. They live beside the comments, not among
-//! them, so `rb pull`, the counts of what needs you and posting to GitHub
-//! never see them.
+//! Notes on what each hunk of a review does and why. An agent lists the
+//! hunks, writes a note on each one's removed lines and on its added lines,
+//! and lists them again to see that none is left. A note is a comment
+//! marked as one, so it can be answered and resolved like any other; until
+//! someone answers it, it needs nobody, `rb pull` leaves it out, and
+//! posting to GitHub leaves it behind unless asked.
 
 use serde_json::{Value, json};
 
@@ -11,7 +11,7 @@ use crate::Error;
 use crate::comments;
 use crate::conversations::{Hunk, parse_hunks};
 use crate::review::{self, Kind};
-use crate::store::{Annotation, Meta, Review, Side, State};
+use crate::store::{Comment, Meta, Review, Side, State};
 
 /// GitHub's three lines around each change, so the hunks are the ones the
 /// page shows.
@@ -86,13 +86,29 @@ fn overlaps(a: (u32, u32), from: u32, line: u32) -> bool {
     from <= a.1 && a.0 <= line
 }
 
-/// The note on one side of a hunk, if there is one.
-fn note_on<'a>(review: &'a Review, path: &str, side: Side, span: Option<(u32, u32)>) -> Option<&'a Annotation> {
+/// The lines a comment is on, first to last.
+fn span_of(c: &Comment) -> (u32, u32) {
+    (c.from.unwrap_or(c.line).min(c.line), c.line)
+}
+
+/// The note on one side of a hunk, if there is one, resolved or not.
+fn note_on<'a>(review: &'a Review, path: &str, side: Side, span: Option<(u32, u32)>) -> Option<&'a Comment> {
     let span = span?;
-    review
-        .annotations
-        .iter()
-        .find(|a| a.path == path && a.side == side && overlaps(span, a.from, a.line))
+    review.comments.iter().find(|c| {
+        let (from, line) = span_of(c);
+        c.note && c.path == path && c.side == side && overlaps(span, from, line)
+    })
+}
+
+/// A note's comment body: the what, then the why or that nothing
+/// records it.
+pub fn body(what: &str, why: &str, source: Option<&str>) -> String {
+    let why = match (why.trim(), source.map(str::trim).filter(|s| !s.is_empty())) {
+        ("", _) => "Not recorded.".to_string(),
+        (why, Some(source)) => format!("{why} ({source})"),
+        (why, None) => why.to_string(),
+    };
+    format!("**What:** {}\n\n**Why:** {why}", what.trim())
 }
 
 /// `list_hunks`: every hunk with its lines, the note on each of its sides
@@ -113,13 +129,13 @@ pub fn list(review: &Review, only_missing: bool) -> Result<Value, Error> {
         if only_missing && has == needs {
             continue;
         }
-        let side = |span: Option<(u32, u32)>, note: Option<&Annotation>, side: &str| match span {
+        let side = |span: Option<(u32, u32)>, note: Option<&Comment>, side: &str| match span {
             None => Value::Null,
             Some((from, to)) => json!({
                 "side": side,
                 "from": from,
                 "to": to,
-                "annotation": note.map(|a| json!({ "id": a.id, "what": a.what, "why": a.why })),
+                "annotation": note.map(|c| json!({ "id": c.id, "body": c.body, "resolved": c.resolved, "replies": c.replies.len() })),
             }),
         };
         let lines: Vec<String> = p
@@ -148,18 +164,20 @@ pub fn list(review: &Review, only_missing: bool) -> Result<Value, Error> {
     }
     // Notes on lines no hunk has any more, from an earlier version.
     let stale: Vec<u64> = review
-        .annotations
+        .comments
         .iter()
-        .filter(|a| {
+        .filter(|c| c.note && !c.resolved)
+        .filter(|c| {
+            let (from, line) = span_of(c);
             !parts.iter().any(|p| {
-                p.path == a.path
-                    && match a.side {
-                        Side::Base => p.removed.is_some_and(|s| overlaps(s, a.from, a.line)),
-                        Side::Head => p.added.is_some_and(|s| overlaps(s, a.from, a.line)),
+                p.path == c.path
+                    && match c.side {
+                        Side::Base => p.removed.is_some_and(|s| overlaps(s, from, line)),
+                        Side::Head => p.added.is_some_and(|s| overlaps(s, from, line)),
                     }
             })
         })
-        .map(|a| a.id)
+        .map(|c| c.id)
         .collect();
     Ok(json!({
         "review": review.name,
@@ -271,10 +289,31 @@ pub struct New {
     pub meta: Option<Meta>,
 }
 
-/// Puts a note on lines of a hunk, in place of any note already on that
-/// side of it, so running the notes again leaves one each. Returns its id
-/// and the ids it replaced.
-pub fn add(state: &mut State, i: usize, new: New) -> Result<(u64, Vec<u64>), Error> {
+/// What `annotate` did with a note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Added,
+    /// Its earlier note, which nobody had answered, now says this.
+    Updated,
+    /// Its earlier note is resolved or answered, so it stays as it is.
+    Kept,
+}
+
+impl Outcome {
+    pub fn word(self) -> &'static str {
+        match self {
+            Outcome::Added => "added",
+            Outcome::Updated => "updated",
+            Outcome::Kept => "kept",
+        }
+    }
+}
+
+/// Puts a note on lines of a hunk as a comment marked as a note. Where
+/// that side of the hunk has one already, it's rewritten if nobody has
+/// answered it, and otherwise left alone: running the notes again adds
+/// none twice and opens none that was resolved.
+pub fn add(state: &mut State, i: usize, new: New) -> Result<(u64, Outcome), Error> {
     let what = new.what.trim().to_string();
     if what.is_empty() {
         return Err(Error::new("Give what: what's true once this part of the change is in."));
@@ -292,14 +331,14 @@ pub fn add(state: &mut State, i: usize, new: New) -> Result<(u64, Vec<u64>), Err
     let review = &state.reviews[i];
     let path = review::relative(&review.path, &new.path)?;
     let parts = hunks(review)?;
-    let lands = parts.iter().any(|p| {
-        p.path == path
-            && match new.side {
-                Side::Base => p.removed.is_some_and(|s| overlaps(s, from, line)),
-                Side::Head => p.added.is_some_and(|s| overlaps(s, from, line)),
-            }
+    let span = parts.iter().find_map(|p| {
+        let s = match new.side {
+            Side::Base => p.removed,
+            Side::Head => p.added,
+        }?;
+        (p.path == path && overlaps(s, from, line)).then_some(s)
     });
-    if !lands {
+    let Some(span) = span else {
         let which = match new.side {
             Side::Base => "removed",
             Side::Head => "added",
@@ -307,71 +346,77 @@ pub fn add(state: &mut State, i: usize, new: New) -> Result<(u64, Vec<u64>), Err
         return Err(Error::new(format!(
             "No hunk in {path} has {which} lines at {from}-{line}. list_hunks gives each hunk's lines: removed lines are on side base, added on head."
         )));
+    };
+    let text = body(&what, &why, new.source.as_deref());
+    if let Some(c) = note_on(review, &path, new.side, Some(span)) {
+        let id = c.id;
+        if c.resolved || !c.untouched_note() {
+            return Ok((id, Outcome::Kept));
+        }
+        let c = state.reviews[i]
+            .comments
+            .iter_mut()
+            .find(|c| c.id == id)
+            .expect("found above");
+        c.body = text;
+        c.author = new.author;
+        c.at = comments::now();
+        c.meta = new.meta;
+        return Ok((id, Outcome::Updated));
     }
-    let replaced: Vec<u64> = review
-        .annotations
-        .iter()
-        .filter(|a| a.path == path && a.side == new.side && overlaps((from, line), a.from, a.line))
-        .map(|a| a.id)
-        .collect();
-    let review = &mut state.reviews[i];
-    review.annotations.retain(|a| !replaced.contains(&a.id));
-    let id = review
-        .annotations
-        .iter()
-        .map(|a| a.id)
-        .chain(replaced.iter().copied())
-        .max()
-        .unwrap_or(0)
-        + 1;
-    review.annotations.push(Annotation {
-        id,
-        path,
-        side: new.side,
-        from,
-        line,
-        what,
-        why,
-        source: new.source.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-        author: new.author,
-        at: comments::now(),
-        meta: new.meta,
-    });
-    review
-        .annotations
-        .sort_by(|a, b| (&a.path, a.side == Side::Head, a.from).cmp(&(&b.path, b.side == Side::Head, b.from)));
-    Ok((id, replaced))
+    let root = state.reviews[i].path.clone();
+    let id = comments::add(
+        state,
+        i,
+        comments::New {
+            path: root.join(&path).to_string_lossy().into_owned(),
+            line,
+            from: (from < line).then_some(from),
+            side: new.side,
+            author: new.author,
+            body: text,
+            suggested: false,
+            meta: new.meta,
+            note: true,
+        },
+    )?;
+    Ok((id, Outcome::Added))
 }
 
-/// Takes notes off: the ones named, or all of them.
+/// Takes notes off that nobody answered: the ones named, or all of them.
+/// A note someone answered is a conversation, and stays.
 pub fn remove(state: &mut State, i: usize, ids: Option<&[u64]>) -> usize {
     let review = &mut state.reviews[i];
-    let before = review.annotations.len();
-    match ids {
-        Some(ids) => review.annotations.retain(|a| !ids.contains(&a.id)),
-        None => review.annotations.clear(),
-    }
-    before - review.annotations.len()
+    let before = review.comments.len();
+    review
+        .comments
+        .retain(|c| !(c.untouched_note() && ids.is_none_or(|ids| ids.contains(&c.id))));
+    before - review.comments.len()
 }
 
 /// The notes as text, for `rb annotations`.
 pub fn text(review: &Review) -> String {
-    if review.annotations.is_empty() {
-        return format!("{} has no annotations.\n", review.name);
+    let notes: Vec<&Comment> = review.comments.iter().filter(|c| c.note).collect();
+    if notes.is_empty() {
+        return format!("{} has no hunk notes.\n", review.name);
     }
     let mut out = String::new();
-    for a in &review.annotations {
-        let side = match a.side {
+    for c in notes {
+        let side = match c.side {
             Side::Base => "removed",
             Side::Head => "added",
         };
-        out.push_str(&format!(
-            "#{} {}:{}-{} ({side})\n  What: {}\n",
-            a.id, a.path, a.from, a.line, a.what
-        ));
-        match a.why.as_str() {
-            "" => out.push_str("  Why: not recorded\n"),
-            why => out.push_str(&format!("  Why: {why}\n")),
+        let (from, line) = span_of(c);
+        let state = if c.resolved {
+            ", resolved"
+        } else if !c.untouched_note() {
+            ", answered"
+        } else {
+            ""
+        };
+        out.push_str(&format!("#{} {}:{from}-{line} ({side}{state})\n", c.id, c.path));
+        for l in c.body.lines().filter(|l| !l.trim().is_empty()) {
+            out.push_str(&format!("  {}\n", l.replace("**", "")));
         }
     }
     out
@@ -392,7 +437,11 @@ pub fn hunks_text(listed: &Value) -> String {
                 "  {name} {}-{}: {}\n",
                 s["from"],
                 s["to"],
-                s["annotation"]["what"].as_str().unwrap_or("needs a note")
+                s["annotation"]["body"]
+                    .as_str()
+                    .and_then(|b| b.lines().next())
+                    .map(|l| l.replace("**", ""))
+                    .unwrap_or_else(|| "needs a note".into())
             ),
         };
         out.push_str(&format!(

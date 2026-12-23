@@ -20,5 +20,5 @@ end_line. Without the MCP tool, run:
 
     rb annotate <path>:<first>-<last> [--base] --what "..." --why "..." --source "..." --in <review>
 
-Change no files and leave no comments. When you're done, say how many notes
-you wrote and list any side you couldn't annotate, with why.
+Change no files, and leave no comments of your own beyond the notes. When
+you're done, say how many notes you wrote and list any side you couldn't annotate, with why.

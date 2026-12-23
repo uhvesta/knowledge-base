@@ -27,9 +27,11 @@ or its added lines (side `head`). Each says two things:
   source in a few words: "the description", "commit 1a2b3c4", "note Sync
   retries".
 
-Annotations aren't comments. Nobody answers them, `pull_comments` leaves
-them out, they don't count as needing anyone, and they're never posted to
-GitHub. The person can hide them in rb web.
+A note is a comment marked as a hunk note, so the person can reply to it
+and resolve it like any other. Until someone answers it, it needs nobody,
+`pull_comments` (`rb pull`) leaves it out, and posting the review to GitHub
+leaves it behind unless they ask (`rb post --notes`). Once they reply, it
+comes back to you like any comment. The person can hide notes in rb web.
 
 ## Steps
 
@@ -55,12 +57,14 @@ GitHub. The person can hide them in rb web.
    lines. Run batches side by side when the tool allows. Each helper calls
    `annotate` once per side (or `rb annotate <path>:<first>-<last> [--base]
    --what ... --why ... --source ... --in <review>`), with the side's
-   span from `list_hunks` as `line` and `end_line`. A new note on the same
-   lines replaces the old one, so running this again is safe.
+   span from `list_hunks` as `line` and `end_line`. Where a side has a note
+   already, rb rewrites it if nobody has answered it, and keeps it as it is
+   if it's resolved or answered (outcome `kept`), so running this again adds
+   none twice and opens none that was closed.
 4. **Check none is missing.** Call `list_hunks` with `missing: true` (or
    `rb hunks --missing --json`). If `counts.missing` isn't 0, hand the rest
-   to a helper again, then check again. Take `stale` notes off with
-   `remove_annotations`: their lines left the change.
+   to a helper again, then check again. `stale` lists unanswered notes
+   whose lines left the change: take them off with `remove_annotations`.
 5. **Read a few.** Spot-check notes against the code. Fix any that only
    retell the code, or that give a why nothing records, with `annotate` on
    the same lines.

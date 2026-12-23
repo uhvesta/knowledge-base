@@ -157,6 +157,7 @@ struct Note {
     posted: bool,
     pending: bool,
     self_review: bool,
+    hunk_note: bool,
 }
 
 impl Note {
@@ -179,8 +180,9 @@ impl Note {
             sessions,
             resolved: c.resolved,
             posted: c.posted.is_some(),
-            pending: external && c.posted.is_none() && !c.resolved && !c.suggested,
+            pending: external && c.posted.is_none() && !c.resolved && !c.suggested && !c.note,
             self_review: c.suggested,
+            hunk_note: c.note,
         }
     }
 
@@ -193,6 +195,7 @@ impl Note {
             posted: self.posted,
             pending: self.pending,
             self_review: self.self_review,
+            hunk_note: self.hunk_note,
         }
     }
 }

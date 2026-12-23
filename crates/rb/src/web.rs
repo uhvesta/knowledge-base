@@ -936,6 +936,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                         author: author(state, i),
                         body: body["body"].as_str().unwrap_or_default().to_string(),
                         suggested: false,
+                        note: false,
                         meta: crate::store::Meta::from_json(body.get("meta"))?,
                     },
                 )?;
@@ -1049,6 +1050,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                     i,
                     body["body"].as_str().unwrap_or_default(),
                     body["event"].as_str().unwrap_or("COMMENT"),
+                    body["notes"].as_bool().unwrap_or(false),
                 )
             }),
             ("POST", "/api/stack") => change(shared, &body, |state, i| {
@@ -1246,7 +1248,7 @@ fn reviews(shared: &Shared) -> Result<Response, Error> {
                 let mut about = review::about_at(r, snapshot.as_ref().map(|s| s.base.as_str()));
                 crate::lists::describe(&state, i, &mut about);
                 about["open"] = json!(snapshot.map(|s| s.changes.iter().filter(|c| !c.seen).count()));
-                about["comments"] = json!(r.comments.iter().filter(|c| !c.resolved).count());
+                about["comments"] = json!(r.comments.iter().filter(|c| !c.resolved && !c.untouched_note()).count());
                 about["new"] = json!(comments::new_count(r));
                 about
             })
@@ -1292,7 +1294,6 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
         "tree": *snapshot.tree,
         "comments": comments::list(review, true),
         "context": crate::context::list(review),
-        "annotations": review.annotations,
     })))
 }
 

@@ -107,15 +107,14 @@ pub struct Review {
     /// GitHub last said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack: Option<Stack>,
-    /// Notes on what each hunk does and why, for reading the change. They
-    /// aren't comments: nobody answers them, `rb pull` leaves them out and
-    /// they're never posted to GitHub.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Hunk notes as 0.3.42 kept them, apart from the comments. They're
+    /// read once and become comments marked as notes.
+    #[serde(default, skip_serializing)]
     pub annotations: Vec<Annotation>,
 }
 
-/// A note on a hunk's removed lines or its added lines: what is true once
-/// the change is in, and why it was made.
+/// A hunk note as 0.3.42 kept it: what is true once the lines are in, and
+/// why. Read only to make it a comment.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Annotation {
     pub id: u64,
@@ -183,7 +182,7 @@ impl Review {
         }
         self.comments
             .iter()
-            .filter(|c| c.posted.is_none() && !c.resolved)
+            .filter(|c| c.posted.is_none() && !c.resolved && !c.note)
             .count()
     }
 }
@@ -359,6 +358,18 @@ pub struct Comment {
     /// review. Until then it's pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted: Option<u64>,
+    /// An agent's note on what a hunk does and why, from `rb annotate`.
+    /// Until someone answers it, it needs nobody, `rb pull` leaves it out,
+    /// and it isn't posted to GitHub unless asked for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note: bool,
+}
+
+impl Comment {
+    /// A hunk note nobody but its writer has answered.
+    pub fn untouched_note(&self) -> bool {
+        self.note && self.replies.iter().all(|r| r.author == self.author)
+    }
 }
 
 /// The reviewer's call on a comment an agent left in a self-review.
@@ -401,6 +412,35 @@ impl Side {
 
 pub struct Store {
     pub home: PathBuf,
+}
+
+impl Review {
+    /// Turns hunk notes kept apart, as 0.3.42 did, into comments marked as
+    /// notes, so they can be answered and resolved like any other.
+    pub fn notes_from_annotations(&mut self) {
+        for a in std::mem::take(&mut self.annotations) {
+            let id = self.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+            self.comments.push(Comment {
+                id,
+                path: a.path,
+                line: a.line,
+                from: (a.from < a.line).then_some(a.from),
+                side: a.side,
+                text: None,
+                author: a.author,
+                body: crate::annotations::body(&a.what, &a.why, a.source.as_deref()),
+                at: a.at,
+                resolved: false,
+                replies: Vec::new(),
+                suggested: false,
+                verdict: None,
+                acked: None,
+                meta: a.meta,
+                posted: None,
+                note: true,
+            });
+        }
+    }
 }
 
 /// The state held by [`Store::lock`].
@@ -485,6 +525,9 @@ impl State {
     /// a time it was opened if it has none. Runs on load and after a
     /// review is added.
     pub fn number(&mut self) {
+        for review in &mut self.reviews {
+            review.notes_from_annotations();
+        }
         let highest = self.reviews.iter().map(|r| r.number).max().unwrap_or(0);
         let mut last = self.last_number.max(highest);
         let now = now();

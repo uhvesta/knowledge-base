@@ -256,9 +256,13 @@ fn selecting_and_copying_text() {
         !text.contains('+') && !text.contains(" 9 "),
         "no markers or numbers: {text:?}"
     );
-    // A line each, the removed line and the note between them included,
-    // as on GitHub.
-    assert_eq!(text.lines().count(), 7, "a line each: {text:?}");
+    // The removed line and the hunk note between them come too, as on
+    // GitHub, a line each.
+    assert!(text.contains("\n        copy(&change, to)?;\n"), "{text:?}");
+    assert!(
+        text.contains("\nWhat: A failed copy no longer ends the sync"),
+        "{text:?}"
+    );
     assert!(text.contains("\n        copy(&change, to)?;\n"), "{text:?}");
     assert!(screen.state(|s| s.composer.is_none()), "a drag starts no comment");
 
@@ -287,14 +291,14 @@ fn selecting_and_copying_text() {
     assert_eq!(text.trim().lines().count(), 1, "{text:?}");
 
     // The notes on a hunk.
-    let note = screen.bounds(None, "annotation-5");
+    let note = screen.bounds(Some("thread-8"), "message-8-0");
     let text = screen.drag(
-        point(note.left() + px(90.), note.top() + px(10.)),
-        point(note.right() - px(100.), note.bottom() - px(4.)),
+        point(note.left() + px(60.), note.top() + px(42.)),
+        point(note.right() - px(40.), note.bottom() - px(10.)),
     );
-    assert!(text.contains("copy is tried up to three times"), "{text:?}");
+    assert!(text.contains("A failed copy no longer ends the sync"), "{text:?}");
     assert!(
-        text.find("tried").unwrap() < text.find("flaky").unwrap(),
+        text.find("failed").unwrap() < text.find("Not recorded").unwrap(),
         "what, then why: {text:?}"
     );
 }

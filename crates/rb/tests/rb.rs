@@ -1060,23 +1060,90 @@ fn annotations_cover_every_hunk_and_stay_out_of_the_comments() {
     assert_eq!(left["counts"]["missing"], 0);
     assert_eq!(left["hunks"], json!([]));
 
-    // A note on lines no hunk has is refused, and one on the same lines
-    // takes the old one's place.
+    // A note on lines no hunk has is refused. Running again rewrites an
+    // unanswered note in place rather than adding another.
     let refused = world.rb_fails(&mine, &["annotate", "keep.txt:1", "--what", "x"]);
     assert!(refused.contains("No hunk in keep.txt"), "{refused}");
     let again = world.rb(&mine, &["annotate", "change.txt:1", "--what", "It says after."]);
-    assert!(again.contains("in place of"), "{again}");
+    assert!(again.contains("updated"), "{again}");
     let text = world.rb(&mine, &["annotations"]);
     assert_eq!(text.matches("\n#").count() + 1, 4, "{text}");
-    assert!(text.contains("Why: not recorded"), "{text}");
-    assert!(text.contains("Why: The description says so."), "{text}");
-
-    // They aren't comments.
-    assert_eq!(world.rb(&mine, &["pull"]), "mine has no open review comments.\n");
-    assert_eq!(world.rb(&mine, &["comments"]), "mine has no open comments.\n");
-
-    assert_eq!(
-        world.rb(&mine, &["annotations", "--clear"]),
-        "Took 4 annotations off.\n"
+    assert!(text.contains("Why: Not recorded."), "{text}");
+    assert!(
+        text.contains("Why: The description says so. (the description)"),
+        "{text}"
     );
+
+    // They're comments, but untouched ones need nobody and stay out of
+    // rb pull.
+    let listed = world.json(&mine, &["comments"]);
+    let notes = listed["comments"].as_array().unwrap().clone();
+    assert_eq!(notes.len(), 4);
+    assert!(
+        notes.iter().all(|c| c["note"] == true && c["new"] == false),
+        "{listed:#}"
+    );
+    assert_eq!(world.rb(&mine, &["pull"]), "mine has no open review comments.\n");
+
+    // Answered, a note comes back to the agent like any comment; resolved,
+    // running again leaves it resolved.
+    let id = notes
+        .iter()
+        .find(|c| c["path"] == "change.txt" && c["side"] == "head")
+        .unwrap()["id"]
+        .to_string();
+    world.rb(&mine, &["reply", &id, "Why", "after?", "--as", "Jeff"]);
+    assert!(world.rb(&mine, &["pull"]).contains("Why after?"));
+    let kept = world.rb(&mine, &["annotate", "change.txt:1", "--what", "Something else."]);
+    assert!(kept.contains("kept"), "an answered note stays: {kept}");
+    world.rb(&mine, &["resolve", &id, "--reviewer"]);
+    let kept = world.rb(&mine, &["annotate", "change.txt:1", "--what", "Something else."]);
+    assert!(kept.contains("kept"), "{kept}");
+    let listed = world.json(&mine, &["comments", "--all"]);
+    let note = listed["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"].as_u64().map(|n| n.to_string()) == Some(id.clone()))
+        .unwrap()
+        .clone();
+    assert_eq!(note["resolved"], true, "it stays resolved");
+    assert_eq!(
+        world.rb(&mine, &["annotations"]).matches("\n#").count() + 1,
+        4,
+        "none twice"
+    );
+
+    // Clearing takes off the notes nobody answered, and keeps the
+    // conversation.
+    assert_eq!(world.rb(&mine, &["annotations", "--clear"]), "Took 3 notes off.\n");
+}
+
+#[test]
+fn notes_kept_apart_by_0_3_42_become_comments() {
+    let world = World::new();
+    let origin = world.origin();
+    let mine = world.root.join("mine");
+    world.git(
+        &world.root,
+        &["clone", "-q", origin.to_str().unwrap(), mine.to_str().unwrap()],
+    );
+    world.write(mine.join("change.txt"), "after\n");
+    world.rb(&mine, &["local"]);
+    // What 0.3.42 saved: a note beside the comments.
+    let file = world.root.join("rb/state.json");
+    let mut state: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    state["reviews"][0]["annotations"] = json!([{
+        "id": 1, "path": "change.txt", "from": 1, "line": 1, "what": "It says after.",
+        "why": "", "author": "rb-annotator", "at": 1
+    }]);
+    std::fs::write(&file, state.to_string()).unwrap();
+    let listed = world.json(&mine, &["comments"]);
+    let c = &listed["comments"][0];
+    assert_eq!(c["note"], true, "{listed:#}");
+    assert_eq!(c["body"], "**What:** It says after.\n\n**Why:** Not recorded.");
+    let saved = world.rb(&mine, &["annotate", "change.txt:1", "--what", "Again."]);
+    assert!(saved.contains("updated"), "the same note, not a second: {saved}");
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(state["reviews"][0]["annotations"].is_null(), "{state:#}");
 }

@@ -919,8 +919,9 @@ impl State {
     }
 
     pub fn open_comments(&self) -> usize {
-        self.detail()
-            .map_or(0, |d| d.comments.iter().filter(|c| !c.resolved).count())
+        self.detail().map_or(0, |d| {
+            d.comments.iter().filter(|c| !c.resolved && !c.untouched_note()).count()
+        })
     }
 
     /// Open editors, the most recently shown first, as ⌃Tab lists them.

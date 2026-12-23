@@ -520,22 +520,21 @@ fn screens() {
     // An agent's notes on what each hunk does and why sit under the lines
     // they're on, and the toolbar hides them.
     screen.act(|window, _| {
-        let note = window.find("annotation-5").bounds();
-        let line = window.find("line-src/sync.rs-head-9").bounds();
+        let note = window.find("thread-8").bounds();
+        let line = window.find("line-src/sync.rs-base-7").bounds();
         assert!(
             note.top() >= line.bottom(),
             "the note is under its last line: {note:?} {line:?}"
         );
-        assert!(
-            window.try_find("annotation-4").is_some(),
-            "the removed side has its own"
-        );
+        assert!(window.try_find("note-mark-8").is_some(), "marked as a hunk note");
+        assert!(window.try_find("resolve-8").is_some(), "resolved like any comment");
     });
     screen.shoot(&mut snapshots, "pull-files-annotations");
     screen.act(|window, cx| window.click("sticky-annotations-toggle", cx));
     screen.settle();
     assert!(screen.state(|s| s.diff.hide_annotations));
-    screen.act(|window, _| assert!(window.try_find("annotation-5").is_none(), "hidden"));
+    screen.act(|window, _| assert!(window.try_find("thread-8").is_none(), "hidden"));
+    screen.act(|window, _| assert!(window.try_find("thread-1").is_some(), "comments stay"));
     screen.act(|window, cx| window.click("sticky-annotations-toggle", cx));
     screen.settle();
     assert!(screen.state(|s| !s.diff.hide_annotations));

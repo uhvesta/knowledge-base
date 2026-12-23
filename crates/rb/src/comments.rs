@@ -45,6 +45,8 @@ pub struct New {
     pub suggested: bool,
     /// The agent session making it, when it said.
     pub meta: Option<Meta>,
+    /// A hunk note from `rb annotate`.
+    pub note: bool,
 }
 
 /// Adds a comment on a line and returns its id.
@@ -89,6 +91,7 @@ pub fn add(state: &mut State, i: usize, new: New) -> Result<u64, Error> {
         acked: None,
         meta: new.meta,
         posted: None,
+        note: new.note,
     });
     Ok(id)
 }
@@ -220,6 +223,9 @@ fn messages(c: &Comment) -> usize {
 /// said the last word, and the reviewer hasn't acked it since. Their own
 /// reply or an ack takes it off; an agent's reply or question puts it back.
 pub fn needs_you(c: &Comment, me: &str) -> bool {
+    if c.untouched_note() {
+        return false;
+    }
     let last = c.replies.last().map_or(&c.author, |r| &r.author);
     !c.resolved && last != me && c.acked.is_none_or(|n| n < messages(c))
 }
@@ -234,6 +240,9 @@ pub fn new_count(review: &Review) -> usize {
 /// comments always, and a self-review comment once the reviewer accepted
 /// it or answered it, unless they dismissed it.
 pub fn wanted(c: &Comment) -> bool {
+    if c.note {
+        return !c.untouched_note();
+    }
     !c.suggested
         || match c.verdict {
             Some(Verdict::Accepted) => true,
@@ -489,6 +498,7 @@ mod tests {
             acked: None,
             meta: None,
             posted: None,
+            note: false,
         }
     }
 

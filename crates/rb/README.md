@@ -125,7 +125,7 @@ rb resolve 3                  # and --undo to open it again
 rb pull                       # the open comments as one prompt for an agent
 rb hunks --missing            # every hunk still without a note on what it does and why
 rb annotate src/sync.rs:3-9 --what "Each copy is tried three times." --why "Copies over the drive fail now and then." --source "the description"
-rb annotations                # the notes; --clear takes them off
+rb annotations                # the hunk notes; --clear takes off those nobody answered
 
 rb web                        # the viewer, at http://127.0.0.1:7420
 rb web src/lib.rs             # the viewer, at that file of its review
@@ -242,9 +242,14 @@ to a cheap helper: one you name when you ask, else the default you set with
 (low reasoning effort) and Copilot CLI. It then checks with `rb hunks
 --missing` (or the `list_hunks` tool) that no side is left.
 
-Notes aren't comments: nobody answers them, `rb pull` leaves them out and
-they're never posted to GitHub. Files changed shows them under their lines,
-quieter than a thread, and **Notes** in its toolbar hides them.
+Each note is a comment marked as a hunk note, under its lines, so you can
+reply to it and resolve it like any other; `is:note` finds them in the
+Comments view. Until someone answers one, it counts as needing nobody,
+`rb pull` leaves it out, and posting the review to GitHub leaves it behind
+unless you ask (`rb post --notes`). Once you reply, the agent gets it back
+like any comment. Running the skill again rewrites only notes nobody has
+answered, and never opens one you resolved. **Notes** in the Files changed
+toolbar hides them.
 
 ## rb web
 

@@ -984,7 +984,9 @@ fn the_comments_view_groups_conversations_by_review_in_the_links_order() {
     assert_eq!(store.state().route().address(), "/pulls/comments?q=jira:&order=6,99,7");
     // Unresolved ones, each with its hunk.
     let sync = &page.reviews[1];
-    assert_eq!(sync.conversations.len(), 3, "the resolved one is left out");
+    // The resolved one is left out; the five hunk notes are conversations
+    // like any other.
+    assert_eq!(sync.conversations.len(), 8, "the resolved one is left out");
     let first = &sync.conversations[0];
     assert!(first.hunk.in_diff && first.hunk.lines.iter().any(|l| l.kind == "+"));
     assert!(page.reviews[0].conversations.iter().all(|c| c.pending));
@@ -1015,7 +1017,7 @@ fn the_comments_view_groups_conversations_by_review_in_the_links_order() {
     store.receive_matching("CommentsLoaded", |a| matches!(a, Action::CommentsLoaded(Ok(_))), |_| {});
     let page = store.state().comments.clone().unwrap().unwrap();
     let sync = page.reviews.iter().find(|r| r.number == 7).unwrap();
-    assert_eq!(sync.conversations.len(), 2, "the resolved one leaves the list");
+    assert_eq!(sync.conversations.len(), 7, "the resolved one leaves the list");
     assert!(fake.calls().contains(&"POST /api/reply".to_string()));
     assert!(fake.calls().contains(&"POST /api/resolve".to_string()));
     // The usual order drops the link's.
