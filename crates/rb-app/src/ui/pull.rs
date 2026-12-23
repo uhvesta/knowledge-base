@@ -1350,6 +1350,15 @@ fn thread_box(
                             d.child(small_button(format!("ack-{id}"), "Ack", send(Action::Ack(id, false))))
                         })
                         .child(div().flex_1())
+                        // The conversation's own header says so there.
+                        .when(comment.resolved && !with_lines, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("resolved-{id}")))
+                                    .test_support()
+                                    .child(label("✓ Resolved", 0x1A7F37)),
+                            )
+                        })
                         .child(if comment.resolved {
                             small_button(
                                 format!("unresolve-{id}"),
