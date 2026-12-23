@@ -45,8 +45,10 @@ comes back to you like any comment. The person can hide notes in rb web.
    1. The agent or model the person names in their request.
    2. Otherwise `annotator` from step 1: the agent `rb install
       --annotator` set, with its model if one was set.
-   3. Otherwise `rb-annotator`, which `rb install` writes for Claude Code
-      (on Haiku), Codex (low reasoning effort) and Copilot CLI.
+   3. Otherwise `rb-annotator`, which rb's `review-base` plugin brings to
+      Claude Code (on Haiku; it may be listed as
+      `review-base:rb-annotator`) and Copilot CLI, and `rb install` writes
+      for Codex (low reasoning effort).
    4. If none of those exists, start a helper on the cheapest, fastest
       model your tool offers: in Claude Code, the Agent tool with
       `model: "haiku"`.

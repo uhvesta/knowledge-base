@@ -47,6 +47,7 @@ impl Machine {
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("RB_HOME", self.root.join("rb"))
             .env("PATH", self.root.join("bin"))
+            .env("AGENT_SETUP_PATH", self.root.join("bin"))
             .env("RB_RELEASES", "http://127.0.0.1:9/nowhere")
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("AGENT_SETUP_VSCODE_CONFIG", self.root.join("vscode"))
@@ -121,8 +122,8 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
             ("nvim".into(), "skipped".into()),
             ("mcp".into(), "done".into()),
             ("mcp".into(), "done".into()),
-            // The hunk-annotation skill, and its cheap helper agent.
-            ("skills".into(), "done".into()),
+            // The review-base plugin, with the hunk-annotation skill and
+            // its cheap helper agent.
             ("skills".into(), "done".into()),
         ]
     );
@@ -137,15 +138,29 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
     let claude = machine.log("claude");
     assert!(claude.contains("mcp remove --scope user rb\n"), "{claude}");
     assert!(claude.contains("mcp add --scope user rb -- "), "{claude}");
-    assert!(claude.trim_end().ends_with(" mcp"), "{claude}");
+    assert!(
+        claude
+            .lines()
+            .any(|l| l.starts_with("mcp add --scope user rb -- ") && l.ends_with(" mcp")),
+        "{claude}"
+    );
+    // Turned on as a plugin from its own marketplace.
+    let root = machine.root.join("home/.claude/plugins/review-base");
+    assert!(
+        claude.contains(&format!("plugin marketplace add {}\n", root.display())),
+        "{claude}"
+    );
+    assert!(claude.contains("plugin install review-base@review-base\n"), "{claude}");
     assert!(!machine.plugin().exists());
-    let annotate = machine.root.join("home/.claude/skills/rb-annotate/SKILL.md");
+    let annotate = root.join("skills/rb-annotate/SKILL.md");
     assert!(
         std::fs::read_to_string(&annotate)
             .unwrap()
             .starts_with("---\nname: rb-annotate\n")
     );
-    let helper = machine.root.join("home/.claude/agents/rb-annotator.md");
+    // Skills mode's skills aren't in it.
+    assert!(!root.join("skills/rb").exists());
+    let helper = root.join("agents/rb-annotator.md");
     let text = std::fs::read_to_string(&helper).unwrap();
     assert!(text.starts_with("---\nname: rb-annotator\n"), "{text}");
     assert!(text.contains("\nmodel: \"haiku\"\n"), "{text}");
@@ -211,9 +226,8 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
             ("nvim".into(), "skipped".into()),
             ("mcp".into(), "done".into()),
             ("mcp".into(), "done".into()),
-            // The hunk-annotation skill, and its cheap helper agent.
-            ("skills".into(), "done".into()),
-            ("skills".into(), "done".into()),
+            // The plugin, as it was.
+            ("skills".into(), "skipped".into()),
         ]
     );
 
@@ -227,7 +241,59 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
     assert!(machine.log("claude").ends_with("mcp remove --scope user rb\n"));
     assert!(machine.json("vscode/Code/User/mcp.json")["servers"]["rb"].is_null());
     assert!(!machine.plugin().exists());
-    assert!(!annotate.exists() && !helper.exists());
+    assert!(!annotate.exists() && !helper.exists() && !root.exists());
+}
+
+#[test]
+fn rb_install_replaces_the_skill_copies_older_versions_made() {
+    let machine = Machine::new();
+    let home = machine.root.join("home");
+    // What rb 0.3.45 wrote: copies in Claude Code's skills folder, one
+    // since edited, and the helper agent beside them.
+    let skills = home.join(".claude/skills");
+    for (name, text) in [
+        ("rb", include_str!("../skill/SKILL.md").to_string()),
+        ("rb-annotate", include_str!("../skill/annotate/SKILL.md").to_string()),
+        ("remote-setup", "my own notes on remote mode".to_string()),
+    ] {
+        std::fs::create_dir_all(skills.join(name)).unwrap();
+        std::fs::write(skills.join(name).join("SKILL.md"), text).unwrap();
+    }
+    std::fs::create_dir_all(skills.join("mine")).unwrap();
+    std::fs::write(skills.join("mine/SKILL.md"), "someone else's").unwrap();
+    std::fs::create_dir_all(home.join(".claude/agents")).unwrap();
+    std::fs::write(
+        home.join(".claude/agents/rb-annotator.md"),
+        "---\nname: rb-annotator\n---\nold\n",
+    )
+    .unwrap();
+
+    let (ok, out) = machine.rb(&["install", "skills"]);
+    assert!(ok, "{out}");
+    for name in ["rb", "rb-annotate", "remote-setup"] {
+        assert!(!skills.join(name).exists(), "{name}: {out}");
+    }
+    assert!(skills.join("mine/SKILL.md").is_file());
+    assert!(!home.join(".claude/agents/rb-annotator.md").exists());
+    // The edited copies were saved first, and the shipped one wasn't.
+    let saved = machine.root.join("config/rb/replaced/claude");
+    assert_eq!(
+        std::fs::read_to_string(saved.join("skills/remote-setup/SKILL.md")).unwrap(),
+        "my own notes on remote mode"
+    );
+    assert!(saved.join("agents/rb-annotator.md").is_file());
+    assert!(!saved.join("skills/rb").exists());
+    assert!(out.contains("saved to"), "{out}");
+    // And the plugin has them now.
+    let root = home.join(".claude/plugins/review-base");
+    for file in [
+        "skills/rb/SKILL.md",
+        "skills/rb-annotate/SKILL.md",
+        "skills/remote-setup/SKILL.md",
+        "agents/rb-annotator.md",
+    ] {
+        assert!(root.join(file).is_file(), "{file}");
+    }
 }
 
 #[test]
@@ -246,9 +312,9 @@ fn rb_install_reaches_copilot_and_antigravity_and_switches_between_mcp_and_skill
     let copilot = "home/.copilot/mcp-config.json";
     let antigravity = "home/.gemini/config/mcp_config.json";
     let skills = [
-        "home/.claude/skills/rb/SKILL.md",
-        "home/.copilot/skills/rb/SKILL.md",
-        "home/.gemini/config/skills/rb/SKILL.md",
+        "home/.claude/plugins/review-base/skills/rb/SKILL.md",
+        "home/.copilot/local-plugins/review-base/skills/rb/SKILL.md",
+        "home/.gemini/config/plugins/review-base/skills/rb/SKILL.md",
     ];
 
     // MCP by default, in every agent here, beside what's there already.
@@ -261,7 +327,12 @@ fn rb_install_reaches_copilot_and_antigravity_and_switches_between_mcp_and_skill
     assert_eq!(json["mcpServers"]["other"]["command"], "x", "{json}");
     assert_eq!(machine.json(antigravity)["mcpServers"]["rb"]["args"][0], "mcp");
     assert!(skills.iter().all(|f| !machine.root.join(f).exists()));
-    let helper = std::fs::read_to_string(machine.root.join("home/.copilot/agents/rb-annotator.agent.md")).unwrap();
+    let helper = std::fs::read_to_string(
+        machine
+            .root
+            .join("home/.copilot/local-plugins/review-base/com.github.copilot/agents/rb-annotator.agent.md"),
+    )
+    .unwrap();
     assert!(
         helper.starts_with("---\nname: rb-annotator\n") && !helper.contains("model:"),
         "{helper}"
@@ -276,14 +347,14 @@ fn rb_install_reaches_copilot_and_antigravity_and_switches_between_mcp_and_skill
         assert!(text.starts_with("---\nname: rb\n"), "{file}");
     }
     // With the step-by-step guide to remote mode beside it.
-    let guide = "home/.claude/skills/remote-setup/SKILL.md";
+    let guide = "home/.claude/plugins/review-base/skills/remote-setup/SKILL.md";
     let text = std::fs::read_to_string(machine.root.join(guide)).unwrap();
     assert!(text.starts_with("---\nname: remote-setup\n"), "{text}");
     assert!(machine.json(copilot)["mcpServers"]["rb"].is_null());
     assert_eq!(machine.json(copilot)["mcpServers"]["other"]["command"], "x");
     assert!(machine.json(antigravity)["mcpServers"]["rb"].is_null());
     assert!(machine.json("vscode/Code/User/mcp.json")["servers"]["rb"].is_null());
-    assert!(machine.log("claude").ends_with("mcp remove --scope user rb\n"));
+    assert!(machine.log("claude").contains("mcp remove --scope user rb\n"));
     let adds = machine.log("claude").matches("mcp add").count();
     let (ok, out) = machine.rb(&["install", "--vsix", vsix]);
     assert!(ok, "{out}");

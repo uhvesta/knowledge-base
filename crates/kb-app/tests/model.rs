@@ -792,7 +792,11 @@ fn the_palette_installs_the_agent_skills_on_the_desktop() {
         |a| matches!(a, Action::SkillsInstalled(Ok(_))),
         |state| state.notice = Some("Installed the kb skills for Claude Code.".into()),
     );
-    assert!(home.path().join(".claude/plugins/kb/skills/kb/SKILL.md").is_file());
+    assert!(
+        home.path()
+            .join(".claude/plugins/knowledge-base/skills/kb/SKILL.md")
+            .is_file()
+    );
     store.send(Action::DismissError, |state| state.notice = None);
 }
 
@@ -945,6 +949,25 @@ fn the_memory_sheet_picks_a_vault_for_a_folder_and_connects_an_agent() {
     };
     let connect = |agent: &str| Action::ChangeMemory(SetupChange::Connect { agent: agent.into() });
     assert!(!connected(&store, "codex"));
+    // Codex adds the plugin with its own command, which isn't here: the
+    // message says what's left to do.
+    store.send(connect("codex"), |s| {
+        s.memory.as_mut().unwrap().connecting = Some("codex".into());
+    });
+    store.receive_matching("MemoryLoaded", |a| matches!(a, Action::MemoryLoaded(Err(_))), |_| {});
+    let error = store.state().error.clone().unwrap();
+    assert!(error.starts_with("Codex isn't connected yet. "), "{error}");
+    assert!(
+        error.contains("codex plugin add knowledge-base@knowledge-base"),
+        "{error}"
+    );
+    store.send(Action::DismissError, |state| state.error = None);
+    // As Codex writes it once the plugin is added.
+    std::fs::write(
+        home.path().join(".codex/config.toml"),
+        "[plugins.\"knowledge-base@knowledge-base\"]\nenabled = true\n",
+    )
+    .unwrap();
     store.send(connect("codex"), |s| {
         s.memory.as_mut().unwrap().connecting = Some("codex".into());
     });

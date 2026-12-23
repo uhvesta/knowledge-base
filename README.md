@@ -238,7 +238,7 @@ Every `kb` command and agent on `devbox` then reads and writes this vault, as ma
 | `kb-handoff` | want work handed off for later, or picked back up. It asks where the handoff should go first. |
 | `kb-compact` | want part of a note, like an old data run, compacted into a pill the way a chat compacts: kept aside, behind a specific label. It asks what to compact first, expands pills on purpose when it needs the detail, and puts them back with `kb uncompact`. |
 
-`kb install-skills` installs them as a plugin for the agents that have plugins, and as skills for Codex:
+`kb install-skills` installs them as the `knowledge-base` plugin in each agent:
 
 ```sh
 kb install-skills                  # every agent set up on this computer
@@ -250,26 +250,26 @@ kb skill uninstall
 
 | Agent | What it gets | Where |
 |---|---|---|
-| Claude Code | the `kb` plugin, turned on with `claude plugin` as `kb@kb` | `~/.claude/plugins/kb` |
-| Copilot CLI | the `kb` plugin, installed with `copilot plugin install` | Copilot's own plugin folder |
-| Antigravity | the `kb` plugin | `~/.gemini/config/plugins/kb` |
-| Codex | the skills | `~/.agents/skills` |
+| Claude Code | turned on with `claude plugin` as `knowledge-base@knowledge-base` | `~/.claude/plugins/knowledge-base` |
+| Copilot CLI | installed with `copilot plugin` as `knowledge-base@knowledge-base`, read where it is | `~/.copilot/local-plugins/knowledge-base` |
+| Codex | added with `codex plugin` as `knowledge-base@knowledge-base` | `~/.codex/local-plugins/knowledge-base` |
+| Antigravity | read where it is | `~/.gemini/config/plugins/knowledge-base` |
 
-Where `claude` or `copilot` isn't on this computer, the plugin is written and kb prints the one command that turns it on. Running it again updates what it installed, keeps files you added to a plugin's folder, and removes the plain skill copies older versions of kb put in `~/.claude/skills` and the like (ones you edited stay unless you pass `--force`). The desktop app does the same from its palette: **Install agent skills**. `kb skill install` is another name for `kb install-skills`.
+Each folder is also a one-plugin marketplace, which is how the agent's own command installs it. Where `claude`, `copilot` or `codex` isn't on this computer, the plugin is written and kb prints the commands that turn it on. Running it again updates what it installed and keeps files you added to a plugin's folder. It also takes out what older versions of kb left: the plugin named `kb`, and the plain skill copies in `~/.claude/skills`, `~/.copilot/skills`, `~/.agents/skills` and `~/.gemini/config/skills`. A copy you edited is saved to `~/.config/kb/replaced` before it goes. The skills keep their names (`kb`, `kb-push` and the rest); Claude Code shows them as `knowledge-base:kb` and so on. The `remote-setup` skill comes with rb's `review-base` plugin, so the two don't both show it. The desktop app does the same from its palette: **Install agent skills**. `kb skill install` is another name for `kb install-skills`.
 
 The Claude Code plugin also has a Stop hook, `kb hook stop`, that keeps kb current: if the agent read a note in a turn (`kb show` or `kb resume`) and is about to finish without writing anything back, the hook stops it once and asks it to update the notes it used. It asks at most once per turn, and does nothing when `kb` isn't on the PATH.
 
 This repository is a plugin marketplace too, so an agent can install the plugin without `kb` doing it:
 
 ```sh
-claude plugin marketplace add uhvesta/knowledge-base && claude plugin install kb@knowledge-base
+claude plugin marketplace add uhvesta/knowledge-base && claude plugin install knowledge-base@knowledge-base
 ```
 
 With `--project`, the skills go where each agent reads a repository's skills: `.claude/skills`, `.agents/skills` (Codex and Antigravity) and `.github/skills` (Copilot). The skills' text is in `skills/`.
 
 ## Agents over MCP
 
-`kb mcp` serves the vault to agents over the Model Context Protocol, on stdin and stdout. The `kb` plugin turns it on for Claude Code (or `claude mcp add --scope user kb -- kb mcp`), and any other agent can run it as a stdio server:
+`kb mcp` serves the vault to agents over the Model Context Protocol, on stdin and stdout. The repository's `knowledge-base` plugin turns it on for Claude Code (or `claude mcp add --scope user kb -- kb mcp`), and any other agent can run it as a stdio server:
 
 ```json
 { "mcpServers": { "kb": { "command": "kb", "args": ["mcp"] } } }

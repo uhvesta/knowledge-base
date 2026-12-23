@@ -200,7 +200,7 @@ fn the_plugin_turns_off_and_on_in_one_command() {
     std::fs::create_dir(dir.join(".claude")).unwrap();
     std::fs::create_dir_all(dir.join("no-agent-commands")).unwrap();
     pc.ok(dir, &["install-skills", "--json"]);
-    let skill = dir.join(".claude/plugins/kb/skills/kb/SKILL.md");
+    let skill = dir.join(".claude/plugins/knowledge-base/skills/kb/SKILL.md");
     assert!(skill.is_file());
 
     let off = pc.ok(dir, &["plugin", "off", "--json"]);

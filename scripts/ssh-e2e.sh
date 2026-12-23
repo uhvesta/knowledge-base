@@ -73,9 +73,9 @@ if remote '~/.local/bin/kb ls' >/dev/null 2>&1; then fail "the vault was still r
 step "kb plugin off, on that computer, in one command"
 remote 'mkdir -p ~/.claude'
 "$kb" ssh "$host" --ssh-option "$opts" install-skills >/dev/null
-remote 'test -f ~/.claude/plugins/kb/skills/kb/SKILL.md' || fail "install-skills there"
+remote 'test -f ~/.claude/plugins/knowledge-base/skills/kb/SKILL.md' || fail "install-skills there"
 "$kb" ssh "$host" --ssh-option "$opts" plugin off >/dev/null
-if remote 'test -e ~/.claude/plugins/kb/skills/kb/SKILL.md'; then fail "plugin off left the skill there"; fi
+if remote 'test -e ~/.claude/plugins/knowledge-base/skills/kb/SKILL.md'; then fail "plugin off left the skill there"; fi
 remote '~/.local/bin/kb plugin --json' | grep -q '"plugin": "off"' || fail "plugin status there"
 [ "$("$kb" plugin --json | grep -c '"plugin": "on"')" = 1 ] || fail "plugin off there changed this computer"
 

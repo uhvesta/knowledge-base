@@ -1,5 +1,5 @@
 {
-  "name": "kb",
+  "name": "knowledge-base",
   "displayName": "Knowledge Base",
   "description": "Read and write your Knowledge Base, a git-backed store of markdown notes with statuses, links and history, through the kb CLI: push and pull docs, review designs, answer comments, capture notes for later, start child sessions, and shelve and resume work with handoffs.",
   "author": {
@@ -25,8 +25,7 @@
     "./skills/kb-goal",
     "./skills/kb-child",
     "./skills/kb-handoff",
-    "./skills/kb-compact",
-    "./skills/remote-setup"
+    "./skills/kb-compact"
   ],
   "mcpServers": {
     "kb": {

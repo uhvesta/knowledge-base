@@ -33,9 +33,19 @@ Copilot CLI, Copilot in VS Code and Antigravity. Name parts to do only
 those: `rb install vscode`, `rb install nvim`, `rb install mcp`,
 `rb install skills`; `--editor cursor` picks the editor.
 
-Agents can use rb through its MCP server (the default) or through a skill
+Agents get rb's `review-base` plugin: in Claude Code, Copilot CLI and Codex
+it's installed with the agent's own `plugin` command as
+`review-base@review-base`, from `~/.claude/plugins/review-base`,
+`~/.copilot/local-plugins/review-base` and `~/.codex/local-plugins/review-base`,
+and Antigravity reads `~/.gemini/config/plugins/review-base`. It holds the
+rb-annotate skill and its helper agent, and in skills mode the `rb` and
+`remote-setup` skills. Installing takes out the plain skill copies and the
+helper agent older versions of rb put in the agents' own folders; a copy
+you edited is saved to `~/.config/rb/replaced` first.
+
+Agents can use rb through its MCP server (the default) or through the skill
 that teaches them the `rb` CLI. `rb install --mode skills` puts the skill in
-and takes the MCP server out, `--mode mcp` does the reverse, and
+the plugin and takes the MCP server out, `--mode mcp` does the reverse, and
 `--mode both` sets up both. rb keeps the mode for later installs. The extension it installs is the one
 from rb's own release, so after `brew upgrade uhvesta/tap/rb`, run
 `rb install` again. `rb uninstall` takes it all out.
@@ -238,8 +248,9 @@ the change records (its description, commit messages and attached notes).
 When nothing records the why, the note says so. The agent hands the writing
 to a cheap helper: one you name when you ask, else the default you set with
 `rb install --annotator NAME` (and `--annotator-model MODEL`), else
-`rb-annotator`, which `rb install` writes for Claude Code (on Haiku), Codex
-(low reasoning effort) and Copilot CLI. It then checks with `rb hunks
+`rb-annotator`, which the `review-base` plugin brings to Claude Code (on
+Haiku) and Copilot CLI, and `rb install` writes for Codex (low reasoning
+effort). It then checks with `rb hunks
 --missing` (or the `list_hunks` tool) that no side is left.
 
 Each note is a comment marked as a hunk note, under its lines, so you can

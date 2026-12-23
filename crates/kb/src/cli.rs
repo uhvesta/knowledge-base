@@ -401,10 +401,10 @@ pub(crate) struct InstallSkillsArgs {
     /// Put the skills in this repository's skill folders instead of a plugin in your home folder.
     #[arg(long, value_name = "DIR")]
     pub(crate) project: Option<PathBuf>,
-    /// Replace copies you've edited.
+    /// With --project, replace copies you've edited.
     #[arg(long)]
     pub(crate) force: bool,
-    /// How agents use kb: skills (the kb plugin and its skills, which use
+    /// How agents use kb: skills (the knowledge-base plugin and its skills, which use
     /// the kb CLI), mcp (kb's MCP server, and no plugin) or both. The other
     /// way is taken out, and later installs keep it. skills by default.
     #[arg(long, value_name = "MODE")]

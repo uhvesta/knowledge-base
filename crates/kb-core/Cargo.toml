@@ -21,6 +21,7 @@ net = ["dep:ureq"]
 global = ["dep:rusqlite"]
 
 [dependencies]
+agent-setup.workspace = true
 git2 = { workspace = true, optional = true }
 imagesize = "0.15"
 jiff.workspace = true

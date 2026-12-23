@@ -1,13 +1,13 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "knowledge-base",
-  "description": "The kb plugin: skills for reading and writing your Knowledge Base with the kb CLI.",
+  "description": "The knowledge-base plugin: skills for reading and writing your Knowledge Base with the kb CLI.",
   "owner": {
     "name": "Knowledge Base contributors"
   },
   "plugins": [
     {
-      "name": "kb",
+      "name": "knowledge-base",
       "description": "Read and write your Knowledge Base through the kb CLI, and shelve and resume work with handoffs.",
       "category": "productivity",
       "source": "./"

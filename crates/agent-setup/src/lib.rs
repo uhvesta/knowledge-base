@@ -14,6 +14,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+pub mod plugin;
+
 /// How agents use the tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -383,7 +385,7 @@ pub struct Subagent {
 }
 
 impl Subagent {
-    fn claude(&self) -> String {
+    pub(crate) fn claude(&self) -> String {
         let mut out = format!("---\nname: {}\ndescription: {}\n", self.name, yaml(&self.description));
         if let Some(model) = self.model.as_ref().or(self.claude_model.as_ref()) {
             out.push_str(&format!("model: {}\n", yaml(model)));
@@ -394,7 +396,7 @@ impl Subagent {
         out
     }
 
-    fn codex(&self) -> String {
+    pub(crate) fn codex(&self) -> String {
         let mut out = format!(
             "name = {}\ndescription = {}\n",
             toml_string(&self.name),
@@ -413,7 +415,7 @@ impl Subagent {
         out
     }
 
-    fn copilot(&self) -> String {
+    pub(crate) fn copilot(&self) -> String {
         let mut out = format!("---\nname: {}\ndescription: {}\n", self.name, yaml(&self.description));
         if let Some(model) = &self.model {
             out.push_str(&format!("model: {}\n", yaml(model)));
@@ -468,8 +470,14 @@ fn subagent_files(agent: &Subagent) -> Vec<(Agent, PathBuf, String)> {
 
 /// Writes the helper agent for every agent here that takes them.
 pub fn add_subagent(agent: &Subagent) -> Vec<Step> {
+    add_subagent_to(agent, &[Agent::Claude, Agent::Codex, Agent::Copilot])
+}
+
+/// Writes the helper agent for those of these agents that are here.
+pub fn add_subagent_to(agent: &Subagent, only: &[Agent]) -> Vec<Step> {
     subagent_files(agent)
         .into_iter()
+        .filter(|(who, _, _)| only.contains(who))
         .map(|(who, file, text)| {
             let written = std::fs::create_dir_all(file.parent().expect("a file has a folder"))
                 .and_then(|()| std::fs::write(&file, text));
@@ -487,6 +495,11 @@ pub fn add_subagent(agent: &Subagent) -> Vec<Step> {
 
 /// Takes the helper agent out of every agent that has it.
 pub fn remove_subagent(name: &str) -> Vec<Step> {
+    remove_subagent_from(name, &[Agent::Claude, Agent::Codex, Agent::Copilot])
+}
+
+/// Takes the helper agent out of those of these agents that have it.
+pub fn remove_subagent_from(name: &str, only: &[Agent]) -> Vec<Step> {
     let probe = Subagent {
         name: name.to_string(),
         description: String::new(),
@@ -497,7 +510,7 @@ pub fn remove_subagent(name: &str) -> Vec<Step> {
     };
     subagent_files(&probe)
         .into_iter()
-        .filter(|(_, file, _)| file.exists())
+        .filter(|(who, file, _)| only.contains(who) && file.exists())
         .map(|(who, file, _)| match std::fs::remove_file(&file) {
             Ok(()) => step(
                 who,

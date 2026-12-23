@@ -70,10 +70,33 @@ const SKILL: &str = include_str!("../skill/SKILL.md");
 const ANNOTATE_SKILL: &str = include_str!("../skill/annotate/SKILL.md");
 /// What the helper agent that writes the annotations is told.
 const ANNOTATOR: &str = include_str!("../skill/annotator.md");
-/// The step-by-step guide to remote mode, which kb installs too.
+/// The step-by-step guide to remote mode, which rb's plugin carries for kb
+/// too.
 const REMOTE_SKILL: &str = include_str!("../../../skills/remote-setup/SKILL.md");
-/// The file kb leaves in a skill folder it installed.
-const KB_STAMP: &str = ".kb-installed";
+
+/// rb's plugin's name in every agent, and its marketplace's.
+pub const PLUGIN: &str = "review-base";
+
+/// The skills older rb versions copied into the agents' skill folders.
+const OLD_SKILLS: &[&str] = &["rb", "rb-annotate", "remote-setup"];
+
+/// Every version of those that rb shipped, by `agent_setup::plugin::hash`,
+/// so a copy that matches one is taken out without being saved.
+const SHIPPED: &[&str] = &[
+    "96d23c19457f0d0c",
+    "3381cda775ffedfb",
+    "ecc92541a51b1780",
+    "09507d0ed4cc4d1f",
+    "dacef6a470c139e3",
+    "38e7ff8b7d913c50",
+    "501ec5663f673beb",
+    "7547f4c82d1a77b2",
+    "0fa3a9af139b6195",
+    "cba8c342a8cdac3b",
+    "c5a983c12fafb552",
+    "23c4cc6dcdbab87d",
+    "9ae27ba174ea88cd",
+];
 
 /// What agents get when nobody has picked: the MCP server, as before modes.
 const DEFAULT_MODE: agent_setup::Mode = agent_setup::Mode::Mcp;
@@ -130,13 +153,15 @@ pub fn install(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> {
     }
     let mut steps = Vec::new();
     let agents_too = parts.iter().any(|p| matches!(p, Part::Mcp | Part::Skills));
+    let with_skills = parts.contains(&Part::Skills);
     // One part failing doesn't stop the others.
     for part in parts {
         let done = match part {
             Part::Vscode => vscode(options, all),
             Part::Nvim => nvim(all).map(|step| vec![step]),
             Part::Mcp => Ok(mcp(all)),
-            Part::Skills => Ok(skills(all)),
+            // The plugin, below, carries the skills.
+            Part::Skills => Ok(Vec::new()),
         };
         match done {
             Ok(done) => steps.extend(done),
@@ -151,30 +176,96 @@ pub fn install(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> {
         steps.extend(take_out(part));
     }
     if agents_too {
-        steps.extend(annotator(options));
+        steps.extend(plugin_steps(with_skills, options, all));
     }
     Ok(steps)
 }
 
-/// The annotate skill and the cheap helper agent it hands the writing to,
-/// with the default the person picked.
-fn annotator(options: &Options) -> Vec<Step> {
-    let mut steps = agents(Part::Skills, agent_setup::add_skill("rb-annotate", ANNOTATE_SKILL));
+/// rb's plugin: in skills mode the rb and remote-setup skills, and in
+/// either mode the annotate skill and the cheap helper agent it hands the
+/// writing to.
+pub fn plugin(with_skills: bool, model: Option<String>) -> agent_setup::plugin::Plugin {
+    let text = |s: &str| s.to_string();
+    let mut skills = Vec::new();
+    if with_skills {
+        skills.push((text("rb"), text(SKILL)));
+        skills.push((text("remote-setup"), text(REMOTE_SKILL)));
+    }
+    skills.push((text("rb-annotate"), text(ANNOTATE_SKILL)));
+    agent_setup::plugin::Plugin {
+        name: text(PLUGIN),
+        display: text("review-base"),
+        description: text(
+            "Review pull requests and local branches with review-base (rb): check one out, read what changed, answer review comments, annotate every hunk with what it does and why, and open your own change for review.",
+        ),
+        keywords: ["code-review", "pull-requests", "review-base", "diff"]
+            .map(text)
+            .to_vec(),
+        version: text(env!("CARGO_PKG_VERSION")),
+        tool: text("rb"),
+        reinstall: text("rb install"),
+        skills,
+        helpers: vec![helper(model)],
+        claude_hooks: None,
+        copilot_agent: None,
+        antigravity_rules: None,
+        prompts: vec![
+            text("Review my open pull request with rb."),
+            text("Pull my review comments from rb and address them."),
+            text("Annotate every hunk of this review with what and why."),
+        ],
+        retired: agent_setup::plugin::Retired {
+            plugins: Vec::new(),
+            skills: OLD_SKILLS.iter().map(|s| text(s)).collect(),
+            helpers: vec![text(crate::annotations::DEFAULT_AGENT)],
+            shipped: SHIPPED.iter().map(|s| text(s)).collect(),
+            stamp: None,
+        },
+    }
+}
+
+/// The cheap helper agent that writes hunk annotations.
+fn helper(model: Option<String>) -> agent_setup::Subagent {
+    agent_setup::Subagent {
+        name: crate::annotations::DEFAULT_AGENT.into(),
+        description: "Writes rb's hunk annotations: what each part of a review's change does and why, from what the change records. Hand it batches of hunks from list_hunks.".into(),
+        instructions: ANNOTATOR.into(),
+        model,
+        claude_model: Some("haiku".into()),
+        codex_effort: Some("low".into()),
+    }
+}
+
+/// The plugin in every agent here, Codex's helper agent beside it (a Codex
+/// plugin can't carry one), and the annotator the person picked.
+fn plugin_steps(with_skills: bool, options: &Options, all: bool) -> Vec<Step> {
     let kept = crate::annotations::settings();
     let model = options
         .annotator_model
         .clone()
         .or_else(|| kept.get("model").and_then(|m| m.as_str()).map(String::from));
+    let mut steps = match agent_setup::plugin::Home::here("rb")
+        .and_then(|at| agent_setup::plugin::install(&plugin(with_skills, model.clone()), &at, &[], false))
+    {
+        Ok(done) => done.iter().map(plugin_step).collect(),
+        Err(agent_setup::plugin::Error::NoAgents { .. }) => vec![Step {
+            part: Part::Skills,
+            outcome: Outcome::Skipped,
+            what: if all {
+                "No agents here for rb's plugin.".into()
+            } else {
+                "No coding agent here (Claude Code, Copilot CLI, Codex or Antigravity) for rb's plugin.".into()
+            },
+        }],
+        Err(e) => vec![Step {
+            part: Part::Skills,
+            outcome: Outcome::Failed,
+            what: e.to_string(),
+        }],
+    };
     steps.extend(agents(
         Part::Skills,
-        agent_setup::add_subagent(&agent_setup::Subagent {
-            name: crate::annotations::DEFAULT_AGENT.into(),
-            description: "Writes rb's hunk annotations: what each part of a review's change does and why, from what the change records. Hand it batches of hunks from list_hunks.".into(),
-            instructions: ANNOTATOR.into(),
-            model: model.clone(),
-            claude_model: Some("haiku".into()),
-            codex_effort: Some("low".into()),
-        }),
+        agent_setup::add_subagent_to(&helper(model.clone()), &[agent_setup::Agent::Codex]),
     ));
     if options.annotator.is_some() || options.annotator_model.is_some() {
         let done = crate::annotations::remember(options.annotator.as_deref(), options.annotator_model.as_deref());
@@ -197,6 +288,41 @@ fn annotator(options: &Options) -> Vec<Step> {
     steps
 }
 
+/// One agent's plugin step, as rb says it.
+fn plugin_step(step: &agent_setup::plugin::Step) -> Step {
+    use agent_setup::plugin::Outcome as Was;
+    let agent = step.agents.first().map(|a| a.to_string()).unwrap_or_default();
+    let path = step.path.display();
+    let (outcome, said) = match step.outcome {
+        Was::Installed => (
+            Outcome::Done,
+            format!("Installed the {PLUGIN} plugin for {agent}, in {path}."),
+        ),
+        Was::Updated => (
+            Outcome::Done,
+            format!("Updated the {PLUGIN} plugin for {agent}, in {path}."),
+        ),
+        Was::UpToDate => (
+            Outcome::Skipped,
+            format!("The {PLUGIN} plugin for {agent} is up to date, in {path}."),
+        ),
+        Was::Removed => (Outcome::Done, format!("Took the {PLUGIN} plugin out of {agent}.")),
+        Was::NotInstalled => (Outcome::Skipped, format!("{agent} didn't have the {PLUGIN} plugin.")),
+        Was::Outdated | Was::KeptEdited => (Outcome::Skipped, format!("The {PLUGIN} plugin for {agent}, in {path}.")),
+    };
+    let failed = step.notes.iter().any(|n| n.starts_with("Couldn't"));
+    let mut what = said;
+    for note in step.notes.iter().filter(|n| !n.starts_with("Turned off in")) {
+        what.push(' ');
+        what.push_str(note);
+    }
+    Step {
+        part: Part::Skills,
+        outcome: if failed { Outcome::Failed } else { outcome },
+        what,
+    }
+}
+
 /// The agents' steps as rb's.
 fn agents(part: Part, steps: Vec<agent_setup::Step>) -> Vec<Step> {
     steps
@@ -213,19 +339,12 @@ fn agents(part: Part, steps: Vec<agent_setup::Step>) -> Vec<Step> {
         .collect()
 }
 
-/// rb's MCP server or skill out of every agent that has it.
+/// rb's MCP server out of every agent that has it. Skills mode's skills
+/// come out of the plugin, which is installed again without them.
 fn take_out(part: Part) -> Vec<Step> {
     match part {
         Part::Mcp => agents(part, agent_setup::remove_mcp("rb")),
-        Part::Skills => {
-            let mut steps = agents(part, agent_setup::remove_skill("rb"));
-            steps.extend(agents(
-                part,
-                agent_setup::remove_skill_unless("remote-setup", Some(KB_STAMP)),
-            ));
-            steps
-        }
-        Part::Vscode | Part::Nvim => Vec::new(),
+        Part::Skills | Part::Vscode | Part::Nvim => Vec::new(),
     }
 }
 
@@ -269,15 +388,29 @@ pub fn uninstall(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> 
                     },
                 });
             }
-            Part::Mcp | Part::Skills => steps.extend(take_out(part)),
+            Part::Mcp => steps.extend(take_out(part)),
+            // The plugin and what older versions left.
+            Part::Skills => {
+                match agent_setup::plugin::Home::here("rb")
+                    .and_then(|at| agent_setup::plugin::uninstall(&plugin(true, None), &at, &[], false))
+                {
+                    Ok(done) => steps.extend(
+                        done.iter()
+                            .filter(|s| s.outcome == agent_setup::plugin::Outcome::Removed)
+                            .map(plugin_step),
+                    ),
+                    Err(e) => steps.push(Step {
+                        part,
+                        outcome: Outcome::Failed,
+                        what: e.to_string(),
+                    }),
+                }
+                steps.extend(agents(
+                    part,
+                    agent_setup::remove_subagent_from(crate::annotations::DEFAULT_AGENT, &[agent_setup::Agent::Codex]),
+                ));
+            }
         }
-    }
-    if parts.contains(&Part::Skills) {
-        steps.extend(agents(Part::Skills, agent_setup::remove_skill("rb-annotate")));
-        steps.extend(agents(
-            Part::Skills,
-            agent_setup::remove_subagent(crate::annotations::DEFAULT_AGENT),
-        ));
     }
     Ok(steps)
 }
@@ -442,22 +575,6 @@ fn mcp(all: bool) -> Vec<Step> {
             part: Part::Mcp,
             outcome: Outcome::Skipped,
             what: format!("For any other agent, add this to its MCP settings: {}", server.json()),
-        });
-    }
-    steps
-}
-
-fn skills(all: bool) -> Vec<Step> {
-    let mut steps = agents(Part::Skills, agent_setup::add_skill("rb", SKILL));
-    steps.extend(agents(
-        Part::Skills,
-        agent_setup::add_skill("remote-setup", REMOTE_SKILL),
-    ));
-    if steps.is_empty() && all {
-        steps.push(Step {
-            part: Part::Skills,
-            outcome: Outcome::Skipped,
-            what: "No agents here for rb's skill.".into(),
         });
     }
     steps

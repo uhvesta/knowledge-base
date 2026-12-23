@@ -1086,7 +1086,13 @@ fn memory(cx: &mut HeadlessAppContext, snapshots: &mut Snapshots, runtime: &toki
     // As Claude Code writes it once the plugin is on.
     std::fs::write(
         home.join(".claude/plugins/installed_plugins.json"),
-        r#"{"plugins": {"kb@kb": []}}"#,
+        r#"{"plugins": {"knowledge-base@knowledge-base": []}}"#,
+    )
+    .unwrap();
+    // And Codex once it's added.
+    std::fs::write(
+        home.join(".codex/config.toml"),
+        "[plugins.\"knowledge-base@knowledge-base\"]\nenabled = true\n",
     )
     .unwrap();
     let store = home.join("store");

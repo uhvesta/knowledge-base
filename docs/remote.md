@@ -25,8 +25,8 @@ kb / kb mcp ──127.0.0.1:7787──ssh──────────► kb se
 
 An agent can walk you through all of this one step at a time: ask it to
 "set up remote mode" or "set up a remote machine for rb". The
-`remote-setup` skill, which `rb install --mode skills` and
-`kb install-skills` add, checks your computer and asks what it needs.
+`remote-setup` skill, in the `review-base` plugin that
+`rb install --mode skills` adds, checks your computer and asks what it needs.
 
 ## The quick way: from the host
 
