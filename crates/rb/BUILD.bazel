@@ -29,6 +29,7 @@ rust_binary(
     compile_data = [
         "skill/SKILL.md",
         "skill/annotate/SKILL.md",
+        "skill/findings/SKILL.md",
         "skill/annotator.md",
         "//:embedded",
         "//editors/nvim:plugin",
@@ -62,6 +63,7 @@ rust_test_suite(
     compile_data = [
         "skill/SKILL.md",
         "skill/annotate/SKILL.md",
+        "skill/findings/SKILL.md",
         "skill/annotator.md",
         "//:embedded",
         "tests/fixtures/fake-ssh",
