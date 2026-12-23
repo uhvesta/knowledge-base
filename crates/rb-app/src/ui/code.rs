@@ -1101,6 +1101,19 @@ fn code(
             .with_background(alpha(ACCENT, 0.18)),
         );
     }
+    // A definition peeked at, under the line its name is on, on its side.
+    let def_peek = state.def_peek.as_ref().filter(|p| p.word.path == path);
+    if let Some(p) = def_peek {
+        annotations.insert(
+            0,
+            DiffAnnotation::line(
+                "def-peek",
+                DiffLinePosition::new(path.to_string(), diff_side(p.word.side), p.word.line as usize),
+            ),
+        );
+    }
+    // Drawn each time the diff asks, so its height is measured from it.
+    let def_card = def_peek.map(|_| (Rc::new(state.clone()), super::pull::sender(cx)));
     let peek = state.peek.clone().filter(|p| p.path == path);
     if let Some(p) = &peek {
         // Right under its line, above the line's threads.
@@ -1173,7 +1186,7 @@ fn code(
                             position: hit.position().clone(),
                             span,
                             word: word.to_string(),
-                            link: if mac { modifiers.platform } else { modifiers.control },
+                            link: modifiers.alt || if mac { modifiers.platform } else { modifiers.control },
                             card: false,
                             at: window.mouse_position(),
                         })
@@ -1181,22 +1194,38 @@ fn code(
                     hovering.update(cx, |this, cx| this.hovered(hover, cx)).ok();
                 })
                 .on_text_click(move |hit, event, _, cx| {
+                    // A removed line's names are read as they were at the base.
+                    let side = match hit.position().side() {
+                        DiffSide::Original => Side::Base,
+                        DiffSide::Modified => Side::Head,
+                    };
                     let word = word_at(hit.text(), hit.offset()).map(|(_, w)| Word {
                         path: click_path.clone(),
                         line: hit.position().line() as u32,
                         word: w.to_string(),
+                        side,
                     });
                     let keys = event.modifiers();
                     let link = if mac { keys.platform } else { keys.control };
                     let action = match word {
+                        Some(word) if keys.alt => Action::PeekDefinition(word),
                         Some(word) if link => Action::GoToDefinition(word),
                         word => Action::HighlightWord(word),
                     };
                     clicking.update(cx, |this, cx| this.send(action, cx)).ok();
-                    link
+                    link || keys.alt
                 })
                 .render_annotation(move |annotation, _, _| {
                     let id = annotation.id().to_string();
+                    if id == "def-peek" {
+                        return match def_card
+                            .as_ref()
+                            .and_then(|(state, send)| super::pull::defs::peek_box(state, send))
+                        {
+                            Some(card) => div().px(px(8.)).py(px(4.)).child(card).into_any_element(),
+                            None => div().into_any_element(),
+                        };
+                    }
                     if id == "peek" {
                         return match &*peek_state {
                             Some((peek, texts)) => peek_card(peek, texts, me.clone()).into_any_element(),

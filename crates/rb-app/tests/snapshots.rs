@@ -680,6 +680,7 @@ fn screens() {
         path: "src/sync.rs".into(),
         line: 9,
         word: "retry".into(),
+        ..Default::default()
     };
     while screen.state(|s| s.composer.is_some()) {
         screen.send(Action::Dismiss);

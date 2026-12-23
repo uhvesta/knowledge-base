@@ -55,7 +55,9 @@ actions!(
         Find,
         FindNext,
         FindPrevious,
-        Definition
+        Definition,
+        PeekDefinition,
+        GoBack
     ]
 );
 
@@ -147,6 +149,8 @@ pub fn init(mac: bool, cx: &mut App) {
         KeyBinding::new(p("shift-g"), FindPrevious, Some(WORKBENCH)),
         KeyBinding::new("escape", Dismiss, Some(FIND)),
         KeyBinding::new("f12", Definition, Some(WORKBENCH)),
+        KeyBinding::new("alt-f12", PeekDefinition, Some(WORKBENCH)),
+        KeyBinding::new("ctrl--", GoBack, Some(WORKBENCH)),
     ]);
     // In the terminal, the keys a shell needs go to the shell: Escape, and
     // off a Mac, Ctrl with P, R, B, W and \. ⇧ with them still reaches the
@@ -217,6 +221,8 @@ pub struct Workbench {
     /// The name under the pointer in the editor, and whether its card
     /// shows yet.
     hover: Option<code::Hover>,
+    /// A name in Files changed under the pointer with ⌘, Ctrl or ⌥ down.
+    pub(crate) pull_hover: Option<pull::PullHover>,
     _hover_wait: Option<Task<()>>,
     /// The last go to definition the editor scrolled for.
     went: u64,
@@ -434,6 +440,7 @@ impl Workbench {
             find_shown: false,
             found: None,
             hover: None,
+            pull_hover: None,
             _hover_wait: None,
             went: 0,
             overlay_kind: None,
@@ -916,12 +923,23 @@ impl Workbench {
             .on_action(cx.listener(Self::on_action::<CopyPrompt>(Action::Run(Command::CopyPrompt))))
             // F12 acts on the name last clicked, as VS Code's
             // act on the one the cursor is in.
-            .on_action(
-                cx.listener(|this, _: &Definition, _, cx| match this.read(|s| s.highlight.clone()) {
+            .on_action(cx.listener(|this, _: &Definition, _, cx| {
+                // In a peek, F12 goes to the definition it shows.
+                if this.read(|s| s.def_peek.is_some()) {
+                    return this.send(Action::DefPeekGo, cx);
+                }
+                match this.read(|s| s.highlight.clone()) {
                     Some(word) => this.send(Action::GoToDefinition(word), cx),
                     None => this.send(Action::Notice("Click a name, then press F12.".into()), cx),
-                }),
-            )
+                }
+            }))
+            .on_action(cx.listener(
+                |this, _: &PeekDefinition, _, cx| match this.read(|s| s.highlight.clone()) {
+                    Some(word) => this.send(Action::PeekDefinition(word), cx),
+                    None => this.send(Action::Notice("Click a name, then press ⌥F12.".into()), cx),
+                },
+            ))
+            .on_action(cx.listener(Self::on_action::<GoBack>(Action::GoBack)))
             // `.` on the GitHub view opens the editor in pull request mode,
             // and `>` does in a new tab, as on GitHub. Only while nothing
             // that takes typing has focus, so `.` still types in a field.

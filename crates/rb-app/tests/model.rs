@@ -3,7 +3,7 @@
 
 use rb_app::api::{Api, Side, Verdict};
 use rb_app::fixture::Fake;
-use rb_app::model::{Action, Command, Editor, Find, Overlay, Pick, State, Tab, score};
+use rb_app::model::{Action, Command, Editor, Find, Overlay, Pick, State, Tab, View, score};
 use tca::TestStore;
 
 fn open() -> (Fake, TestStore<Editor>) {
@@ -651,6 +651,7 @@ fn word(path: &str, line: u32, word: &str) -> rb_app::model::Word {
         path: path.into(),
         line,
         word: word.into(),
+        ..Default::default()
     }
 }
 
@@ -683,8 +684,93 @@ fn go_to_definition_opens_the_file_at_the_line() {
         assert_eq!(s.goto.as_ref().map(|g| g.1), Some(14));
     });
     store.send(Action::GoToDefinition(word("src/sync.rs", 7, "Duration")), |s| {
-        assert_eq!(s.notice.as_deref(), Some("No definition found for Duration."));
+        let said = s.notice.as_deref().unwrap_or_default();
+        assert!(
+            said.starts_with("No definition found for Duration. uh is off"),
+            "{said}"
+        );
     });
+}
+
+#[test]
+fn files_changed_peeks_goes_to_definitions_and_back() {
+    let (fake, mut store) = open();
+    store.send(Action::JumpTo("src/sync.rs".into(), Some(9)), |s| {
+        assert_eq!(s.view, View::Files)
+    });
+    // ⌥-click on `retry`: it's read where things are defined, then shown.
+    let had = store.state().symbols.is_some();
+    store.send(Action::PeekDefinition(word("src/sync.rs", 9, "retry")), |s| {
+        assert_eq!(
+            s.pending_def.is_some(),
+            !had,
+            "it waits only for definitions not read yet"
+        );
+    });
+    if !had {
+        store.receive_matching(
+            "SymbolsLoaded",
+            |a| matches!(a, Action::SymbolsLoaded(_, Ok(_))),
+            |_| {},
+        );
+    }
+    store.receive_matching(
+        "DefPeekText",
+        |a| matches!(a, Action::DefPeekText(..)),
+        |s| {
+            let peek = s.def_peek.as_ref().expect("a peek under the line");
+            assert_eq!(peek.places.len(), 1);
+            assert_eq!((peek.places[0].path.as_str(), peek.places[0].line), ("src/retry.rs", 4));
+            assert!(
+                peek.text
+                    .as_ref()
+                    .is_some_and(|t| t.as_ref().unwrap().contains("pub fn retry"))
+            );
+        },
+    );
+    // Go to definition from it: Files changed scrolls to it, with Back.
+    store.send(Action::DefPeekGo, |s| {
+        assert_eq!(s.view, View::Files);
+        assert_eq!(s.at_file, Some(("src/retry.rs".into(), Some(4))));
+        assert!(s.def_peek.is_none());
+        assert_eq!(s.back.len(), 1);
+    });
+    store.send(Action::GoBack, |s| {
+        assert_eq!(s.at_file, Some(("src/sync.rs".into(), Some(9))));
+        assert!(s.back.is_empty());
+    });
+    // A removed line's `copy` means the base's: its definitions are asked
+    // for as they were, and the place is in the base's file.
+    let mut copy = word("src/sync.rs", 7, "copy");
+    copy.side = Side::Base;
+    store.send(Action::PeekDefinition(copy), |_| {});
+    store.receive_matching(
+        "BaseSymbolsLoaded",
+        |a| matches!(a, Action::BaseSymbolsLoaded(_, Ok(_))),
+        |_| {},
+    );
+    store.receive_matching(
+        "DefPeekText",
+        |a| matches!(a, Action::DefPeekText(..)),
+        |s| {
+            let peek = s.def_peek.as_ref().unwrap();
+            assert_eq!(peek.places[0].side, Side::Base);
+            assert_eq!(peek.places[0].line, 16);
+            let text = peek.text.as_ref().unwrap().as_ref().unwrap();
+            assert!(text.contains("/// Copies what changed.\n"), "the base's file: {text}");
+        },
+    );
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|c| c.contains("/api/symbols") && c.contains("side=base"))
+    );
+    // A name from a library: nothing in the checkout, and the peek says why.
+    store.send(Action::GoToDefinition(word("src/sync.rs", 1, "Duration")), |s| {
+        let peek = s.def_peek.as_ref().unwrap();
+        assert!(peek.places.is_empty());
+    });
+    store.send(Action::Dismiss, |s| assert!(s.def_peek.is_none()));
 }
 
 #[test]

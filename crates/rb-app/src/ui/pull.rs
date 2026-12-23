@@ -11,12 +11,47 @@ use similar::{ChangeTag, TextDiff};
 use super::{Workbench, ago, markdown};
 
 pub(super) mod comments;
+pub(crate) mod defs;
 pub(super) mod files;
+pub(super) mod hit;
 pub(super) mod lists;
 pub(super) mod manage;
 pub(super) mod sessions;
 use crate::api::{Change, Comment, Detail, ReviewRow, Side, Status, Verdict};
 use crate::model::{Action, Command, Composer, State, Text, View};
+
+/// A name in Files changed under the pointer with ⌘, Ctrl or ⌥ down: a
+/// link to its definition, underlined.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PullHover {
+    pub path: String,
+    pub side: Side,
+    pub line: u32,
+    pub span: std::ops::Range<usize>,
+    pub word: String,
+    pub at: Point<Pixels>,
+}
+
+impl PullHover {
+    fn same(&self, other: &PullHover) -> bool {
+        self.path == other.path && self.side == other.side && self.line == other.line && self.span == other.span
+    }
+}
+
+impl Workbench {
+    /// The pointer moved over a name in Files changed, or off it.
+    pub(crate) fn pull_hovered(&mut self, hover: Option<PullHover>, cx: &mut Context<Self>) {
+        let same = match (&self.pull_hover, &hover) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.pull_hover = hover;
+            cx.notify();
+        }
+    }
+}
 
 /// Primer's dark colours, as GitHub's dark theme has them.
 pub mod primer {
@@ -65,12 +100,12 @@ fn octicon(name: &str, color: u32) -> Svg {
 type Button = gpui_kit::base::ObservedElement<Stateful<Div>>;
 
 /// What a click does.
-type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(super) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Makes a click send an action.
-type Send = std::rc::Rc<dyn Fn(Action) -> OnClick>;
+pub(super) type Send = std::rc::Rc<dyn Fn(Action) -> OnClick>;
 
-fn sender(cx: &mut Context<Workbench>) -> Send {
+pub(super) fn sender(cx: &mut Context<Workbench>) -> Send {
     let me = cx.entity().downgrade();
     std::rc::Rc::new(move |action: Action| {
         let me = me.clone();

@@ -916,6 +916,20 @@ impl Api {
         Box::pin(async move { reply.await.map(Symbols::indexed) })
     }
 
+    /// [`Self::symbols`], for a side: at the base, the changed files'
+    /// definitions are as they were before the change.
+    pub fn symbols_at(&self, review: &str, uh: Option<bool>, side: Side) -> Reply<Symbols> {
+        let mut url = format!("/api/symbols?r={}", encode(review));
+        if let Some(uh) = uh {
+            url.push_str(if uh { "&uh=1" } else { "&uh=0" });
+        }
+        if side == Side::Base {
+            url.push_str("&side=base");
+        }
+        let reply = self.get::<Symbols>(url);
+        Box::pin(async move { reply.await.map(Symbols::indexed) })
+    }
+
     pub fn prompt(&self, review: &str) -> Reply<String> {
         let reply = self.get::<Value>(format!("/api/prompt?r={}", encode(review)));
         Box::pin(async move { Ok(reply.await?["prompt"].as_str().unwrap_or_default().to_string()) })

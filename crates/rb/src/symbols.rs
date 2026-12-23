@@ -83,6 +83,37 @@ pub fn find(root: &Path, files: &[String], uh: bool) -> Symbols {
     found
 }
 
+/// The checkout as it was at the base: the base's own versions of the
+/// files the change touched, indexed in `dir` where they're written under
+/// the names the diff shows, and the head's definitions for every other
+/// file, which the change left as they were. Names in an old line then
+/// resolve as they did before the change.
+pub fn on_base(head: Symbols, dir: &Path, written: &[String], changed: &HashSet<String>, uh: bool) -> Symbols {
+    let old = find(dir, written, uh);
+    let mut out = Symbols {
+        source: head.source.clone(),
+        uh: head.uh,
+        symbols: head
+            .symbols
+            .into_iter()
+            .filter(|s| !changed.contains(&s.file))
+            .collect(),
+        refs: Vec::new(),
+    };
+    let offset = out.symbols.len();
+    out.symbols.extend(old.symbols);
+    out.refs = old
+        .refs
+        .into_iter()
+        .map(|mut r| {
+            r.to.iter_mut().for_each(|t| *t += offset);
+            r
+        })
+        .collect();
+    out.symbols.truncate(MOST);
+    out
+}
+
 /// uh's definitions and resolved references, as the page reads them.
 pub fn from_index(index: &uhdiff_nav::Index) -> Symbols {
     let symbols: Vec<Symbol> = index
@@ -288,6 +319,38 @@ mod tests {
                 .symbols
                 .iter()
                 .any(|s| s.file == "src/lib.rs" && s.name == "run")
+        );
+    }
+
+    #[test]
+    fn at_the_base_a_changed_file_reads_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let (head_dir, base_dir) = (dir.path().join("head"), dir.path().join("base"));
+        std::fs::create_dir_all(head_dir.join("src")).unwrap();
+        std::fs::create_dir_all(base_dir.join("src")).unwrap();
+        // The change moved `copy` down and kept `util` as it was.
+        std::fs::write(head_dir.join("src/lib.rs"), "mod util;\n\n\n\npub fn copy() {}\n").unwrap();
+        std::fs::write(head_dir.join("src/util.rs"), "pub fn helper() {}\n").unwrap();
+        std::fs::write(
+            base_dir.join("src/lib.rs"),
+            "mod util;\npub fn copy() {\n    util::helper();\n}\n",
+        )
+        .unwrap();
+        let files: Vec<String> = ["src/lib.rs", "src/util.rs"].map(String::from).into();
+        let head = find(&head_dir, &files, false);
+        let changed: HashSet<String> = ["src/lib.rs".to_string()].into();
+        let base = on_base(head, &base_dir, &["src/lib.rs".to_string()], &changed, false);
+        let copy: Vec<u32> = base
+            .symbols
+            .iter()
+            .filter(|s| s.name == "copy")
+            .map(|s| s.line)
+            .collect();
+        assert_eq!(copy, [2], "the base's line, not the head's: {:?}", base.symbols);
+        assert!(
+            base.symbols
+                .iter()
+                .any(|s| s.name == "helper" && s.file == "src/util.rs")
         );
     }
 

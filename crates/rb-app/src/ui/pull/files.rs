@@ -175,6 +175,12 @@ pub(crate) enum Row {
         sig: u64,
         last: bool,
     },
+    /// A definition shown under the line its name is on.
+    Peek {
+        file: u32,
+        sig: u64,
+        last: bool,
+    },
     /// The space after a file.
     Gap,
     /// No file passes the filters.
@@ -255,6 +261,19 @@ fn rows(state: &State, detail: &Detail) -> Vec<Row> {
                                 last: false,
                             });
                         }
+                        if let Some(p) = &state.def_peek
+                            && p.word.path == change.path
+                            && (p.word.side == Side::Head) == head
+                            && p.word.line == n
+                        {
+                            let mut h = std::collections::hash_map::DefaultHasher::new();
+                            format!("{p:?}").hash(&mut h);
+                            rows.push(Row::Peek {
+                                file,
+                                sig: h.finish(),
+                                last: false,
+                            });
+                        }
                     };
                     // Where a line's comments go: a removed line's on the
                     // old file, the rest on the new.
@@ -292,8 +311,12 @@ fn rows(state: &State, detail: &Detail) -> Vec<Row> {
                             }
                         }
                     }
-                    if let Some(Row::Line { last, .. } | Row::Thread { last, .. } | Row::Composer { last, .. }) =
-                        rows.last_mut()
+                    if let Some(
+                        Row::Line { last, .. }
+                        | Row::Thread { last, .. }
+                        | Row::Composer { last, .. }
+                        | Row::Peek { last, .. },
+                    ) = rows.last_mut()
                     {
                         *last = true
                     }
@@ -392,6 +415,13 @@ pub(super) fn page(
         .when(state.file_tree, |d| {
             d.child(tree(workbench, state, detail, tree_top, send))
         })
+        .children(back_pill(
+            state,
+            tree_top,
+            MARGIN + if state.file_tree { TREE + GAP } else { 0. },
+            send,
+        ))
+        .children(uh_card(workbench, state, send))
         .when(sticky, |d| {
             d.child(
                 div()
@@ -435,6 +465,7 @@ pub(super) fn page(
                     )
                     .child(menu_button(state, detail, Menu::JumpTo, "sticky-", send, &me))
                     .children(annotations_toggle(state, detail, "sticky-", send))
+                    .child(uh_toggle(state, "sticky-", send))
                     .child(diff_view(state, "sticky-", send))
                     .child(viewed_count(viewed, total))
                     .map(|d| {
@@ -579,7 +610,8 @@ fn part(r: &Row) -> Option<u64> {
         | Row::Note { file }
         | Row::Line { file, .. }
         | Row::Thread { file, .. }
-        | Row::Composer { file, .. } => Some(*file as u64),
+        | Row::Composer { file, .. }
+        | Row::Peek { file, .. } => Some(*file as u64),
         Row::Gap => None,
     }
 }
@@ -708,14 +740,24 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
                 .as_ref()
                 .filter(|(p, _)| *p == change.path)
                 .map(|(_, i)| *i);
+            let link = workbench.pull_hover.as_ref().filter(|h| h.path == change.path);
             if split {
                 let Some(&pair) = d.split().get(line as usize) else {
                     return div().h(px(20.)).into_any_element();
                 };
-                split_row(state, change, &d, pair, (left, edge(file), last), hovered, me)
+                split_row(state, change, &d, pair, (left, edge(file), last), hovered, link, me)
             } else {
                 let hovered = hovered == Some(line as usize);
-                diff_row(state, change, &d, line as usize, (left, edge(file), last), hovered, me)
+                diff_row(
+                    state,
+                    change,
+                    &d,
+                    line as usize,
+                    (left, edge(file), last),
+                    hovered,
+                    link,
+                    me,
+                )
             }
         }
         Row::Thread { file, id, last, .. } => {
@@ -745,6 +787,19 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
                     .into_any_element(),
             )
         }
+        Row::Peek { file, last, .. } => boxed(
+            file,
+            last,
+            div()
+                .px(px(16.))
+                .py(px(8.))
+                .bg(ink(BG_MUTED))
+                .border_t_1()
+                .border_b_1()
+                .border_color(ink(BORDER))
+                .children(super::defs::peek_box(state, send))
+                .into_any_element(),
+        ),
         Row::Composer { file, last, .. } => {
             let field = workbench.composer.as_ref().map(|f| f.input.clone());
             let inner = match (state.composer.as_ref(), field) {
@@ -822,6 +877,7 @@ fn head(state: &State, detail: &Detail, send: &Send, me: &WeakEntity<Workbench>)
                             .child(menu_button(state, detail, Menu::JumpTo, "", send, me))
                             .child(div().flex_1())
                             .children(annotations_toggle(state, detail, "", send))
+                            .child(uh_toggle(state, "", send))
                             .child(diff_view(state, "", send))
                             .child(viewed_count(viewed, total))
                             .map(|d| {
@@ -902,6 +958,107 @@ fn annotations_toggle(state: &State, detail: &Detail, prefix: &'static str, send
             .child(octicon(if hidden { "eye-closed" } else { "light-bulb" }, FG_MUTED).size(px(14.)))
             .child(format!("Notes {count}"))
             .into_any_element(),
+    )
+}
+
+/// uh, on or off: on, go to definition and peek follow each name the way
+/// its language resolves it; off, they find definitions by name.
+fn uh_toggle(state: &State, prefix: &'static str, send: &Send) -> impl IntoElement {
+    let on = state.uh_on();
+    div()
+        .id(SharedString::from(format!("{prefix}uh-toggle")))
+        .test_support()
+        .role(Role::Switch)
+        .aria_label(if on {
+            "uh is on: turn it off".to_string()
+        } else {
+            "uh is off: turn it on".to_string()
+        })
+        .flex_none()
+        .h(px(28.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(ink(if on { ACCENT } else { BORDER }))
+        .text_size(px(12.))
+        .text_color(ink(if on { FG } else { FG_MUTED }))
+        .when(on, |d| d.bg(tint(ACCENT, 0.15)))
+        .cursor_pointer()
+        .hover(|s| s.bg(ink(CONTROL_HOVER)))
+        .on_click(send(Action::SetUh(!on)))
+        .child(octicon("code", if on { ACCENT } else { FG_MUTED }).size(px(14.)))
+        .child(if on { "uh: on" } else { "uh: off" })
+}
+
+/// Back to the line the last go to definition left from, as ⌃-.
+fn back_pill(state: &State, top: f32, left: f32, send: &Send) -> Option<AnyElement> {
+    let back = state.back.last().filter(|_| state.view == crate::model::View::Files)?;
+    Some(
+        div()
+            .absolute()
+            .top(px(top - GAP + 4.))
+            .left(px(left))
+            .right(px(MARGIN))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("def-back")
+                    .test_support()
+                    .occlude()
+                    .px(px(12.))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(14.))
+                    .bg(ink(ACCENT))
+                    .text_color(ink(0xFFFFFF))
+                    .text_size(px(13.))
+                    .cursor_pointer()
+                    .on_click(send(Action::GoBack))
+                    .child(octicon("arrow-left", 0xFFFFFF).size(px(14.)))
+                    .child(format!("Back to {}:{}", back.path, back.line))
+                    .child(div().text_size(px(11.)).opacity(0.8).child("⌃-")),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Over a name with ⌘ (Ctrl) or ⌥ down while uh is off: definitions are
+/// only guessed by name, and a press turns uh on.
+fn uh_card(workbench: &Workbench, state: &State, send: &Send) -> Option<AnyElement> {
+    let hover = workbench.pull_hover.as_ref().filter(|_| !state.uh_on())?;
+    Some(
+        deferred(
+            anchored().position(hover.at + point(px(0.), px(14.))).child(
+                div()
+                    .id("uh-off-card")
+                    .test_support()
+                    .occlude()
+                    .w(px(300.))
+                    .p(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(ink(BORDER))
+                    .bg(ink(BG_MUTED))
+                    .text_size(px(12.))
+                    .text_color(ink(FG))
+                    .child(format!(
+                        "uh is off, so {} is found by name only. With uh on, go to definition and peek follow it exactly.",
+                        hover.word
+                    ))
+                    .child(div().flex().child(primary("uh-turn-on", "Turn uh on", None, send(Action::SetUh(true))).h(px(26.)))),
+            ),
+        )
+        .with_priority(3)
+        .into_any_element(),
     )
 }
 
@@ -1532,6 +1689,7 @@ fn file_header(state: &State, change: &Change, folded: bool, edge: Rgba, send: &
 
 /// One line of a diff, with a + to comment on it when the pointer is
 /// over it. Shift-click a second line to comment on the lines between.
+#[allow(clippy::too_many_arguments)]
 fn diff_row(
     state: &State,
     change: &Change,
@@ -1539,6 +1697,7 @@ fn diff_row(
     i: usize,
     frame: (f32, Rgba, bool),
     hovered: bool,
+    link: Option<&PullHover>,
     me: &WeakEntity<Workbench>,
 ) -> AnyElement {
     let (left, edge, last) = frame;
@@ -1589,7 +1748,7 @@ fn diff_row(
             .overflow_hidden()
             .flex()
             .child(div().flex_none().child(marker))
-            .child(code_text(i, &line.text, paint.iter().cloned(), 0))
+            .child(code_line(change, line, i, paint.to_vec(), 0, link, state.mac, me))
             .into_any_element()
     };
     // The + shows on the line under the pointer, and on the lines picked.
@@ -1726,6 +1885,7 @@ fn track_hover(me: &WeakEntity<Workbench>, key: (String, usize)) -> impl Fn(&boo
 /// old file's line on the left with its number, the new file's on the
 /// right, and an empty side where a line was only removed or only added.
 /// A hunk's header runs across both.
+#[allow(clippy::too_many_arguments)]
 fn split_row(
     state: &State,
     change: &Change,
@@ -1733,6 +1893,7 @@ fn split_row(
     pair: Pair,
     frame: (f32, Rgba, bool),
     hovered: Option<usize>,
+    link: Option<&PullHover>,
     me: &WeakEntity<Workbench>,
 ) -> AnyElement {
     let (left, edge, last) = frame;
@@ -1847,11 +2008,15 @@ fn split_row(
                     .child(div().flex_none().child(marker))
                     // The right side reads after the whole left, so a drag
                     // down one side stays on it.
-                    .child(div().flex_1().min_w_0().child(code_text(
+                    .child(div().flex_1().min_w_0().child(code_line(
+                        change,
+                        line,
                         i,
-                        &line.text,
-                        paint.iter().cloned(),
+                        paint.to_vec(),
                         if right { crate::ui::select::RIGHT } else { 0 },
+                        link,
+                        state.mac,
+                        me,
                     ))),
             )
             .children(add)
@@ -1867,6 +2032,149 @@ fn split_row(
     .child(half(l, false))
     .child(half(r, true));
     div().pl(px(left)).pr(px(MARGIN)).child(element).into_any_element()
+}
+
+/// Where a line's names are read: a removed line's in the base, the rest
+/// as the file is now.
+fn word_side(line: &DiffLine) -> Option<(Side, u32)> {
+    match line.kind {
+        LineKind::Hunk => None,
+        LineKind::Removed => line.old.map(|n| (Side::Base, n)),
+        _ => line.new.map(|n| (Side::Head, n)),
+    }
+}
+
+/// A line's code, as [`code_text`], where ⌘-click (Ctrl-click) on a name
+/// goes to its definition and ⌥-click peeks at it, the name underlined
+/// while one of those keys is down. A plain click picks the name for F12.
+#[allow(clippy::too_many_arguments)]
+fn code_line(
+    change: &Change,
+    line: &DiffLine,
+    i: usize,
+    paint: Vec<(Range<usize>, HighlightStyle)>,
+    after: u64,
+    link: Option<&PullHover>,
+    mac: bool,
+    me: &WeakEntity<Workbench>,
+) -> AnyElement {
+    let Some((side, n)) = word_side(line) else {
+        return code_text(i, &line.text, paint.into_iter(), after).into_any_element();
+    };
+    let mut paint = paint;
+    if let Some(h) = link.filter(|h| h.side == side && h.line == n) {
+        let link = HighlightStyle {
+            color: Some(ink(ACCENT).into()),
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(ink(ACCENT).into()),
+                wavy: false,
+            }),
+            ..Default::default()
+        };
+        paint = overlay(paint, h.span.clone(), link);
+    }
+    let text = line.text.clone();
+    let path = change.path.clone();
+    let me = me.clone();
+    super::hit::hit(
+        code_text(i, &line.text, paint.into_iter(), after),
+        text.clone(),
+        move |event, _, cx| {
+            let word = |offset: usize| crate::ui::code::word_at(&text, offset).map(|(span, w)| (span, w.to_string()));
+            let at_word = |offset: usize| {
+                word(offset).map(|(_, w)| crate::model::Word {
+                    path: path.clone(),
+                    line: n,
+                    word: w,
+                    side,
+                })
+            };
+            match event {
+                super::hit::HitEvent::Move { offset, modifiers, at } => {
+                    let keyed = modifiers.alt || if mac { modifiers.platform } else { modifiers.control };
+                    let hover = offset.filter(|_| keyed).and_then(word).map(|(span, word)| PullHover {
+                        path: path.clone(),
+                        side,
+                        line: n,
+                        span,
+                        word,
+                        at: *at,
+                    });
+                    me.update(cx, |this, cx| this.pull_hovered(hover, cx)).ok();
+                }
+                super::hit::HitEvent::Down { offset, modifiers } => {
+                    let Some(word) = at_word(*offset) else { return };
+                    let link = if mac { modifiers.platform } else { modifiers.control };
+                    let action = if modifiers.alt {
+                        Action::PeekDefinition(word)
+                    } else if link {
+                        Action::GoToDefinition(word)
+                    } else {
+                        return;
+                    };
+                    cx.stop_propagation();
+                    me.update(cx, |this, cx| {
+                        this.pull_hover = None;
+                        this.send(action, cx)
+                    })
+                    .ok();
+                }
+                super::hit::HitEvent::Click { offset, modifiers } => {
+                    if modifiers.alt || modifiers.platform || modifiers.control {
+                        return;
+                    }
+                    let word = at_word(*offset);
+                    me.update(cx, |this, cx| this.send(Action::HighlightWord(word), cx))
+                        .ok();
+                }
+            }
+        },
+    )
+    .into_any_element()
+}
+
+/// Styles laid over `span`, keeping the ranges in order and apart, as
+/// the text's highlights must be.
+fn overlay(
+    paint: Vec<(Range<usize>, HighlightStyle)>,
+    span: Range<usize>,
+    style: HighlightStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = Vec::new();
+    let mut at = span.start;
+    let mut placed = false;
+    for (r, s) in paint {
+        if r.end <= span.start || r.start >= span.end {
+            if r.start >= span.end && !placed {
+                if at < span.end {
+                    out.push((at..span.end, style));
+                }
+                placed = true;
+            }
+            out.push((r, s));
+            continue;
+        }
+        if r.start < span.start {
+            out.push((r.start..span.start, s));
+        }
+        let (from, to) = (r.start.max(span.start), r.end.min(span.end));
+        if at < from {
+            out.push((at..from, style));
+        }
+        out.push((from..to, s.highlight(style)));
+        at = to;
+        if r.end > span.end {
+            if !placed {
+                placed = true;
+            }
+            out.push((span.end..r.end, s));
+        }
+    }
+    if !placed && at < span.end {
+        out.push((at..span.end, style));
+    }
+    out
 }
 
 /// A line's code, to select and copy without its number or marker. An
@@ -1890,6 +2198,31 @@ fn side_name(side: Side) -> &'static str {
     match side {
         Side::Head => "head",
         Side::Base => "base",
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::overlay;
+    use gpui_kit::HighlightStyle;
+
+    #[test]
+    fn a_link_lays_over_the_colours_in_order() {
+        let red = HighlightStyle {
+            font_weight: Some(gpui_kit::FontWeight::BOLD),
+            ..Default::default()
+        };
+        let link = HighlightStyle {
+            fade_out: Some(0.5),
+            ..Default::default()
+        };
+        let out = overlay(vec![(0..3, red), (8..13, red), (20..25, red)], 6..11, link);
+        let ranges: Vec<_> = out.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(ranges, [0..3, 6..8, 8..11, 11..13, 20..25]);
+        assert_eq!(out[2].1.font_weight, red.font_weight);
+        assert_eq!(out[2].1.fade_out, Some(0.5));
+        let alone = overlay(vec![(0..3, red)], 5..7, link);
+        assert_eq!(alone.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(), [0..3, 5..7]);
     }
 }
 

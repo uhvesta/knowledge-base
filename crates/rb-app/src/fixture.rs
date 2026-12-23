@@ -313,7 +313,12 @@ impl Fake {
                 }
             }
             ("GET", "/api/symbols") => {
-                let mut found = symbols(&review.head);
+                // At the base, the files as they were.
+                let mut found = if param("side").as_deref() == Some("base") {
+                    symbols(&review.base)
+                } else {
+                    symbols(&review.head)
+                };
                 // uh off unless asked for, as rb web starts: the same
                 // definitions, from a scan, none resolved.
                 if param("uh").as_deref() != Some("1") {

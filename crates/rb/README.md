@@ -224,6 +224,19 @@ unless you turn it on: click "uh: off" in the editor's status bar (or run
 "Turn uh On or Off" from the command palette), or start `rb web --uh` to have
 it on from the start. With uh off, go to definition guesses by name.
 
+Files changed does the same in its diffs, Unified and Split: ⌘-click
+(Ctrl-click) a name to go to its definition, where Files changed scrolls to
+it when the file is in the change and the editor opens it otherwise, with
+**Back** (⌃-) to return to your line; ⌥-click, or ⌥F12 on the name last
+clicked, peeks at it instead, under the line and pushing what's below down,
+with the definition's file and whether this review added or changed it. On a
+removed line, names mean what they meant before the change, so the peek
+shows the definition as it was. The editor's diff takes the same keys.
+**uh: on**/**uh: off** in the Files changed toolbar turns uh on or off, and
+with it off, holding ⌘ or ⌥ over a name offers to turn it on. uh reads only
+the review's checkout, so a name from a library or the standard library,
+like `Duration`, has no definition here, and the peek says so.
+
 `rb submit` opens a pull request in rb, not on GitHub: it reviews the branch
 you're on against its base, as `rb local` does, with a title, a Markdown
 description (`-b -` reads it from stdin) and who opened it (`--as Claude`),

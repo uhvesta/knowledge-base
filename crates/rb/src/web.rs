@@ -907,6 +907,7 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                     Some("1") => true,
                     _ => shared.uh,
                 },
+                request.param("side") == Some("base"),
             ),
             ("GET", "/api/settings") => Ok(Response::json(&json!({ "terminal": shared.terminal }))),
             ("GET", "/api/plugins") => Ok(Response::json(&json!({ "plugins": plugins(shared) }))),
@@ -1300,27 +1301,32 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
 /// Where things are defined in the review's checkout, and what each name
 /// on each line means, for the editor's go to definition. Asks uh, or
 /// scans, once for each state of the files. `uh` off only scans.
-fn symbols(shared: &Shared, name: &str, uh: bool) -> Result<Response, Error> {
+/// With `base`, the checkout as it was at the base, for removed lines.
+fn symbols(shared: &Shared, name: &str, uh: bool, base: bool) -> Result<Response, Error> {
     let state = shared.store().load()?;
     let review = &state.reviews[index(&state, name)?];
     let snapshot = snapshot(shared, review)?;
-    let mut key = format!("{}\0{}\0{uh}", review.path.display(), snapshot.base);
+    let mut key = format!("{}\0{}\0{uh}\0{base}", review.path.display(), snapshot.base);
     for change in snapshot.changes.iter() {
         key.push('\0');
         key.push_str(&change.path);
         key.push(':');
         key.push_str(&change.hash);
     }
+    let slot = format!("{}{}", review.name, if base { "\0base" } else { "" });
     let cached = lock(&shared.symbols)
-        .get(&review.name)
+        .get(&slot)
         .filter(|(k, _)| *k == key)
         .map(|(_, body)| body.clone());
     let body = match cached {
         Some(body) => body,
         None => {
-            let found = crate::symbols::find(&review.path, &snapshot.tree, uh);
+            let mut found = crate::symbols::find(&review.path, &snapshot.tree, uh);
+            if base {
+                found = on_base(shared, review, &snapshot, found, uh)?;
+            }
             let body = Arc::new(serde_json::to_vec(&found).map_err(|e| Error::new(e.to_string()))?);
-            lock(&shared.symbols).insert(review.name.clone(), (key, body.clone()));
+            lock(&shared.symbols).insert(slot, (key, body.clone()));
             body
         }
     };
@@ -1330,6 +1336,44 @@ fn symbols(shared: &Shared, name: &str, uh: bool) -> Result<Response, Error> {
         headers: vec![("Cache-Control", "no-store".into())],
         body: body.as_ref().clone(),
     })
+}
+
+/// The definitions as they were at the base: the changed files' base
+/// versions, written to a folder of their own and indexed there, with the
+/// head's definitions for the files the change left alone.
+fn on_base(
+    shared: &Shared,
+    review: &Review,
+    snapshot: &Snapshot,
+    head: crate::symbols::Symbols,
+    uh: bool,
+) -> Result<crate::symbols::Symbols, Error> {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&(review.path.display().to_string(), &snapshot.base), &mut h);
+    // A folder of its own for each answer, so two at once don't share one.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("rb-base-{:x}-{nanos:x}", std::hash::Hasher::finish(&h)));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut written = Vec::new();
+    let mut changed = std::collections::HashSet::new();
+    for change in snapshot.changes.iter() {
+        changed.insert(change.path.clone());
+        let Ok(bytes) = base_file(shared, review, &change.path) else {
+            continue;
+        };
+        let to = dir.join(&change.path);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::new(e.to_string()))?;
+        }
+        std::fs::write(&to, bytes.as_slice()).map_err(|e| Error::new(e.to_string()))?;
+        written.push(change.path.clone());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| Error::new(e.to_string()))?;
+    let found = crate::symbols::on_base(head, &dir, &written, &changed, uh);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(found)
 }
 
 /// The open comments as a prompt for an agent, as `rb pull` prints them.
