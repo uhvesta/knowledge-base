@@ -527,14 +527,19 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                         .min_w_0()
                         .text_size(px(32.))
                         .line_height(px(42.))
-                        .child(StyledText::new(format!("{title} #{}", row.number)).with_highlights([(
-                            title.len()..title.len() + format!(" #{}", row.number).len(),
-                            HighlightStyle {
-                                color: Some(ink(FG_MUTED).into()),
-                                font_weight: Some(FontWeight::LIGHT),
-                                ..HighlightStyle::default()
-                            },
-                        )])),
+                        .child(crate::ui::select::styled(
+                            "title",
+                            0,
+                            format!("{title} #{}", row.number),
+                            [(
+                                title.len()..title.len() + format!(" #{}", row.number).len(),
+                                HighlightStyle {
+                                    color: Some(ink(FG_MUTED).into()),
+                                    font_weight: Some(FontWeight::LIGHT),
+                                    ..HighlightStyle::default()
+                                },
+                            )],
+                        )),
                 )
                 .child(
                     div()
@@ -565,13 +570,17 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                 .gap(px(8.))
                 .child(manage::state_badge(row))
                 .children(manage::head_marks(row))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(author_of(row)))
-                .child(div().text_color(ink(FG_MUTED)).child(format!(
-                    "wants to merge {} into",
-                    crate::model::plural(commits.max(1), "commit")
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(sel("author", author_of(row))),
+                )
+                .child(div().text_color(ink(FG_MUTED)).child(sel(
+                    "merge",
+                    format!("wants to merge {} into", crate::model::plural(commits.max(1), "commit")),
                 )))
                 .child(branch_name(&row.base))
-                .child(div().text_color(ink(FG_MUTED)).child("from"))
+                .child(div().text_color(ink(FG_MUTED)).child(sel("from", "from")))
                 .child(branch_name(&branch))
                 .when_some(row.github(), |d, github| {
                     d.child(div().text_color(ink(FG_MUTED)).child(format!("· review of {github}")))
@@ -651,7 +660,7 @@ fn branch_name(name: &str) -> impl IntoElement {
         .font_family(kb_app::theme::mono())
         .text_size(px(12.))
         .line_height(px(20.))
-        .child(name.to_string())
+        .child(sel("branch", name.to_string()))
 }
 
 fn pull_tab(
@@ -762,7 +771,11 @@ fn commit_list(detail: &Detail, row: &ReviewRow) -> AnyElement {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(c.subject.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(sel("subject", c.subject.clone())),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -960,7 +973,11 @@ fn comment_box(
                             .flex_col()
                             .gap(px(16.))
                             .child(match body {
-                                Some(body) => github_markdown(&body).into_any_element(),
+                                Some(body) => div()
+                                    .id("body")
+                                    .test_support()
+                                    .child(github_markdown(&body))
+                                    .into_any_element(),
                                 None => div()
                                     .italic()
                                     .text_color(ink(FG_MUTED))
@@ -1041,7 +1058,7 @@ fn commits_item(detail: &Detail, opener: &str, filter: Option<&str>, send: &Send
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .text_color(ink(FG_MUTED))
-                        .child(c.subject.clone()),
+                        .child(sel("subject", c.subject.clone())),
                 )
                 .children(sessions::chip(format!("commit-chip-{n}"), c.meta.as_ref(), send))
                 .child(
@@ -1786,7 +1803,7 @@ fn sidebar(workbench: &Workbench, state: &State, detail: &Detail, row: &ReviewRo
                 .items_center()
                 .gap(px(6.))
                 .child(octicon("git-branch", FG_MUTED))
-                .child(row.branch.clone().unwrap_or_else(|| "HEAD".into())),
+                .child(sel("branch", row.branch.clone().unwrap_or_else(|| "HEAD".into()))),
         )
         .child(
             div()
@@ -1866,6 +1883,11 @@ fn sidebar(workbench: &Workbench, state: &State, detail: &Detail, row: &ReviewRo
                 )
                 .child(participants),
         )
+}
+
+/// Text that selects and copies, numbered in reading order.
+fn sel(kind: &str, text: impl Into<SharedString>) -> gpui_kit::base::SelectableText {
+    crate::ui::select::text(kind, text)
 }
 
 /// Markdown, in GitHub's colours.
@@ -2015,22 +2037,28 @@ fn diff_line(line: &DiffLine, language: &str) -> impl IntoElement {
             .text_color(ink(FG_MUTED))
             .child(n.map(|n| n.to_string()).unwrap_or_default())
     };
+    // Lines with the same text are told apart by their numbers.
+    let n = (line.old.unwrap_or(0) as usize) << 20 | line.new.unwrap_or(0) as usize;
     let code: AnyElement = if line.kind == LineKind::Hunk {
         div()
             .text_color(ink(FG_MUTED))
-            .child(line.text.clone())
+            .child(crate::ui::select::styled("hunk", n, line.text.clone(), []))
             .into_any_element()
     } else {
         let highlights: Vec<_> = kb_app::syntax::highlight(language, &line.text)
             .into_iter()
             .map(|(range, token)| (range, github_paint(token)))
             .collect();
-        StyledText::new(if line.text.is_empty() {
-            " ".to_string()
-        } else {
-            line.text.clone()
-        })
-        .with_highlights(if line.text.is_empty() { Vec::new() } else { highlights })
+        crate::ui::select::styled(
+            "code",
+            n,
+            if line.text.is_empty() {
+                " ".to_string()
+            } else {
+                line.text.clone()
+            },
+            if line.text.is_empty() { Vec::new() } else { highlights },
+        )
         .into_any_element()
     };
     div()

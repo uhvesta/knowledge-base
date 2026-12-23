@@ -14,10 +14,10 @@ pub fn view(text: &str) -> Div {
         .flex()
         .flex_col()
         .gap(px(6.))
-        .children(blocks.into_iter().map(block))
+        .children(blocks.into_iter().enumerate().map(|(i, b)| block(i, b)))
 }
 
-fn block(block: Block) -> AnyElement {
+fn block(i: usize, block: Block) -> AnyElement {
     match block {
         Block::Heading { level, spans } => div()
             .font_weight(FontWeight::SEMIBOLD)
@@ -27,15 +27,15 @@ fn block(block: Block) -> AnyElement {
                 _ => 13.5,
             }))
             .text_color(color(BRIGHT))
-            .child(styled(&spans))
+            .child(selectable(i, &spans))
             .into_any_element(),
-        Block::Paragraph(spans) => div().child(styled(&spans)).into_any_element(),
+        Block::Paragraph(spans) => div().child(selectable(i, &spans)).into_any_element(),
         Block::Task { done, depth, spans, .. } => div()
             .flex()
             .gap(px(6.))
             .pl(px(depth as f32 * 14.))
             .child(div().flex_none().child(if done { "☑" } else { "☐" }))
-            .child(div().min_w_0().child(styled(&spans)))
+            .child(div().min_w_0().child(selectable(i, &spans)))
             .into_any_element(),
         Block::Item { number, depth, spans } => div()
             .flex()
@@ -47,7 +47,7 @@ fn block(block: Block) -> AnyElement {
                     .text_color(color(MUTED))
                     .child(number.map_or("•".to_string(), |n| format!("{n}."))),
             )
-            .child(div().min_w_0().child(styled(&spans)))
+            .child(div().min_w_0().child(selectable(i, &spans)))
             .into_any_element(),
         Block::Code { lang, text } => {
             let runs = highlights(kb_app::syntax::language(&lang), &text);
@@ -60,7 +60,7 @@ fn block(block: Block) -> AnyElement {
                 .font_family(kb_app::theme::mono())
                 .text_size(px(12.))
                 .overflow_x_hidden()
-                .child(StyledText::new(text).with_highlights(runs))
+                .child(super::select::styled("md-code", i, text, runs))
                 .into_any_element()
         }
         Block::Flowchart { source, .. } => div()
@@ -69,22 +69,33 @@ fn block(block: Block) -> AnyElement {
             .bg(color(0x181818))
             .font_family(kb_app::theme::mono())
             .text_size(px(12.))
-            .child(source)
+            .child(super::select::styled("md-chart", i, source, []))
             .into_any_element(),
         Block::Quote(spans) => div()
             .pl(px(10.))
             .border_l_2()
             .border_color(color(0x4B4B4B))
             .text_color(color(MUTED))
-            .child(styled(&spans))
+            .child(selectable(i, &spans))
             .into_any_element(),
         Block::Rule => div().h(px(1.)).bg(color(BORDER)).into_any_element(),
         Block::Attachment { name, .. } => div().text_color(color(MUTED)).child(name).into_any_element(),
     }
 }
 
+/// Spans as text to select and copy, the `i`th block of its document.
+fn selectable(i: usize, spans: &[Span]) -> gpui_kit::base::SelectableText {
+    let (text, runs) = runs(spans);
+    super::select::styled("md", i, text, runs)
+}
+
 /// Spans as one run of text, with bold, italics, code and links styled.
 pub fn styled(spans: &[Span]) -> StyledText {
+    let (text, runs) = runs(spans);
+    StyledText::new(text).with_highlights(runs)
+}
+
+fn runs(spans: &[Span]) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
     let mut text = String::new();
     let mut runs = Vec::new();
     for span in spans {
@@ -114,7 +125,7 @@ pub fn styled(spans: &[Span]) -> StyledText {
             runs.push((start..text.len(), style));
         }
     }
-    StyledText::new(text).with_highlights(runs)
+    (text, runs)
 }
 
 /// A first letter on a coloured circle, for whoever wrote a message.

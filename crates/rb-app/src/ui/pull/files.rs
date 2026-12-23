@@ -393,6 +393,8 @@ pub(super) fn page(
                 return div().into_any_element();
             };
             let workbench = this.read(cx);
+            // A row's text reads after the rows above it, whenever it's built.
+            crate::ui::select::begin(crate::ui::select::ROWS + ix as u64 * crate::ui::select::ROW);
             workbench.read(|state| draw_row(workbench, state, r, &send, &me))
         }
     };
@@ -434,14 +436,19 @@ pub(super) fn page(
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(StyledText::new(format!("{title} #{}", row.number)).with_highlights([(
-                                title.len()..title.len() + format!(" #{}", row.number).len(),
-                                HighlightStyle {
-                                    color: Some(ink(FG_MUTED).into()),
-                                    font_weight: Some(FontWeight::NORMAL),
-                                    ..HighlightStyle::default()
-                                },
-                            )])),
+                            .child(crate::ui::select::styled(
+                                "title",
+                                0,
+                                format!("{title} #{}", row.number),
+                                [(
+                                    title.len()..title.len() + format!(" #{}", row.number).len(),
+                                    HighlightStyle {
+                                        color: Some(ink(FG_MUTED).into()),
+                                        font_weight: Some(FontWeight::NORMAL),
+                                        ..HighlightStyle::default()
+                                    },
+                                )],
+                            )),
                     )
                     .child(menu_button(state, detail, Menu::JumpTo, "sticky-", send, &me))
                     .children(annotations_toggle(state, detail, "sticky-", send))
@@ -896,6 +903,8 @@ fn annotation_box(a: &crate::api::Annotation) -> impl IntoElement {
             .font_weight(FontWeight::SEMIBOLD)
             .child(text)
     };
+    // Built before the why, so it reads first when both are selected.
+    let what = crate::ui::select::text("what", a.what.clone());
     let why = if a.why.trim().is_empty() {
         div()
             .flex_1()
@@ -908,7 +917,11 @@ fn annotation_box(a: &crate::api::Annotation) -> impl IntoElement {
         if let Some(source) = a.source.as_deref().filter(|s| !s.is_empty()) {
             text.push_str(&format!(" ({source})"));
         }
-        div().flex_1().min_w_0().text_color(ink(FG_MUTED)).child(text)
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_color(ink(FG_MUTED))
+            .child(crate::ui::select::text("why", text))
     };
     div()
         .id(SharedString::from(format!("annotation-{}", a.id)))
@@ -938,7 +951,7 @@ fn annotation_box(a: &crate::api::Annotation) -> impl IntoElement {
                         .flex()
                         .gap(px(6.))
                         .child(label("What"))
-                        .child(div().flex_1().min_w_0().text_color(ink(FG)).child(a.what.clone()))
+                        .child(div().flex_1().min_w_0().text_color(ink(FG)).child(what))
                         // Which side it's on, since split shows both beside each other.
                         .child(div().flex_none().text_color(ink(FG_MUTED)).child(format!(
                             "{} {lines}",
@@ -1662,21 +1675,19 @@ fn diff_row(
         div()
             .pl(px(22.))
             .text_color(ink(FG_MUTED))
-            .child(line.text.clone())
+            .child(crate::ui::select::styled("hunk", i, line.text.clone(), []))
             .into_any_element()
     } else {
-        let text = SharedString::from(format!("{marker}{}", line.text));
-        let shift = marker.len();
+        // The + or - beside the text, so a copy is the code alone.
         let paint = d.paint(i);
         div()
             .flex_1()
             .min_w_0()
             .pl(px(8.))
             .overflow_hidden()
-            .child(
-                StyledText::new(text)
-                    .with_highlights(paint.iter().map(|(r, style)| (r.start + shift..r.end + shift, *style))),
-            )
+            .flex()
+            .child(div().flex_none().child(marker))
+            .child(code_text(i, &line.text, paint.iter().cloned(), 0))
             .into_any_element()
     };
     // The + shows on the line under the pointer, and on the lines picked.
@@ -1846,25 +1857,22 @@ fn split_row(
         && d.lines[l as usize].kind == LineKind::Hunk
     {
         let (row_bg, number_bg, _) = line_colours(LineKind::Hunk);
-        let element = row(format!("hunk-{}-{l}", change.path))
-            .bg(row_bg)
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(52.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(number_bg)
-                    .child(octicon("unfold", ACCENT)),
-            )
-            .child(
-                div()
-                    .pl(px(22.))
-                    .whitespace_nowrap()
-                    .text_color(ink(FG_MUTED))
-                    .child(d.lines[l as usize].text.clone()),
-            );
+        let element =
+            row(format!("hunk-{}-{l}", change.path))
+                .bg(row_bg)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(52.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(number_bg)
+                        .child(octicon("unfold", ACCENT)),
+                )
+                .child(div().pl(px(22.)).whitespace_nowrap().text_color(ink(FG_MUTED)).child(
+                    crate::ui::select::styled("hunk", l as usize, d.lines[l as usize].text.clone(), []),
+                ));
         return div().pl(px(left)).pr(px(MARGIN)).child(element).into_any_element();
     }
     let half = |at: Option<u32>, right: bool| -> AnyElement {
@@ -1897,8 +1905,6 @@ fn split_row(
             (row_bg, number_bg)
         };
         let number = if right { line.new } else { line.old };
-        let text = SharedString::from(format!("{marker}{}", line.text));
-        let shift = marker.len();
         let paint = d.paint(i);
         let id = match target {
             Some((side, n)) => format!("line-{}-{}-{n}", change.path, side_name(side)),
@@ -1930,10 +1936,21 @@ fn split_row(
                     .child(number.map(|n| SharedString::from(n.to_string())).unwrap_or_default()),
             )
             .child(
-                div().flex_1().min_w_0().pl(px(8.)).pr(px(8.)).child(
-                    StyledText::new(text)
-                        .with_highlights(paint.iter().map(|(r, style)| (r.start + shift..r.end + shift, *style))),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(8.))
+                    .pr(px(8.))
+                    .flex()
+                    .child(div().flex_none().child(marker))
+                    // The right side reads after the whole left, so a drag
+                    // down one side stays on it.
+                    .child(div().flex_1().min_w_0().child(code_text(
+                        i,
+                        &line.text,
+                        paint.iter().cloned(),
+                        if right { crate::ui::select::RIGHT } else { 0 },
+                    ))),
             )
             .children(add)
             .into_any_element()
@@ -1948,6 +1965,22 @@ fn split_row(
     .child(half(l, false))
     .child(half(r, true));
     div().pl(px(left)).pr(px(MARGIN)).child(element).into_any_element()
+}
+
+/// A line's code, to select and copy without its number or marker. An
+/// empty line keeps a space, so it keeps its height.
+fn code_text(
+    i: usize,
+    text: &str,
+    paint: impl Iterator<Item = (Range<usize>, HighlightStyle)>,
+    after: u64,
+) -> gpui_kit::base::SelectableText {
+    let shown = if text.is_empty() {
+        " ".to_string()
+    } else {
+        text.to_string()
+    };
+    crate::ui::select::styled("code", i, shown, paint).document_order(crate::ui::select::next() + after)
 }
 
 fn side_name(side: Side) -> &'static str {

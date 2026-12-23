@@ -10,6 +10,7 @@ pub mod markdown;
 mod overlay;
 mod pr;
 mod pull;
+pub mod select;
 mod seti;
 pub mod terminal;
 mod tree;
@@ -842,6 +843,8 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(window, cx);
+        // Text on the page is numbered in reading order from the top.
+        select::begin(0);
         let store = self.store.clone();
         store.with_state(|state| self.draw(state, window, cx))
     }
