@@ -72,9 +72,20 @@ end)
 check("Ada: To split a.", shown()[2], "a reply")
 vim.cmd("Rb resolve 1")
 vim.wait(10000, function()
-  return #shown() == 1
+  return shown()[1] == "#1 Claude Code (resolved, :Rb reopen 1): Why a new file?"
 end)
-check("#2 Ada: It holds c.", shown()[1], "a resolved comment is hidden")
+check("#1 Claude Code (resolved, :Rb reopen 1): Why a new file?", shown()[1], "a resolved comment stays, marked")
+check("#2 Ada: It holds c.", shown()[#shown()], "the other comment is still there")
+-- The lines the comments take now, for what follows.
+local before = #shown()
+local function has(text)
+  for _, line in ipairs(shown()) do
+    if line == text then
+      return text
+    end
+  end
+  return table.concat(shown(), " | ")
+end
 local pulled
 require("review-base").pull(function(p)
   pulled = p
@@ -88,18 +99,21 @@ check(true, vim.fn.getreg('"'):find("you may resolve it with a short reason", 1,
 vim.fn.system({ vim.env.RB or "rb", "comment", "src/c.txt:1", "--self-review", "--as", "Claude Code", "Is c needed?" })
 rb.refresh()
 vim.wait(10000, function()
-  return #shown() == 2
+  return #shown() == before + 1
 end)
-check("#3 Claude Code (self-review, waiting for you, :Rb accept or :Rb dismiss): Is c needed?", shown()[2], "a self-review comment")
+local waiting = "#3 Claude Code (self-review, waiting for you, :Rb accept or :Rb dismiss): Is c needed?"
+check(waiting, has(waiting), "a self-review comment")
 vim.cmd("Rb accept 3")
+local accepted = "#3 Claude Code (self-review, accepted): Is c needed?"
 vim.wait(10000, function()
-  return shown()[2] == "#3 Claude Code (self-review, accepted): Is c needed?"
+  return has(accepted) == accepted
 end)
-check("#3 Claude Code (self-review, accepted): Is c needed?", shown()[2], ":Rb accept")
+check(accepted, has(accepted), ":Rb accept")
 vim.cmd("Rb dismiss 3")
+local dismissed = "#3 Claude Code (self-review, dismissed, resolved, :Rb reopen 3): Is c needed?"
 vim.wait(10000, function()
-  return #shown() == 1
+  return has(dismissed) == dismissed
 end)
-check(1, #shown(), ":Rb dismiss folds it away")
+check(dismissed, has(dismissed), ":Rb dismiss marks it, and it stays")
 print("ok")
 os.exit(0)
