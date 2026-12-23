@@ -10,6 +10,11 @@ pub mod markdown;
 mod overlay;
 mod pr;
 mod pull;
+
+/// The rows a comment box starts at and grows to as you write, so every
+/// line you typed stays in view; past the last it scrolls.
+pub(crate) const GROW: (usize, usize) = (3, 30);
+
 pub mod select;
 mod seti;
 pub mod terminal;
@@ -391,6 +396,7 @@ impl Workbench {
         let finish_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .soft_wrap(true)
+                .auto_grow(GROW.0, GROW.1)
                 .placeholder("Leave a comment for the review. Markdown works.")
         });
         subscriptions.push(
@@ -401,7 +407,12 @@ impl Workbench {
                 }
             }),
         );
-        let reply_in_input = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).placeholder("Reply"));
+        let reply_in_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .auto_grow(GROW.0, GROW.1)
+                .placeholder("Reply")
+        });
         subscriptions.push(
             cx.subscribe_in(&reply_in_input, window, |this, input, event: &InputEvent, _, cx| {
                 if let InputEvent::Change = event {
@@ -614,7 +625,12 @@ impl Workbench {
                 } else {
                     "Add a comment. Markdown works."
                 };
-                let input = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).placeholder(placeholder));
+                let input = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .soft_wrap(true)
+                        .auto_grow(GROW.0, GROW.1)
+                        .placeholder(placeholder)
+                });
                 input.update(cx, |i, cx| i.focus(window, cx));
                 let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
                     if let InputEvent::Change = event {

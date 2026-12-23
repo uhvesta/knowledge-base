@@ -706,7 +706,7 @@ fn finish_dialog(workbench: &Workbench, state: &State, row: &ReviewRow, send: &S
                         .border_1()
                         .border_color(ink(BORDER))
                         .bg(ink(BG))
-                        .child(Textarea::new(&workbench.finish_input).min_h(px(80.)).max_h(px(240.)).appearance(false)),
+                        .child(Textarea::new(&workbench.finish_input).appearance(false)),
                 )
                 .child(choice(
                     "finish-comment",

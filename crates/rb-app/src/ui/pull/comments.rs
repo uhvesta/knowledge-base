@@ -479,12 +479,7 @@ fn thread(workbench: &Workbench, state: &State, r: &CommentsReview, c: &Conversa
                                 .border_1()
                                 .border_color(ink(ACCENT))
                                 .bg(ink(BG_INSET))
-                                .child(
-                                    Textarea::new(&workbench.reply_in_input)
-                                        .min_h(px(56.))
-                                        .max_h(px(200.))
-                                        .appearance(false),
-                                ),
+                                .child(Textarea::new(&workbench.reply_in_input).appearance(false)),
                         )
                         .child(
                             div()

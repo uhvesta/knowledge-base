@@ -1399,7 +1399,7 @@ fn composer_field(
                 .px(px(8.))
                 .py(px(4.))
                 .text_size(px(14.))
-                .child(Textarea::new(field).min_h(px(72.)).max_h(px(280.)).appearance(false)),
+                .child(Textarea::new(field).appearance(false)),
         )
         .child(
             div()

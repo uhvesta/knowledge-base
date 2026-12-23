@@ -1557,7 +1557,7 @@ fn composer_card(
                 .bg(color(INPUT))
                 .border_1()
                 .border_color(color(FOCUS))
-                .child(Textarea::new(field).min_h(px(64.)).max_h(px(260.)).appearance(false)),
+                .child(Textarea::new(field).appearance(false)),
         )
         .child(
             div()
