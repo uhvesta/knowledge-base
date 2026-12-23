@@ -208,8 +208,7 @@ fn rows(state: &State, detail: &Detail) -> Vec<Row> {
     for c in detail
         .comments
         .iter()
-        // A resolved thread stays under its lines, marked, with Unresolve.
-        .filter(|c| !(c.note && state.diff.hide_annotations))
+        .filter(|c| !c.resolved && !(c.note && state.diff.hide_annotations))
     {
         threads
             .entry((c.path.as_str(), c.side == Side::Head, c.line))

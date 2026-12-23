@@ -33,7 +33,7 @@
       { "command": "reviewBase.comment", "title": "Comment", "category": "Review" },
       { "command": "reviewBase.ack", "title": "Ack", "category": "Review", "icon": "$(eye)" },
       { "command": "reviewBase.resolve", "title": "Resolve", "category": "Review", "icon": "$(check)" },
-      { "command": "reviewBase.reopen", "title": "Unresolve", "category": "Review", "icon": "$(discard)" },
+      { "command": "reviewBase.reopen", "title": "Open Again", "category": "Review", "icon": "$(discard)" },
       { "command": "reviewBase.copyPrompt", "title": "Copy Comments as Prompt", "category": "Review", "icon": "$(copy)" },
       { "command": "reviewBase.copySelfReview", "title": "Copy Self-Review Prompt", "category": "Review" },
       { "command": "reviewBase.accept", "title": "Accept", "category": "Review", "icon": "$(thumbsup)" },

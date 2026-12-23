@@ -84,12 +84,11 @@ class Folder {
       ]);
       thread.rb = { id: c.id, review: review.path };
       const verdict = c.suggested ? `Self-review: ${c.verdict || "waiting for you"}` : undefined;
-      thread.label = [c.new ? "New" : undefined, c.resolved ? "Resolved" : undefined, verdict, c.outdated ? "Its line has changed" : undefined].filter(Boolean).join(" · ") || undefined;
+      thread.label = [c.new ? "New" : undefined, verdict, c.outdated ? "Its line has changed" : undefined].filter(Boolean).join(" · ") || undefined;
       thread.canReply = true;
       thread.contextValue = lib.threadContext(c);
       if (vscode.CommentThreadState) thread.state = c.resolved ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
-      // A resolved thread stays open where it is, marked, with Reopen.
-      thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+      thread.collapsibleState = c.resolved ? vscode.CommentThreadCollapsibleState.Collapsed : vscode.CommentThreadCollapsibleState.Expanded;
       this.threads.push(thread);
     }
   }

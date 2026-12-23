@@ -510,12 +510,6 @@ fn screens() {
         screen.settle();
     }
     screen.shoot(&mut snapshots, "pull-files");
-    // A resolved thread stays under its line, marked, with Unresolve.
-    screen.act(|window, _| {
-        assert!(window.try_find("thread-4").is_some(), "a resolved thread stays in view");
-        assert!(window.try_find("resolved-4").is_some(), "marked resolved");
-        assert!(window.try_find("unresolve-4").is_some(), "with Unresolve");
-    });
     // A thread's file name goes to its file there.
     screen.act(|window, cx| window.click("file-tree-src/sync.rs", cx));
     assert_eq!(

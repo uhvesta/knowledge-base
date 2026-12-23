@@ -167,8 +167,7 @@ function M.draw(buf)
   name = normalize(name)
   local count = vim.api.nvim_buf_line_count(buf)
   for _, c in ipairs(M.comments) do
-    -- A resolved comment stays on its line, marked, with how to open it again.
-    if c.side ~= "base" and normalize(root .. "/" .. c.path) == name then
+    if c.resolved ~= true and c.side ~= "base" and normalize(root .. "/" .. c.path) == name then
       local lines = {}
       local function add(lead, body)
         for i, text in ipairs(vim.split(body, "\n", { plain = true })) do
@@ -187,9 +186,6 @@ function M.draw(buf)
       -- Someone else answered since you last did: new until you answer or ack it.
       if c.new == true and not waiting then
         table.insert(notes, ("new, :Rb ack %d"):format(c.id))
-      end
-      if c.resolved == true then
-        table.insert(notes, ("resolved, :Rb reopen %d"):format(c.id))
       end
       local lead = ("#%d %s:"):format(c.id, c.author)
       if #notes > 0 then

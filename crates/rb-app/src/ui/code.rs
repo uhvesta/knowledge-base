@@ -1057,9 +1057,7 @@ fn code(
         .map(|d| {
             d.comments
                 .iter()
-                // A resolved thread stays where it is, marked, with
-                // Unresolve.
-                .filter(|c| c.path == path)
+                .filter(|c| c.path == path && !c.resolved)
                 .cloned()
                 .collect()
         })
@@ -1396,19 +1394,6 @@ fn thread(
                 .text_color(color(MUTED))
                 .child(format!("{} · {}", comment.path, comment.place()))
                 .when(comment.outdated, |d| d.child("· outdated"))
-                .when(comment.resolved, |d| {
-                    d.child(
-                        div()
-                            .id(SharedString::from(format!("resolved-{id}")))
-                            .test_support()
-                            .aria_label("Resolved")
-                            .px(px(6.))
-                            .rounded(px(3.))
-                            .bg(alpha(ADDED, 0.16))
-                            .text_color(color(ADDED))
-                            .child("✓ Resolved"),
-                    )
-                })
                 .when(comment.new, |d| {
                     d.child(
                         div()
@@ -1499,11 +1484,11 @@ fn thread(
                     .when(comment.new, |d| {
                         d.child(button(format!("ack-{id}"), "Ack", send(Action::Ack(id, false))))
                     })
-                    .child(if comment.resolved {
-                        button(format!("unresolve-{id}"), "Unresolve", send(Action::Resolve(id, false)))
-                    } else {
-                        button(format!("resolve-{id}"), "Resolve", send(Action::Resolve(id, true)))
-                    })
+                    .child(button(
+                        format!("resolve-{id}"),
+                        "Resolve",
+                        send(Action::Resolve(id, true)),
+                    ))
                     .when(comment.suggested, |d| {
                         d.child(button(
                             format!("undo-verdict-{id}"),
