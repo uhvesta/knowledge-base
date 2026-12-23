@@ -63,7 +63,11 @@ pub(crate) fn stack_pill(stack: &StackRow) -> impl IntoElement {
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .child(octicon("stack", FG_MUTED).size(px(12.)))
-        .child(format!("{}/{}", stack.position, stack.size))
+        .child(if stack.repos > 1 {
+            format!("{}/{} · {} repos", stack.position, stack.size, stack.repos)
+        } else {
+            format!("{}/{}", stack.position, stack.size)
+        })
 }
 
 /// GitHub's pending mark: comments waiting to go with a review.

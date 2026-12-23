@@ -170,6 +170,11 @@ impl Fake {
         }
     }
 
+    /// Changes the reviews the lists hold, for a test that needs others.
+    pub fn edit_rows(&self, edit: impl FnOnce(&mut Vec<Value>)) {
+        edit(&mut self.state.lock().unwrap().rows);
+    }
+
     pub fn calls(&self) -> Vec<String> {
         self.state.lock().unwrap().calls.clone()
     }

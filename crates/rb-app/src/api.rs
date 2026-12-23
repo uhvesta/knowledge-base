@@ -159,6 +159,9 @@ pub struct StackRow {
     pub size: usize,
     /// GitHub's stack of pull requests, not only rb's own reviews.
     pub github: bool,
+    /// How many repositories it spans: more than one when a pull request
+    /// depends on one in another repository.
+    pub repos: usize,
     pub layers: Vec<LayerRow>,
 }
 
@@ -175,6 +178,14 @@ pub struct LayerRow {
     pub review: Option<u64>,
     pub pending: usize,
     pub url: Option<String>,
+    /// Its repository, in a stack across more than one.
+    pub repo: Option<String>,
+    /// The branch the repository's bottom one merges into, on that layer.
+    pub trunk: Option<String>,
+    /// The pull request in another repository that has to merge first.
+    pub waits_on: Option<String>,
+    /// What links it to that one, such as a line in its description.
+    pub linked: Option<String>,
 }
 
 /// What an agent said about the session it worked in.

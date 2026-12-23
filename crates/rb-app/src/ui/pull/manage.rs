@@ -370,7 +370,159 @@ pub(crate) fn stack_box(state: &State, row: &ReviewRow, send: &Send) -> Option<i
     let own = !row.external() && stack.github;
     let layers: Vec<_> = stack.layers.iter().rev().cloned().collect();
     let here = stack.position;
-    let rows = layers.into_iter().map(|l| {
+    let many = stack.repos > 1;
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut last_repo: Option<String> = None;
+    for l in layers {
+        let repo = l.repo.clone().unwrap_or_default();
+        if many && last_repo.as_deref() != Some(repo.as_str()) {
+            // What links this repository's part to the one below, from
+            // whichever of its layers says.
+            let group = stack.layers.iter().filter(|g| g.repo.as_deref() == Some(repo.as_str()));
+            let linked = group.clone().find_map(|g| g.linked.clone());
+            let waits = group.clone().find_map(|g| g.waits_on.clone());
+            rows.push(repo_header(&repo, linked.as_deref(), waits.as_deref()).into_any_element());
+            last_repo = Some(repo.clone());
+        }
+        let trunk = l.trunk.clone();
+        rows.push(layer_row(state, &l, here, send).into_any_element());
+        if let (true, Some(trunk)) = (many, trunk) {
+            rows.push(trunk_row(&trunk, Some(&repo)).into_any_element());
+        }
+    }
+    let footer = (!many).then(|| trunk_row(&stack.trunk, None));
+    let summary = if many {
+        format!(
+            "{} in {} repositories",
+            crate::model::plural(stack.size, "pull request"),
+            stack.repos
+        )
+    } else {
+        format!(
+            "{} on {}",
+            crate::model::plural(stack.size, "pull request"),
+            stack.trunk
+        )
+    };
+    Some(
+        div()
+            .id("stack-box")
+            .test_support()
+            .mt(px(16.))
+            .mb(px(8.))
+            .ml(px(72.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(ink(BORDER))
+            .overflow_hidden()
+            .child(
+                div()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .bg(ink(BG_MUTED))
+                    .border_b_1()
+                    .border_color(ink(BORDER))
+                    .child(octicon("stack", FG))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Stack"))
+                    .child(div().text_color(ink(FG_MUTED)).child(summary))
+                    .child(div().flex_1())
+                    .when(own, |d| {
+                        d.child(small_button(
+                            "rebase-stack",
+                            "Rebase stack",
+                            send(Action::AskPull(Some(PullConfirm::RebaseStack))),
+                        ))
+                        .child(small_button(
+                            "merge-stack",
+                            if many { "Merge in order" } else { "Merge stack" },
+                            send(Action::AskPull(Some(PullConfirm::MergeStack))),
+                        ))
+                    }),
+            )
+            .children(rows)
+            .children(footer)
+            .when(many, |d| {
+                d.child(
+                    div()
+                        .px(px(14.))
+                        .py(px(8.))
+                        .border_t_1()
+                        .border_color(ink(BORDER))
+                        .text_size(px(12.))
+                        .text_color(ink(FG_MUTED))
+                        .child(
+                            "GitHub merges one repository at a time, so Merge in order merges the lower repository's pull requests first, then rebases the next one's onto its trunk and merges them, and stops at the first that can't go.",
+                        ),
+                )
+            }),
+    )
+}
+
+/// A repository's name over its layers, in a stack across repositories,
+/// with what it waits on.
+fn repo_header(repo: &str, linked: Option<&str>, waits_on: Option<&str>) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("stack-repo-{repo}")))
+        .test_support()
+        .px(px(14.))
+        .py(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .border_t_1()
+        .border_color(ink(BORDER))
+        .bg(ink(BG_MUTED))
+        .text_size(px(12.))
+        .child(octicon("repo", FG_MUTED).size(px(14.)))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(repo.to_string()))
+        .when_some(waits_on, |d, on| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_color(ink(ATTENTION))
+                    .child(octicon("clock", ATTENTION).size(px(12.)))
+                    .child(format!("waits on {on}")),
+            )
+        })
+        .when_some(linked, |d, how| {
+            d.child(div().text_color(ink(FG_MUTED)).child(format!("· {how}")))
+        })
+}
+
+/// The branch a stack, or one repository's part of it, merges into.
+fn trunk_row(trunk: &str, repo: Option<&str>) -> impl IntoElement {
+    div()
+        .px(px(14.))
+        .py(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .border_t_1()
+        .border_color(ink(BORDER))
+        .text_color(ink(FG_MUTED))
+        .child(div().w(px(20.)))
+        .child(octicon("git-branch", FG_MUTED))
+        .child(
+            div()
+                .font_family(kb_app::theme::mono())
+                .text_size(px(12.))
+                .child(trunk.to_string()),
+        )
+        .child(div().text_size(px(12.)).child(match repo {
+            Some(repo) => format!("trunk of {repo}"),
+            None => "trunk".to_string(),
+        }))
+}
+
+/// One pull request in a stack.
+fn layer_row(state: &State, l: &crate::api::LayerRow, here: usize, send: &Send) -> impl IntoElement + use<> {
+    let l = l.clone();
+    {
         let current = l.position == here;
         let (status, color, icon) = match (l.state.as_str(), l.decision.as_deref()) {
             ("MERGED", _) => ("Merged".to_string(), DONE, "git-merge"),
@@ -431,6 +583,20 @@ pub(crate) fn stack_box(state: &State, row: &ReviewRow, send: &Send) -> Option<i
                 d.child(div().text_size(px(12.)).text_color(ink(FG_MUTED)).child("not in rb"))
             })
             .child(div().flex_1())
+            .when_some(l.waits_on.clone().filter(|_| l.state != "MERGED"), |d, on| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("stack-waits-{}", l.position)))
+                        .test_support()
+                        .px(px(6.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(ink(ATTENTION))
+                        .text_size(px(11.))
+                        .text_color(ink(ATTENTION))
+                        .child(format!("waits on {on}")),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -441,71 +607,7 @@ pub(crate) fn stack_box(state: &State, row: &ReviewRow, send: &Send) -> Option<i
                     .child(octicon(icon, color).size(px(14.)))
                     .child(status),
             )
-    });
-    Some(
-        div()
-            .id("stack-box")
-            .test_support()
-            .mt(px(16.))
-            .mb(px(8.))
-            .ml(px(72.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(ink(BORDER))
-            .overflow_hidden()
-            .child(
-                div()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .bg(ink(BG_MUTED))
-                    .border_b_1()
-                    .border_color(ink(BORDER))
-                    .child(octicon("stack", FG))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Stack"))
-                    .child(div().text_color(ink(FG_MUTED)).child(format!(
-                        "{} on {}",
-                        crate::model::plural(stack.size, "pull request"),
-                        stack.trunk
-                    )))
-                    .child(div().flex_1())
-                    .when(own, |d| {
-                        d.child(small_button(
-                            "rebase-stack",
-                            "Rebase stack",
-                            send(Action::AskPull(Some(PullConfirm::RebaseStack))),
-                        ))
-                        .child(small_button(
-                            "merge-stack",
-                            "Merge stack",
-                            send(Action::AskPull(Some(PullConfirm::MergeStack))),
-                        ))
-                    }),
-            )
-            .children(rows)
-            .child(
-                div()
-                    .px(px(14.))
-                    .py(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .border_t_1()
-                    .border_color(ink(BORDER))
-                    .text_color(ink(FG_MUTED))
-                    .child(div().w(px(20.)))
-                    .child(octicon("git-branch", FG_MUTED))
-                    .child(
-                        div()
-                            .font_family(kb_app::theme::mono())
-                            .text_size(px(12.))
-                            .child(stack.trunk.clone()),
-                    )
-                    .child(div().text_size(px(12.)).child("trunk")),
-            ),
-    )
+    }
 }
 
 /// Close, reopen, archive: beside the comment button, as GitHub's.
