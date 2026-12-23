@@ -846,7 +846,7 @@ fn tools() -> Value {
         {
             "name": "resolve_comment",
             "title": "Resolve a comment",
-            "description": "Resolve a thread once it's fully handled, which folds it away for the person, or open it again. Give reason: one or two sentences, at most 280 characters, saying clearly why it's resolved, such as what you changed or why it no longer applies. It shows as the thread's last message. Leave questions, disagreements and anything you're unsure of open for the person. Pass meta with your session id: optional, but strongly encouraged.",
+            "description": "Resolve a thread once it's fully handled, which marks it resolved where the person sees it, or open it again with resolved false. Give reason: one or two sentences, at most 280 characters, saying clearly why it's resolved, such as what you changed or why it no longer applies. It shows as the thread's last message. Leave questions, disagreements and anything you're unsure of open for the person. Pass meta with your session id: optional, but strongly encouraged.",
             "inputSchema": { "type": "object", "required": ["review", "id"], "properties": {
                 "review": review,
                 "id": { "type": "integer" },
