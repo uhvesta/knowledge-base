@@ -328,6 +328,7 @@ impl Fake {
                 }
                 ok(found)
             }
+            ("GET", "/api/calls") => ok(calls(&review, param("p").as_deref())),
             ("GET", "/api/prompt") => ok(json!({ "prompt": "Answer each review comment.", "count": 1 })),
             ("POST", "/api/comment") => {
                 let id = review.next;
@@ -908,4 +909,91 @@ fn symbols(files: &BTreeMap<String, String>) -> Value {
         })).collect::<Vec<_>>(),
         "refs": refs,
     })
+}
+
+/// What rb web would say calls what in the fixture's files, from the same
+/// definitions as [`symbols`].
+fn calls(review: &Review, path: Option<&str>) -> Value {
+    let read = |files: &BTreeMap<String, String>| {
+        let found = symbols(files);
+        let list = |key: &str| found[key].as_array().cloned().unwrap_or_default();
+        (list("symbols"), list("refs"))
+    };
+    let ((head, refs), (base, _)) = (read(&review.head), read(&review.base));
+    let lines = |s: &Value| {
+        let at = |key: &str| s[key].as_u64().unwrap_or(1);
+        at("line")..=at("end")
+    };
+    let body = |files: &BTreeMap<String, String>, s: &Value| -> Vec<String> {
+        let text = files.get(s["file"].as_str().unwrap_or_default());
+        let kept = lines(s);
+        text.into_iter()
+            .flat_map(|t| t.lines().zip(1..))
+            .filter(|(_, n)| kept.contains(n))
+            .map(|(l, _)| l.to_string())
+            .collect()
+    };
+    let same = |a: &Value, b: &Value| a["file"] == b["file"] && a["name"] == b["name"];
+    let node = |s: &Value, edit: Value, calls: Vec<u64>| {
+        json!({
+            "name": s["name"], "kind": "function", "file": s["file"], "line": s["line"], "end": s["end"],
+            "edit": edit, "calls": calls,
+        })
+    };
+    let mut all: Vec<Value> = Vec::new();
+    for s in &head {
+        let edit = match base.iter().find(|b| same(b, s)) {
+            None => json!("added"),
+            Some(b) if body(&review.base, b) != body(&review.head, s) => json!("changed"),
+            Some(_) => Value::Null,
+        };
+        let to = refs
+            .iter()
+            .filter(|r| r["file"] == s["file"] && r["line"].as_u64().is_some_and(|l| lines(s).contains(&l)))
+            .filter_map(|r| r["to"][0].as_u64())
+            .collect();
+        all.push(node(s, edit, to));
+    }
+    for b in base.iter().filter(|b| !head.iter().any(|s| same(b, s))) {
+        all.push(node(b, json!("removed"), Vec::new()));
+    }
+    let touched: Vec<bool> = all.iter().map(|n| !n["edit"].is_null()).collect();
+    let homes: Vec<String> = all
+        .iter()
+        .map(|n| n["file"].as_str().unwrap_or_default().to_string())
+        .collect();
+    // One file's calls stay in it; across files, the ones the review left
+    // alone go apart.
+    for n in &mut all {
+        let to: Vec<u64> = n["calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .filter(|&i| path.is_none_or(|p| homes[i as usize] == p))
+            .collect();
+        let (near, far): (Vec<u64>, Vec<u64>) = to.into_iter().partition(|&i| path.is_some() || touched[i as usize]);
+        n["calls"] = json!(near);
+        n["unchanged"] = json!(far);
+    }
+    let paths: std::collections::BTreeSet<&String> =
+        homes.iter().filter(|h| path.is_none_or(|p| p == h.as_str())).collect();
+    let files: Vec<Value> = paths
+        .into_iter()
+        .filter_map(|file| {
+            let mine: Vec<usize> = (0..all.len()).filter(|&i| homes[i] == *file).collect();
+            let called = |i: usize| {
+                mine.iter()
+                    .any(|&m| all[m]["calls"].as_array().is_some_and(|c| c.contains(&json!(i))))
+            };
+            let count = mine.iter().filter(|&&i| touched[i]).count();
+            let items: Vec<usize> = mine
+                .iter()
+                .copied()
+                .filter(|&i| (path.is_some() || touched[i]) && !called(i))
+                .collect();
+            (path.is_some() || count > 0).then(|| json!({ "path": file, "items": items, "tests": [], "count": count }))
+        })
+        .collect();
+    json!({ "files": files, "nodes": all })
 }

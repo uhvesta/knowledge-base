@@ -804,6 +804,132 @@ fn uh_is_off_until_turned_on() {
     assert!(!store.state().symbols.clone().expect("asked again").0.uh);
 }
 
+/// The Calls panel's rows, one line each: two spaces in for each level,
+/// `+`/`~`/`-` for what the review did to it.
+fn calls(state: &State) -> Vec<String> {
+    use rb_app::calls::Edit;
+    let rows = state.calls_rows();
+    rows.iter()
+        .map(|r| {
+            let mark = match r.edit {
+                Some(Edit::Added) => " +",
+                Some(Edit::Changed) => " ~",
+                Some(Edit::Removed) => " -",
+                None => "",
+            };
+            format!("{}{}{}{mark}", "  ".repeat(r.depth), r.word_spaced(), r.name)
+        })
+        .collect()
+}
+
+fn calls_read(store: &mut TestStore<Editor>) {
+    store.receive_matching(
+        "CallsLoaded",
+        |a| matches!(a, Action::CallsLoaded(_, _, _, Ok(_))),
+        |_| {},
+    );
+}
+
+#[test]
+fn the_calls_panel_shows_a_files_calls_and_goes_to_them() {
+    use rb_app::calls::Scope;
+    let (fake, mut store) = open();
+    store.send(Action::JumpTo("src/sync.rs".into(), None), |s| {
+        assert_eq!(s.view, View::Files)
+    });
+    let asked = |fake: &Fake| fake.calls().iter().filter(|c| c.contains("/api/calls")).count();
+    // Without uh there's nothing to ask for, and turning uh on asks once.
+    store.send(Action::ShowCalls(true), |s| assert!(s.calls_slot().is_none()));
+    assert_eq!(asked(&fake), 0);
+    store.send(Action::SetUh(true), |_| {});
+    calls_read(&mut store);
+    assert_eq!(asked(&fake), 1);
+    assert_eq!(calls(store.state()), ["sync ~"]);
+
+    let key = store.state().calls_rows()[0].key.clone();
+    store.send(Action::CallsToggle(key), |s| {
+        assert_eq!(calls(s), ["sync ~", "  scan", "  copy"], "what it calls in this file");
+    });
+    store.send(Action::CallsChangedOnly(true), |s| assert_eq!(calls(s), ["sync ~"]));
+    store.send(Action::CallsChangedOnly(false), |_| {});
+
+    // A name goes to its code, with Back to the line before.
+    let copy = store.state().calls_rows()[2].key.clone();
+    store.send(Action::CallsGo(copy, Some(("src/sync.rs".into(), 9))), |s| {
+        assert_eq!(s.at_file, Some(("src/sync.rs".into(), Some(18))));
+        assert_eq!(s.back.len(), 1);
+        assert!(
+            s.revealed.contains_key("src/sync.rs"),
+            "its lines show, though it didn't change"
+        );
+    });
+    store.send(Action::GoBack, |s| {
+        assert_eq!(s.at_file, Some(("src/sync.rs".into(), Some(9))))
+    });
+
+    // All files: the changed ones, and a call into another file.
+    store.send(Action::CallsScope(Scope::Review), |_| {});
+    calls_read(&mut store);
+    let files: Vec<String> = calls(store.state());
+    assert!(files.iter().any(|r| r.trim().starts_with("retry.rs")), "{files:?}");
+    assert!(files.iter().any(|r| r.trim().starts_with("old.rs")), "{files:?}");
+    store.send(Action::CallsScope(Scope::File), |_| {});
+    assert_eq!(asked(&fake), 2, "an answer it has isn't asked for again");
+}
+
+#[test]
+fn a_removed_function_is_shown_in_the_files_old_version() {
+    let (_, mut store) = open();
+    store.send(Action::JumpTo("src/old.rs".into(), None), |_| {});
+    store.send(Action::SetUh(true), |_| {});
+    store.send(Action::ShowCalls(true), |_| {});
+    calls_read(&mut store);
+    assert_eq!(calls(store.state()), ["old -"]);
+    let key = store.state().calls_rows()[0].key.clone();
+    store.send(Action::CallsGo(key, None), |s| {
+        assert!(s.at_base);
+        assert_eq!(s.at_file, Some(("src/old.rs".into(), Some(2))));
+    });
+}
+
+#[test]
+fn settings_take_uhs_extras_or_just_the_calls_panel_away() {
+    let settings = |uh, uh_extras, calls_panel| Action::Settings {
+        terminal: false,
+        uh,
+        uh_extras,
+        calls_panel,
+    };
+    let (fake, mut store) = open();
+    store.send(Action::ShowCommands, |_| {});
+    let on_offer = |s: &State| {
+        s.rows()
+            .iter()
+            .any(|r| matches!(r.pick, Pick::Command(Command::ToggleUh)))
+    };
+    assert!(store.state().has_calls() && on_offer(store.state()));
+    store.send(Action::SetUh(true), |s| assert!(s.uh_on()));
+    symbols_read(&mut store);
+    let asked = fake.calls().len();
+    // Without the panel, the rest stays.
+    store.send(settings(true, true, false), |s| {
+        assert!(!s.has_calls());
+        assert!(s.uh_on() && on_offer(s));
+    });
+    // Without any of it, uh can't be turned on, and a name goes nowhere.
+    store.send(settings(true, false, true), |s| {
+        assert!(!s.has_calls() && !s.uh_on() && !on_offer(s));
+    });
+    store.send(Action::SetUh(true), |s| assert!(!s.uh_on()));
+    store.send(Action::GoToDefinition(word("src/sync.rs", 9, "retry")), |s| {
+        assert!(s.goto.is_none() && s.peek.is_none() && s.def_peek.is_none());
+    });
+    store.send(Action::PeekDefinition(word("src/sync.rs", 9, "retry")), |s| {
+        assert!(s.def_peek.is_none())
+    });
+    assert_eq!(fake.calls().len(), asked, "nothing more is asked of rb web");
+}
+
 #[test]
 fn go_to_definition_goes_where_uh_resolved_the_name() {
     use rb_app::api::{Ref, Symbol, Symbols};

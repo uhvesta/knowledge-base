@@ -22,6 +22,16 @@ pub struct Symbol {
     /// 1-based, as an editor counts.
     pub line: u32,
     pub end: u32,
+    /// A test, as uh marks one. The scan can't tell, so it says no.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
+}
+
+impl Symbol {
+    /// Whether it's a function, not a type or a constant.
+    pub fn is_function(&self) -> bool {
+        matches!(self.kind.as_str(), "function" | "declaration")
+    }
 }
 
 /// A name on a line that uh resolved: `name` there means the symbols at
@@ -64,10 +74,12 @@ pub fn find(root: &Path, files: &[String], uh: bool) -> Symbols {
     let mut found = from_index(&index);
     found.uh = uh;
     let covered: HashSet<&str> = found.symbols.iter().map(|s| s.file.as_str()).collect();
-    let rest: Vec<String> = files
-        .iter()
-        .filter(|f| !covered.contains(f.as_str()))
-        .cloned()
+    let (known, rest): (Vec<String>, Vec<String>) = files.iter().cloned().partition(|f| covered.contains(f.as_str()));
+    // uh reads functions and types, so its files' constants come from here.
+    let taken: HashSet<(&str, u32)> = found.symbols.iter().map(|s| (s.file.as_str(), s.line)).collect();
+    let constants: Vec<Symbol> = constants(root, &known)
+        .into_iter()
+        .filter(|s| !taken.contains(&(s.file.as_str(), s.line)))
         .collect();
     let scanned = scan(root, &rest);
     found.source = if !found.symbols.is_empty() {
@@ -78,18 +90,18 @@ pub fn find(root: &Path, files: &[String], uh: bool) -> Symbols {
         "none"
     }
     .into();
+    found.symbols.extend(constants);
     found.symbols.extend(scanned);
     found.symbols.truncate(MOST);
     found
 }
 
 /// The checkout as it was at the base: the base's own versions of the
-/// files the change touched, indexed in `dir` where they're written under
-/// the names the diff shows, and the head's definitions for every other
-/// file, which the change left as they were. Names in an old line then
+/// files the change touched, `old`, as [`find`] reads them from a folder
+/// that holds them under the names the diff shows, and the head's
+/// definitions for every other file, which the change left as they were. Names in an old line then
 /// resolve as they did before the change.
-pub fn on_base(head: Symbols, dir: &Path, written: &[String], changed: &HashSet<String>, uh: bool) -> Symbols {
-    let old = find(dir, written, uh);
+pub fn on_base(head: Symbols, old: Symbols, changed: &HashSet<String>) -> Symbols {
     let mut out = Symbols {
         source: head.source.clone(),
         uh: head.uh,
@@ -127,6 +139,7 @@ pub fn from_index(index: &uhdiff_nav::Index) -> Symbols {
             file: def.file.clone(),
             line: def.start_line,
             end: def.end_line,
+            test: def.is_test,
         })
         .collect();
     let kept = symbols.len();
@@ -200,6 +213,101 @@ pub fn scan(root: &Path, files: &[String]) -> Vec<Symbol> {
     symbols
 }
 
+/// The constants a file declares at its top level, each with the lines it
+/// covers, in the languages the scan knows them in.
+pub fn constants(root: &Path, files: &[String]) -> Vec<Symbol> {
+    let mut found = Vec::new();
+    for path in files.iter().take(MOST_FILES) {
+        let words = keywords(path);
+        if !path.ends_with(".py") && !words.iter().any(|w| matches!(*w, "const" | "static")) {
+            continue;
+        }
+        let full = root.join(path);
+        if std::fs::metadata(&full).map(|m| m.len() > LARGEST).unwrap_or(true) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&full) else {
+            continue;
+        };
+        found.extend(constants_in(path, &text));
+    }
+    found
+}
+
+fn constants_in(path: &str, text: &str) -> Vec<Symbol> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found: Vec<Symbol> = if path.ends_with(".py") {
+        lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| {
+                // `LIMIT = 3` or `LIMIT: int = 3`, by Python's own habit of
+                // naming constants in capitals.
+                let name = line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next()?;
+                let rest = line[name.len()..].trim_start();
+                let named = name.starts_with(|c: char| c.is_ascii_uppercase()) && name == name.to_ascii_uppercase();
+                let set = (rest.starts_with('=') && !rest.starts_with("==")) || rest.starts_with(':');
+                (named && set).then(|| Symbol {
+                    name: name.into(),
+                    qualified: format!("{path}::{name}"),
+                    kind: "const".into(),
+                    file: path.into(),
+                    line: i as u32 + 1,
+                    end: i as u32 + 1,
+                    test: false,
+                })
+            })
+            .collect()
+    } else {
+        scan_text(path, text)
+            .into_iter()
+            .filter(|s| matches!(s.kind.as_str(), "const" | "static"))
+            .filter(|s| s.name != "_" && !lines[s.line as usize - 1].starts_with(char::is_whitespace))
+            .collect()
+    };
+    for s in &mut found {
+        s.end = last_line(&lines, s.line as usize - 1, path.ends_with(".rs")) as u32 + 1;
+    }
+    found
+}
+
+/// Where a declaration that starts at line `at` ends: the first line that
+/// leaves no bracket open, so a table over many lines counts whole. Rust's
+/// `'` starts a character or a lifetime; elsewhere it's a string's quote.
+fn last_line(lines: &[&str], at: usize, rust: bool) -> usize {
+    let mut open = 0i32;
+    for (i, line) in lines.iter().enumerate().skip(at).take(2_000) {
+        let line: Vec<char> = line.chars().collect();
+        let mut quoted = None;
+        let mut k = 0;
+        while let Some(&c) = line.get(k) {
+            let next = line.get(k + 1).copied();
+            match (quoted, c) {
+                (Some(_), '\\') => k += 1,
+                (Some(q), c) if c == q => quoted = None,
+                (Some(_), _) => {}
+                (None, '\'') if rust => {
+                    if next == Some('\\') {
+                        k += 3;
+                    } else if line.get(k + 2) == Some(&'\'') {
+                        k += 2;
+                    }
+                }
+                (None, '"' | '`' | '\'') => quoted = Some(c),
+                (None, '/') if next == Some('/') => break,
+                (None, '(' | '[' | '{') => open += 1,
+                (None, ')' | ']' | '}') => open -= 1,
+                _ => {}
+            }
+            k += 1;
+        }
+        if open <= 0 {
+            return i;
+        }
+    }
+    at
+}
+
 pub fn scan_text(path: &str, text: &str) -> Vec<Symbol> {
     let words = keywords(path);
     let mut found = Vec::new();
@@ -262,6 +370,7 @@ pub fn scan_text(path: &str, text: &str) -> Vec<Symbol> {
             file: path.to_string(),
             line: line_no,
             end: line_no,
+            test: false,
         });
     }
     found
@@ -339,7 +448,8 @@ mod tests {
         let files: Vec<String> = ["src/lib.rs", "src/util.rs"].map(String::from).into();
         let head = find(&head_dir, &files, false);
         let changed: HashSet<String> = ["src/lib.rs".to_string()].into();
-        let base = on_base(head, &base_dir, &["src/lib.rs".to_string()], &changed, false);
+        let old = find(&base_dir, &["src/lib.rs".to_string()], false);
+        let base = on_base(head, old, &changed);
         let copy: Vec<u32> = base
             .symbols
             .iter()
@@ -352,6 +462,49 @@ mod tests {
                 .iter()
                 .any(|s| s.name == "helper" && s.file == "src/util.rs")
         );
+    }
+
+    #[test]
+    fn tests_are_marked_and_constants_found_in_uhs_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "pub const LIMIT: usize = 3;\nconst WORDS: &[&str] = &[\n    \"a[\",\n    \"b\",\n];\n\npub fn run() {\n    const INNER: u8 = 1;\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn it_runs() {\n        super::run();\n    }\n}\n";
+        std::fs::write(dir.path().join("lib.rs"), text).unwrap();
+        let found = find(dir.path(), &["lib.rs".to_string()], true);
+        let seen: Vec<(&str, &str, u32, u32, bool)> = found
+            .symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.kind.as_str(), s.line, s.end, s.test))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("run", "function", 7, 9, false),
+                ("it_runs", "function", 13, 16, true),
+                ("LIMIT", "const", 1, 1, false),
+                ("WORDS", "const", 2, 5, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_constant_ends_where_its_brackets_close() {
+        let end = |text: &str, rust: bool| last_line(&text.lines().collect::<Vec<_>>(), 0, rust);
+        assert_eq!(end("const OPEN: char = '[';\nfn a() {}\n", true), 0);
+        assert_eq!(
+            end("const A: &'static [&'static str] = &[\n  \"x\", // ]\n];\n", true),
+            2
+        );
+        assert_eq!(end("const a = ['(',\n  1]\n", false), 1);
+    }
+
+    #[test]
+    fn pythons_constants_are_its_names_in_capitals() {
+        let found = constants_in(
+            "a.py",
+            "LIMIT = 3\nNAMES: list = [\n    1,\n]\nlimit = 4\nX == 1\nclass A:\n    IN = 2\n",
+        );
+        let seen: Vec<(&str, u32, u32)> = found.iter().map(|s| (s.name.as_str(), s.line, s.end)).collect();
+        assert_eq!(seen, [("LIMIT", 1, 1), ("NAMES", 2, 4)]);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! between open editors, and the title bar switches reviews.
 
 mod about;
+mod calls;
 pub mod code;
 pub mod icons;
 pub mod markdown;
@@ -233,6 +234,10 @@ pub struct Workbench {
     diffs: HashMap<(usize, String), Shown>,
     tree_scroll: UniformListScrollHandle,
     pull_tree_scroll: UniformListScrollHandle,
+    calls_scroll: UniformListScrollHandle,
+    /// The file and line Files changed is showing at its top, for the Calls
+    /// panel's This file and for Back.
+    files_at: std::cell::RefCell<Option<(String, u32)>>,
     /// The pull request view's page.
     pull_scroll: ScrollHandle,
     /// Files changed, as one list of rows, and the rows it last drew.
@@ -448,6 +453,8 @@ impl Workbench {
             diffs: HashMap::new(),
             tree_scroll: UniformListScrollHandle::new(),
             pull_tree_scroll: UniformListScrollHandle::new(),
+            calls_scroll: UniformListScrollHandle::new(),
+            files_at: Default::default(),
             pull_scroll: ScrollHandle::new(),
             // Little more than what shows is laid out, since every frame of a
             // scroll lays all of it out again. The rows just above the top are,
@@ -492,6 +499,15 @@ impl Workbench {
     pub fn send(&mut self, action: Action, cx: &mut Context<Self>) {
         self.store.send(action);
         cx.notify();
+    }
+
+    /// Where Files changed is, when it shows: the file and line at its top.
+    pub(crate) fn files_at(&self) -> Option<(String, u32)> {
+        if self.read(|s| s.view == View::Files) {
+            self.files_at.borrow().clone()
+        } else {
+            None
+        }
     }
 
     pub fn read<T>(&self, read: impl FnOnce(&State) -> T) -> T {
@@ -691,6 +707,12 @@ impl Workbench {
                 None => self.focus.focus(window, cx),
             }
         }
+        // The Calls panel's This file: the file Files changed is showing.
+        if let Some((file, _)) = self.files_at()
+            && self.read(|s| s.calls.shown && s.calls.file.as_ref() != Some(&file))
+        {
+            self.store.send(Action::CallsFile(file));
+        }
         self.sync_pulls(window, cx);
         code::sync(self, cx);
         self.go_to_line(cx);
@@ -810,6 +832,11 @@ impl Workbench {
         let Some((pane, (path, line, jump))) = wanted else {
             return;
         };
+        let side = if self.read(|s| s.at_base) {
+            DiffSide::Original
+        } else {
+            DiffSide::Modified
+        };
         if jump == self.went {
             return;
         }
@@ -817,7 +844,7 @@ impl Workbench {
             return;
         };
         self.went = jump;
-        let position = DiffLinePosition::new(path, DiffSide::Modified, line as usize);
+        let position = DiffLinePosition::new(path, side, line as usize);
         shown.state.update(cx, |s, cx| s.scroll_to_line(position, cx));
     }
 
@@ -929,12 +956,14 @@ impl Workbench {
                     return this.send(Action::DefPeekGo, cx);
                 }
                 match this.read(|s| s.highlight.clone()) {
+                    _ if !this.read(|s| s.uh_extras) => {}
                     Some(word) => this.send(Action::GoToDefinition(word), cx),
                     None => this.send(Action::Notice("Click a name, then press F12.".into()), cx),
                 }
             }))
             .on_action(cx.listener(
                 |this, _: &PeekDefinition, _, cx| match this.read(|s| s.highlight.clone()) {
+                    _ if !this.read(|s| s.uh_extras) => {}
                     Some(word) => this.send(Action::PeekDefinition(word), cx),
                     None => this.send(Action::Notice("Click a name, then press ⌥F12.".into()), cx),
                 },
@@ -1263,7 +1292,7 @@ impl Workbench {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Run(Command::CopyPrompt), cx))),
             )
-            .when(state.view == View::Editor, |d| {
+            .when(state.view == View::Editor && state.uh_extras, |d| {
                 let on = state.uh_on();
                 d.child(
                     item(

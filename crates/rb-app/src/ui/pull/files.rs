@@ -117,7 +117,14 @@ pub(super) fn diff(state: &State, change: Option<&Change>) -> Option<Rc<FileDiff
         Status::Added => "",
         _ => side(&text.base)?,
     };
-    let key = format!("{}:{:?}:{}:{}", text.hash, change.status, head.len(), base.len());
+    let also = state.revealed.get(&change.path).map(Vec::as_slice).unwrap_or_default();
+    let key = format!(
+        "{}:{:?}:{}:{}:{also:?}",
+        text.hash,
+        change.status,
+        head.len(),
+        base.len()
+    );
     DIFFS.with(|diffs| {
         let mut diffs = diffs.borrow_mut();
         if let Some((was, diff)) = diffs.get(&change.path)
@@ -125,7 +132,7 @@ pub(super) fn diff(state: &State, change: Option<&Change>) -> Option<Rc<FileDiff
         {
             return Some(diff.clone());
         }
-        let lines = unified(base, head);
+        let lines = unified_with(base, head, also);
         let diff = Rc::new(FileDiff {
             paint: RefCell::new(vec![None; lines.len()]),
             split: std::cell::OnceCell::new(),
@@ -384,6 +391,7 @@ pub(super) fn page(
         None => None,
     };
     let sticky = head_bottom.is_none_or(|b| b < STICKY);
+    whereabouts(workbench, state, detail, &rows, cx);
     let tree_top = head_bottom.unwrap_or(0.).max(if sticky { STICKY } else { 0. }) + GAP;
 
     let me = cx.entity().downgrade();
@@ -413,7 +421,7 @@ pub(super) fn page(
         .relative()
         .child(list(list_state, draw).size_full())
         .when(state.file_tree, |d| {
-            d.child(tree(workbench, state, detail, tree_top, send))
+            d.child(side(workbench, state, detail, tree_top, send, &me))
         })
         .children(back_pill(
             state,
@@ -465,7 +473,7 @@ pub(super) fn page(
                     )
                     .child(menu_button(state, detail, Menu::JumpTo, "sticky-", send, &me))
                     .children(annotations_toggle(state, detail, "sticky-", send))
-                    .child(uh_toggle(state, "sticky-", send))
+                    .when(state.uh_extras, |d| d.child(uh_toggle(state, "sticky-", send)))
                     .child(diff_view(state, "sticky-", send))
                     .child(viewed_count(viewed, total))
                     .map(|d| {
@@ -557,12 +565,19 @@ fn jump(workbench: &Workbench, state: &State, detail: &Detail, rows: &[Row], cx:
                 file: f, line, split, ..
             } if *f == file => {
                 let i = if *split {
-                    d.split().get(*line as usize).and_then(|p| p.1)
+                    d.split()
+                        .get(*line as usize)
+                        .and_then(|p| if state.at_base { p.0 } else { p.1 })
                 } else {
                     Some(*line)
                 };
-                i.map(|i| &d.lines[i as usize])
-                    .is_some_and(|l| l.new == Some(n) && l.kind != LineKind::Removed)
+                i.map(|i| &d.lines[i as usize]).is_some_and(|l| {
+                    if state.at_base {
+                        l.old == Some(n) && l.kind != LineKind::Added
+                    } else {
+                        l.new == Some(n) && l.kind != LineKind::Removed
+                    }
+                })
             }
             _ => false,
         });
@@ -877,7 +892,7 @@ fn head(state: &State, detail: &Detail, send: &Send, me: &WeakEntity<Workbench>)
                             .child(menu_button(state, detail, Menu::JumpTo, "", send, me))
                             .child(div().flex_1())
                             .children(annotations_toggle(state, detail, "", send))
-                            .child(uh_toggle(state, "", send))
+                            .when(state.uh_extras, |d| d.child(uh_toggle(state, "", send)))
                             .child(diff_view(state, "", send))
                             .child(viewed_count(viewed, total))
                             .map(|d| {
@@ -1031,7 +1046,10 @@ fn back_pill(state: &State, top: f32, left: f32, send: &Send) -> Option<AnyEleme
 /// Over a name with ⌘ (Ctrl) or ⌥ down while uh is off: definitions are
 /// only guessed by name, and a press turns uh on.
 fn uh_card(workbench: &Workbench, state: &State, send: &Send) -> Option<AnyElement> {
-    let hover = workbench.pull_hover.as_ref().filter(|_| !state.uh_on())?;
+    let hover = workbench
+        .pull_hover
+        .as_ref()
+        .filter(|_| state.uh_extras && !state.uh_on())?;
     Some(
         deferred(
             anchored().position(hover.at + point(px(0.), px(14.))).child(
@@ -1386,20 +1404,55 @@ fn status_icon(status: Status) -> (&'static str, u32) {
     }
 }
 
-/// The file tree, beside the files, staying in view as the page scrolls.
-fn tree(workbench: &Workbench, state: &State, detail: &Detail, top: f32, send: &Send) -> impl IntoElement {
-    let at = state.at_file.as_ref().map(|(f, _)| f.as_str());
-    let shown = state.shown_files(detail);
-    let paths: Vec<String> = shown.iter().map(|c| c.path.clone()).collect();
-    // A tree as GitHub's: every folder open until you close it, and a
-    // folder holding only one folder on one row with it.
-    let rows = crate::model::pull_rows(&paths, &state.pull_closed, false);
-    let mut talk: HashMap<&str, (usize, bool)> = HashMap::new();
-    for c in detail.comments.iter().filter(|c| !c.resolved) {
-        let t = talk.entry(c.path.as_str()).or_default();
-        t.0 += 1;
-        t.1 |= c.new;
+/// Works out the file and line at the top of the page, below the bar that
+/// stays there: where a jump went until you scroll away from it, and
+/// otherwise what the rows on screen say. The Calls panel's This file
+/// follows it.
+fn whereabouts(workbench: &Workbench, state: &State, detail: &Detail, rows: &[Row], cx: &mut Context<Workbench>) {
+    let held = match &*workbench.files_jump.borrow() {
+        Some(((_, path, line), true)) => Some((path.clone(), line.unwrap_or(1))),
+        _ => None,
+    };
+    let at = held.or_else(|| {
+        let list = &workbench.files_list;
+        let top = list.viewport_bounds().top() + px(STICKY + GAP + 1.);
+        let first = (list.logical_scroll_top().item_ix..rows.len())
+            .find(|ix| list.bounds_for_item(*ix).is_none_or(|b| b.bottom() > top))?;
+        // The first row at or after it that belongs to a file.
+        rows[first..].iter().find_map(|r| {
+            let (file, line) = match *r {
+                Row::File { file, .. } | Row::Note { file } => (file, None),
+                Row::Line { file, line, split, .. } => (file, Some((line as usize, split))),
+                _ => return None,
+            };
+            let change = detail.files.get(file as usize)?;
+            let line = line.and_then(|(i, split)| {
+                let d = diff(state, Some(change))?;
+                let i = if split { d.split().get(i)?.1? as usize } else { i };
+                d.lines.get(i)?.new
+            });
+            Some((change.path.clone(), line.unwrap_or(1)))
+        })
+    });
+    let Some(at) = at else { return };
+    if state.calls.shown && state.calls.file.as_ref() != Some(&at.0) {
+        // The next frame tells the store, which is being read here.
+        cx.notify();
     }
+    *workbench.files_at.borrow_mut() = Some(at);
+}
+
+/// The column beside the files: the file tree, and with the Calls panel on
+/// offer, tabs to go between the two.
+fn side(
+    workbench: &Workbench,
+    state: &State,
+    detail: &Detail,
+    top: f32,
+    send: &Send,
+    me: &WeakEntity<Workbench>,
+) -> impl IntoElement {
+    let calls = state.has_calls();
     div()
         .id("files-side")
         .occlude()
@@ -1412,117 +1465,140 @@ fn tree(workbench: &Workbench, state: &State, detail: &Detail, top: f32, send: &
         .flex_col()
         .gap(px(8.))
         .bg(ink(BG))
+        .when(calls, |d| d.child(crate::ui::calls::tabs(state, me)))
+        .map(|d| {
+            if calls && state.calls.shown {
+                d.child(crate::ui::calls::github(workbench, state, me))
+            } else {
+                d.children(tree(workbench, state, detail, send))
+            }
+        })
+}
+
+/// The file tree, beside the files, staying in view as the page scrolls:
+/// its filter, and the files.
+fn tree(workbench: &Workbench, state: &State, detail: &Detail, send: &Send) -> [AnyElement; 2] {
+    let at = state.at_file.as_ref().map(|(f, _)| f.as_str());
+    let shown = state.shown_files(detail);
+    let paths: Vec<String> = shown.iter().map(|c| c.path.clone()).collect();
+    // A tree as GitHub's: every folder open until you close it, and a
+    // folder holding only one folder on one row with it.
+    let rows = crate::model::pull_rows(&paths, &state.pull_closed, false);
+    let mut talk: HashMap<&str, (usize, bool)> = HashMap::new();
+    for c in detail.comments.iter().filter(|c| !c.resolved) {
+        let t = talk.entry(c.path.as_str()).or_default();
+        t.0 += 1;
+        t.1 |= c.new;
+    }
+    let filter = div()
+        .flex_none()
+        .h(px(32.))
+        .pl(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(ink(BORDER))
+        .bg(ink(BG))
+        .child(octicon("filter", FG_MUTED))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&workbench.file_filter).id("file-filter").appearance(false)),
+        )
+        .into_any_element();
+    let files = div()
+        .id("file-tree")
+        .test_support()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .children(rows.into_iter().map(|r| {
+            let change = detail.change(&r.path);
+            let selected = at == Some(r.path.as_str());
+            let (icon, color) = change.map_or(("file-directory-open-fill", 0x7D8590), |c| status_icon(c.status));
+            let (count, new) = talk.get(r.path.as_str()).copied().unwrap_or((0, false));
+            let seen = change.is_some_and(|c| c.seen);
+            div()
+                .id(SharedString::from(format!("file-tree-{}", r.path)))
+                .test_support()
+                .role(Role::TreeItem)
+                .aria_label(r.path.clone())
                 .flex_none()
+                .relative()
                 .h(px(32.))
-                .pl(px(8.))
+                .pl(px(8. + 16. * r.depth as f32))
+                .pr(px(8.))
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(6.))
                 .rounded(px(6.))
-                .border_1()
-                .border_color(ink(BORDER))
-                .bg(ink(BG))
-                .child(octicon("filter", FG_MUTED))
+                .when(selected, |d| d.bg(ink(CONTROL)))
+                .when(r.folder, |d| d.text_color(ink(FG_MUTED)))
+                .cursor_pointer()
+                .hover(|s| s.bg(ink(CONTROL_HOVER)))
+                .on_click(send(if r.folder {
+                    Action::TogglePullFolder(r.path.clone())
+                } else {
+                    Action::JumpTo(r.path.clone(), None)
+                }))
+                .when(r.folder, |d| d.aria_expanded(r.open))
+                .when(selected, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(6.))
+                            .w(px(4.))
+                            .h(px(20.))
+                            .rounded(px(2.))
+                            .bg(ink(ACCENT)),
+                    )
+                })
+                .when(r.folder, |d| {
+                    d.child(octicon(if r.open { "chevron-down" } else { "chevron-right" }, FG_MUTED))
+                })
+                .child(octicon(
+                    match (r.folder, r.open) {
+                        (true, true) => "file-directory-open-fill",
+                        (true, false) => "file-directory-fill",
+                        _ => "file",
+                    },
+                    if r.folder { 0x7D8590 } else { FG_MUTED },
+                ))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(Input::new(&workbench.file_filter).id("file-filter").appearance(false)),
-                ),
-        )
-        .child(
-            div()
-                .id("file-tree")
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .children(rows.into_iter().map(|r| {
-                    let change = detail.change(&r.path);
-                    let selected = at == Some(r.path.as_str());
-                    let (icon, color) =
-                        change.map_or(("file-directory-open-fill", 0x7D8590), |c| status_icon(c.status));
-                    let (count, new) = talk.get(r.path.as_str()).copied().unwrap_or((0, false));
-                    let seen = change.is_some_and(|c| c.seen);
-                    div()
-                        .id(SharedString::from(format!("file-tree-{}", r.path)))
-                        .test_support()
-                        .role(Role::TreeItem)
-                        .aria_label(r.path.clone())
-                        .flex_none()
-                        .relative()
-                        .h(px(32.))
-                        .pl(px(8. + 16. * r.depth as f32))
-                        .pr(px(8.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .rounded(px(6.))
-                        .when(selected, |d| d.bg(ink(CONTROL)))
-                        .when(r.folder, |d| d.text_color(ink(FG_MUTED)))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ink(CONTROL_HOVER)))
-                        .on_click(send(if r.folder {
-                            Action::TogglePullFolder(r.path.clone())
-                        } else {
-                            Action::JumpTo(r.path.clone(), None)
-                        }))
-                        .when(r.folder, |d| d.aria_expanded(r.open))
-                        .when(selected, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top(px(6.))
-                                    .w(px(4.))
-                                    .h(px(20.))
-                                    .rounded(px(2.))
-                                    .bg(ink(ACCENT)),
-                            )
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .when(seen, |d| d.text_color(ink(FG_MUTED)))
+                        .when(change.is_some_and(|c| c.status == Status::Deleted), |d| {
+                            d.line_through()
                         })
-                        .when(r.folder, |d| {
-                            d.child(octicon(if r.open { "chevron-down" } else { "chevron-right" }, FG_MUTED))
-                        })
-                        .child(octicon(
-                            match (r.folder, r.open) {
-                                (true, true) => "file-directory-open-fill",
-                                (true, false) => "file-directory-fill",
-                                _ => "file",
-                            },
-                            if r.folder { 0x7D8590 } else { FG_MUTED },
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .when(seen, |d| d.text_color(ink(FG_MUTED)))
-                                .when(change.is_some_and(|c| c.status == Status::Deleted), |d| {
-                                    d.line_through()
-                                })
-                                .child(r.name.clone()),
-                        )
-                        .when(count > 0, |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(2.))
-                                    .text_size(px(12.))
-                                    .text_color(ink(if new { ACCENT } else { FG_MUTED }))
-                                    .child(octicon("comment", if new { ACCENT } else { FG_MUTED }))
-                                    .child(count.to_string()),
-                            )
-                        })
-                        .when(!r.folder, |d| d.child(octicon(icon, color)))
-                })),
-        )
+                        .child(r.name.clone()),
+                )
+                .when(count > 0, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .text_size(px(12.))
+                            .text_color(ink(if new { ACCENT } else { FG_MUTED }))
+                            .child(octicon("comment", if new { ACCENT } else { FG_MUTED }))
+                            .child(count.to_string()),
+                    )
+                })
+                .when(!r.folder, |d| d.child(octicon(icon, color)))
+        }))
+        .into_any_element();
+    [filter, files]
 }
 
 /// A file's header: fold, counts, its name, Viewed and open in the editor.

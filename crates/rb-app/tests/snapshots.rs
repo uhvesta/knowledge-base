@@ -544,6 +544,21 @@ fn screens() {
     screen.act(|window, cx| window.click("sticky-annotations-toggle", cx));
     screen.settle();
     assert!(screen.state(|s| !s.diff.hide_annotations));
+    // Calls, beside Files: what the file defines and what each calls. uh
+    // reads it, so without uh the panel says how to turn it on.
+    screen.act(|window, cx| window.click("tab-calls", cx));
+    screen.settle();
+    screen.act(|window, cx| window.click("calls-turn-uh-on", cx));
+    screen.until("the calls", |window, _| {
+        window.try_find(("calls-row", 0usize)).is_some()
+    });
+    screen.act(|window, cx| window.click(("calls-open", 0usize), cx));
+    screen.act(|window, cx| window.click(("calls-row", 2usize), cx));
+    screen.shoot(&mut snapshots, "pull-files-calls");
+    screen.send(Action::GoBack);
+    screen.send(Action::ShowCalls(false));
+    screen.send(Action::SetUh(false));
+    screen.settle();
     // Split shows the old file beside the new, threads under their lines.
     screen.act(|window, cx| window.click("sticky-diff-split", cx));
     screen.settle();
@@ -754,6 +769,18 @@ fn screens() {
     screen.shoot(&mut snapshots, "pull-mode-definition");
     screen.send(Action::Dismiss);
     screen.send(Action::Dismiss);
+    // The sidebar's CALLS section, over every file in the review.
+    screen.act(|window, cx| window.click("calls-heading", cx));
+    screen.settle();
+    screen.send(Action::CallsScope(rb_app::calls::Scope::Review));
+    screen.until("the calls", |window, _| {
+        window.try_find(("calls-row", 1usize)).is_some()
+    });
+    screen.act(|window, cx| window.click(("calls-open", 2usize), cx));
+    screen.shoot(&mut snapshots, "pull-mode-calls");
+    screen.act(|window, cx| window.click("calls-heading", cx));
+    screen.settle();
+    assert!(screen.state(|s| !s.calls.shown), "folded away again");
     screen.act(|window, cx| window.click("pull-tree-src/sync.rs", cx));
     // Viewed boxes are on files only; ticking one marks it seen.
     let mut folder_box = true;

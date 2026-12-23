@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha1_smol = "1"
 sha2.workspace = true
+toml_edit.workspace = true
 ureq.workspace = true
 uhdiff-nav.workspace = true
 

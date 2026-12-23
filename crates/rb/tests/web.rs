@@ -26,6 +26,7 @@ impl World {
     fn env(&self, command: &mut Command) {
         command
             .env("HOME", self.root.join("home"))
+            .env_remove("XDG_CONFIG_HOME")
             .env("RB_HOME", self.root.join("rb"))
             .env("RB_GITHUB_API", "off")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -532,6 +533,33 @@ fn the_page_reads_a_review_comments_on_it_and_clears_it() {
             ("new", "src/new.rs", 1)
         ]
     );
+
+    // What each file defines and calls, for the Calls panel.
+    let calls = server.get("/api/calls?r=widgets&p=src/lib.rs");
+    let nodes = calls["nodes"].as_array().unwrap();
+    let outline: Vec<(&str, &Value)> = calls["files"][0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &nodes[i.as_u64().unwrap() as usize])
+        .map(|n| (n["name"].as_str().unwrap(), &n["edit"]))
+        .collect();
+    assert_eq!(
+        outline,
+        [
+            ("one", &Value::Null),
+            ("two", &json!("changed")),
+            ("three", &Value::Null)
+        ]
+    );
+    let all = server.get("/api/calls?r=widgets");
+    let files: Vec<&str> = all["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, ["src/lib.rs", "src/new.rs"], "the files whose functions changed");
 
     assert_eq!(
         server.text("/api/file?r=widgets&p=src/lib.rs&side=head"),
@@ -1172,4 +1200,45 @@ fn rb_web_full_downloads_checks_and_runs_vs_code_for_the_review() {
         TcpStream::connect(("127.0.0.1", port as u16)).is_err()
     });
     assert!(stopped, "VS Code's server is still listening");
+}
+
+#[test]
+fn settings_turn_uhs_extras_off_in_rb_web() {
+    let world = World::new();
+    let repo = world.review();
+    let listed = world.rb(&repo, &["config"]);
+    assert!(
+        listed.contains("uh-extras    on") && listed.contains("calls-panel  on"),
+        "{listed}"
+    );
+    let server = Server::start_with(&world, &["--uh"]);
+    let settings = server.get("/api/settings");
+    assert_eq!(settings["uh"], true);
+    assert_eq!(settings["uh_extras"], true);
+    assert_eq!(settings["calls_panel"], true);
+
+    // Turned off while rb web runs: the next page has it.
+    world.rb(&repo, &["config", "calls-panel", "off"]);
+    let settings = server.get("/api/settings");
+    assert_eq!(
+        (&settings["uh_extras"], &settings["calls_panel"]),
+        (&json!(true), &json!(false))
+    );
+    world.rb(&repo, &["config", "calls-panel", "on"]);
+    world.rb(&repo, &["config", "uh-extras", "off"]);
+    let settings = server.get("/api/settings");
+    assert_eq!(settings["uh"], false, "--uh gives way to the setting");
+    assert_eq!(settings["uh_extras"], false);
+    let file = world.json(&repo, &["config"])["file"].as_str().unwrap().to_string();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("uh-extras = false") && text.contains("calls-panel = true"),
+        "{text}"
+    );
+    assert_eq!(world.rb(&repo, &["config", "uh-extras"]).trim(), "off");
+
+    assert!(world.rb_fails(&repo, &["config", "uh"]).contains("no setting"));
+    std::fs::write(&file, "uh-extras = maybe\n").unwrap();
+    assert!(world.rb_fails(&repo, &["config"]).contains("config.toml"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "uh-extras = maybe\n");
 }

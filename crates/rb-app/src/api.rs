@@ -930,6 +930,16 @@ impl Api {
         Box::pin(async move { reply.await.map(Symbols::indexed) })
     }
 
+    /// The Calls panel's data: one file's outline, or with no path, what
+    /// the review touched in every file.
+    pub fn calls(&self, review: &str, path: Option<&str>) -> Reply<crate::calls::Panel> {
+        let mut url = format!("/api/calls?r={}", encode(review));
+        if let Some(path) = path {
+            url.push_str(&format!("&p={}", encode(path)));
+        }
+        self.get(url)
+    }
+
     pub fn prompt(&self, review: &str) -> Reply<String> {
         let reply = self.get::<Value>(format!("/api/prompt?r={}", encode(review)));
         Box::pin(async move { Ok(reply.await?["prompt"].as_str().unwrap_or_default().to_string()) })

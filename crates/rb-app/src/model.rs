@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tca::{Effect, Reducer};
 
 use crate::api::{Api, ContextItem, Detail, Reviews, Side, Symbols, Verdict, Write};
+use crate::calls::{Scope, Tests};
 
 /// Which of rb web's two looks shows: the editor, or the pull request
 /// view, drawn like GitHub's, with its own pages.
@@ -383,6 +384,12 @@ pub struct State {
     pub wanted: Option<Route>,
     /// The file and line Files changed is at.
     pub at_file: Option<(String, Option<u32>)>,
+    /// The line gone to last, in Files changed or the editor, is a removed
+    /// one, numbered as the base has it.
+    pub at_base: bool,
+    /// Lines of a file, as it is now, that Files changed shows though
+    /// they're away from its changes, since something went to them.
+    pub revealed: HashMap<String, Vec<(u32, u32)>>,
     /// Files folded away in Files changed.
     pub folded: BTreeSet<String>,
     /// Whether Files changed shows its tree of files.
@@ -411,6 +418,9 @@ pub struct State {
     pub diff: DiffOptions,
     /// Folders closed in the pull request's tree of changes.
     pub pull_closed: BTreeSet<String>,
+    /// The side bar's list of changed files is folded away, for the Calls
+    /// panel under it.
+    pub pull_files_shut: bool,
     /// The pull request's changes as a flat list, not a tree.
     pub pull_list: bool,
     /// An address to open in a new browser tab.
@@ -420,6 +430,14 @@ pub struct State {
     pub symbols_loading: bool,
     /// uh turned on or off in the editor; `None` leaves it to rb web.
     pub uh: Option<bool>,
+    /// rb web was started with --uh, so uh is on until it's turned off.
+    pub uh_started: bool,
+    /// `rb config` leaves uh's extras in: the Calls panel, peek, go to
+    /// definition and the uh button.
+    pub uh_extras: bool,
+    /// `rb config` leaves the Calls panel in.
+    pub calls_panel: bool,
+    pub calls: crate::calls::View,
     /// The word clicked in the editor: its other places light up, and F12
     /// goes to its definition.
     pub highlight: Option<Word>,
@@ -624,6 +642,8 @@ impl State {
             panes: vec![Pane::default()],
             sidebar: true,
             file_tree: true,
+            uh_extras: true,
+            calls_panel: true,
             mac,
             ..State::default()
         }
@@ -787,7 +807,8 @@ impl State {
                     view,
                     number: Some(number),
                     file: self.at_file.as_ref().map(|(f, _)| f.clone()),
-                    line: self.at_file.as_ref().and_then(|(_, l)| *l),
+                    // An address counts lines as the file is now.
+                    line: self.at_file.as_ref().and_then(|(_, l)| *l).filter(|_| !self.at_base),
                     repo,
                     query: None,
                     order: None,
@@ -826,6 +847,7 @@ impl State {
             Some(Overlay::Commands { query, .. }) => {
                 let mut hits: Vec<(i64, Command)> = Command::ALL
                     .iter()
+                    .filter(|c| self.uh_extras || **c != Command::ToggleUh)
                     .filter_map(|c| score(query, c.label()).map(|s| (s, *c)))
                     .collect();
                 hits.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
@@ -993,7 +1015,48 @@ impl State {
     pub fn uh_on(&self) -> bool {
         self.uh
             .or_else(|| self.symbols.as_ref().map(|k| k.0.uh))
-            .unwrap_or(false)
+            .unwrap_or(self.uh_started)
+    }
+
+    /// Whether the Calls panel is offered at all.
+    pub fn has_calls(&self) -> bool {
+        self.uh_extras && self.calls_panel
+    }
+
+    /// The file the Calls panel's This file is about: the one Files changed
+    /// is showing, or the one open in the editor.
+    pub fn calls_file(&self) -> Option<&str> {
+        if self.view == View::Editor {
+            return self.shown_path();
+        }
+        let detail = self.detail()?;
+        let shown = self.shown_files(detail);
+        let there = |path: &str| shown.iter().any(|f| f.path == path);
+        self.calls
+            .file
+            .as_deref()
+            .filter(|f| there(f))
+            .or(self.at_file.as_ref().map(|(f, _)| f.as_str()).filter(|f| there(f)))
+            .or_else(|| shown.first().map(|f| f.path.as_str()))
+    }
+
+    /// The Calls panel's answer for what it shows now, once there is one.
+    pub fn calls_slot(&self) -> Option<&crate::calls::Slot> {
+        self.calls.slots.get(match self.calls.scope {
+            Scope::Review => "",
+            Scope::File => self.calls_file()?,
+        })
+    }
+
+    /// The Calls panel's rows.
+    pub fn calls_rows(&self) -> Vec<crate::calls::Row> {
+        let Some(Ok(panel)) = self.calls_slot().and_then(|s| s.panel.as_ref()) else {
+            return Vec::new();
+        };
+        match self.calls.scope {
+            Scope::File => crate::calls::file_rows(&panel.0, &self.calls),
+            Scope::Review => crate::calls::review_rows(&panel.0, &self.calls, &self.pull_closed),
+        }
     }
 
     fn remember(&mut self) {
@@ -1056,6 +1119,8 @@ pub enum Action {
     SetDiff(DiffOptions),
     /// Open or close a folder in the pull request's tree of changes.
     TogglePullFolder(String),
+    /// Fold the side bar's list of changed files away, or open it.
+    TogglePullFiles,
     /// Close every folder there, or open them all again.
     CollapsePullFolders,
     /// The pull request's changes as a flat list, or as a tree.
@@ -1068,6 +1133,29 @@ pub enum Action {
     GoToDefinition(Word),
     /// Ask uh where things are defined, or only guess by name.
     SetUh(bool),
+    /// The Files or Calls tab, or in the editor, the CALLS section open or
+    /// closed.
+    ShowCalls(bool),
+    CallsScope(Scope),
+    CallsTests(Tests),
+    CallsChangedOnly(bool),
+    /// Open a row of the Calls panel, or close it, by its key.
+    CallsToggle(String),
+    /// The file Files changed is showing, as it scrolls.
+    CallsFile(String),
+    /// rb web's answer for the Calls panel: a review, its version, and the
+    /// file it's for or "" for all of them.
+    CallsLoaded(String, u64, String, Result<crate::calls::Panel, String>),
+    /// Go to the code a row of the Calls panel names, by the row's key,
+    /// leaving Back to return to the file and line given.
+    CallsGo(String, Option<(String, u32)>),
+    /// What `rb config` and rb web's own options allow.
+    Settings {
+        terminal: bool,
+        uh: bool,
+        uh_extras: bool,
+        calls_panel: bool,
+    },
     /// Go to a line of a file, from a peek's list.
     GoToLine(String, u32),
     ClosePeek,
@@ -1480,7 +1568,8 @@ impl Reducer for Editor {
         let effect = self.step(state, action);
         // The editor asks where things are defined once it shows.
         let symbols = self.load_symbols(state);
-        effect.and(symbols)
+        let calls = self.load_calls(state);
+        effect.and(symbols).and(calls)
     }
 }
 
@@ -1495,7 +1584,7 @@ impl Editor {
     /// [`Self::load_symbols`] in any view, as a go to definition in Files
     /// changed asks.
     fn load_symbols_now(&self, state: &mut State) -> Effect<Action> {
-        if state.symbols.is_some() || state.symbols_loading || state.detail().is_none() {
+        if !state.uh_extras || state.symbols.is_some() || state.symbols_loading || state.detail().is_none() {
             return Effect::none();
         }
         let Some(name) = state.review.clone() else {
@@ -1511,9 +1600,110 @@ impl Editor {
         .cancellable("symbols", true)
     }
 
+    /// Asks for what the Calls panel shows, when it shows and there's no
+    /// answer yet for the review as it is.
+    fn load_calls(&self, state: &mut State) -> Effect<Action> {
+        let showing = match state.view {
+            View::Files => state.file_tree,
+            View::Editor => state.sidebar && state.panel == Panel::Pull,
+            _ => false,
+        };
+        if !(showing && state.calls.shown && state.has_calls() && state.uh_on()) || state.detail().is_none() {
+            return Effect::none();
+        }
+        let key = match state.calls.scope {
+            Scope::Review => String::new(),
+            Scope::File => match state.calls_file() {
+                Some(path) => path.to_string(),
+                None => return Effect::none(),
+            },
+        };
+        let Some(name) = state.review.clone() else {
+            return Effect::none();
+        };
+        let version = state.calls.version;
+        match state.calls.slots.get_mut(&key) {
+            Some(slot) if slot.asked == version => return Effect::none(),
+            Some(slot) => slot.asked = version,
+            None => {
+                let slot = crate::calls::Slot {
+                    panel: None,
+                    asked: version,
+                };
+                state.calls.slots.insert(key.clone(), slot);
+            }
+        }
+        let api = self.api.clone();
+        Effect::future(async move {
+            let path = (!key.is_empty()).then_some(key.as_str());
+            let panel = api.calls(&name, path).await;
+            Action::CallsLoaded(name, version, key, panel)
+        })
+    }
+
+    /// Has Files changed show a definition's lines, and the few above them,
+    /// when the diff leaves them out. A long one shows its start.
+    fn reveal(state: &mut State, path: &str, line: u32, end: u32) {
+        let lines = (line.saturating_sub(3).max(1), end.clamp(line, line + 40));
+        let shown = state.revealed.entry(path.to_string()).or_default();
+        if !shown.iter().any(|(a, b)| *a <= lines.0 && lines.1 <= *b) {
+            shown.push(lines);
+        }
+    }
+
+    /// Goes to a definition the Calls panel lists. A removed one is a
+    /// removed line of the diff, in Files changed and in the editor alike.
+    fn go_to_call(&self, state: &mut State, key: String, from: Option<(String, u32)>) -> Effect<Action> {
+        let Some(crate::calls::What::Node(i)) = state.calls_rows().into_iter().find(|r| r.key == key).map(|r| r.what)
+        else {
+            return Effect::none();
+        };
+        let Some(Ok(panel)) = state.calls_slot().and_then(|s| s.panel.clone()) else {
+            return Effect::none();
+        };
+        let node = &panel.0.nodes[i];
+        let removed = node.edit == Some(crate::calls::Edit::Removed);
+        state.calls.at = Some(crate::calls::At {
+            key,
+            file: node.file.clone(),
+            line: node.line,
+            name: node.name.clone(),
+        });
+        let from = from.or_else(|| {
+            // Where the editor last went, or the name last clicked in it.
+            let path = state.shown_path()?;
+            let line = match (&state.goto, &state.highlight) {
+                (Some((file, line, _)), _) if file == path => *line,
+                (_, Some(word)) if word.path == path => word.line,
+                _ => 1,
+            };
+            Some((path.to_string(), line))
+        });
+        let (path, line) = from.unwrap_or_else(|| (node.file.clone(), 1));
+        let word = Word {
+            path,
+            line,
+            word: node.name.clone(),
+            side: Side::Head,
+        };
+        let place = Place {
+            name: node.name.clone(),
+            path: node.file.clone(),
+            line: node.line,
+            side: Side::Head,
+        };
+        if state.view == View::Files && !removed {
+            Self::reveal(state, &node.file, node.line, node.end);
+        }
+        let effect = self.go_to_place(state, &word, place);
+        state.at_base = removed;
+        effect
+    }
+
     /// Opens a file in the focused editor and scrolls it to a line.
     fn go_to(&self, state: &mut State, path: String, line: u32) -> Effect<Action> {
         state.peek = None;
+        state.at_base = false;
         state.jumps += 1;
         state.goto = Some((path.clone(), line, state.jumps));
         self.open(state, Tab::File(path))
@@ -1651,6 +1841,9 @@ impl Editor {
         });
         if state.view == View::Files && in_review {
             let line = (place.side == Side::Head).then_some(place.line);
+            if let Some(line) = line {
+                Self::reveal(state, &place.path, line, line + 12);
+            }
             return self.reduce(state, Action::JumpTo(place.path, line));
         }
         if state.view != View::Editor {
@@ -2146,6 +2339,7 @@ impl Editor {
                 state.jumps += 1;
                 state.view = View::Files;
                 state.folded.remove(&path);
+                state.at_base = false;
                 state.at_file = Some((path, line));
                 self.read_shown(state)
             }
@@ -2349,6 +2543,9 @@ impl Editor {
                     // Asked again once the review is read again.
                     state.symbols = None;
                     state.symbols_loading = false;
+                    if !state.calls.slots.is_empty() {
+                        state.calls.version += 1;
+                    }
                     effect = effect.and(self.load_detail(name));
                 }
                 effect
@@ -2371,6 +2568,11 @@ impl Editor {
                 state.pull_closed.clear();
                 state.symbols = None;
                 state.symbols_loading = false;
+                state.revealed.clear();
+                state.back.clear();
+                state.calls.slots.clear();
+                state.calls.file = None;
+                state.calls.at = None;
                 state.highlight = None;
                 state.peek = None;
                 state.goto = None;
@@ -2444,6 +2646,7 @@ impl Editor {
                 state.highlight = word;
                 Effect::none()
             }
+            Action::GoToDefinition(_) | Action::PeekDefinition(_) if !state.uh_extras => Effect::none(),
             Action::GoToDefinition(word) => {
                 state.highlight = Some(word.clone());
                 let (symbols, effect) = self.symbols_for(state, &word, false);
@@ -2546,6 +2749,7 @@ impl Editor {
                 state.base_symbols = Some(Known(Arc::new(symbols.unwrap_or_default())));
                 self.run_pending(state)
             }
+            Action::SetUh(_) if !state.uh_extras => Effect::none(),
             Action::SetUh(on) => {
                 state.uh = Some(on);
                 // Asked again, with uh or without, once the editor shows.
@@ -2555,13 +2759,59 @@ impl Editor {
                 state.base_symbols_loading = false;
                 state.peek = None;
                 state.def_peek = None;
-                state.notice = Some(if on {
-                    "uh is on: go to definition goes where uh resolves each name.".into()
+                state.notice = if on && state.calls.shown {
+                    // The Calls panel filling in says it, and the notice
+                    // would cover the end of it.
+                    None
                 } else {
-                    "uh is off: go to definition guesses by name.".into()
-                });
+                    Some(if on {
+                        "uh is on: go to definition goes where uh resolves each name.".into()
+                    } else {
+                        "uh is off: go to definition guesses by name.".into()
+                    })
+                };
                 Effect::none()
             }
+            Action::TogglePullFiles => {
+                state.pull_files_shut = !state.pull_files_shut;
+                Effect::none()
+            }
+            Action::ShowCalls(on) => {
+                state.calls.shown = on;
+                Effect::none()
+            }
+            Action::CallsScope(scope) => {
+                state.calls.scope = scope;
+                Effect::none()
+            }
+            Action::CallsTests(tests) => {
+                state.calls.tests = tests;
+                Effect::none()
+            }
+            Action::CallsChangedOnly(on) => {
+                state.calls.changed_only = on;
+                Effect::none()
+            }
+            Action::CallsToggle(key) => {
+                if !state.calls.open.remove(&key) {
+                    state.calls.open.insert(key);
+                }
+                Effect::none()
+            }
+            Action::CallsFile(path) => {
+                state.calls.file = Some(path);
+                Effect::none()
+            }
+            Action::CallsLoaded(name, version, key, panel) => {
+                if state.review.as_deref() == Some(name.as_str())
+                    && let Some(slot) = state.calls.slots.get_mut(&key)
+                    && slot.asked == version
+                {
+                    slot.panel = Some(panel.map(|p| crate::calls::Read(Arc::new(p))));
+                }
+                Effect::none()
+            }
+            Action::CallsGo(key, from) => self.go_to_call(state, key, from),
             Action::GoToLine(path, line) => self.go_to(state, path, line),
             Action::ClosePeek => {
                 state.peek = None;
@@ -2654,6 +2904,30 @@ impl Editor {
             }
             Action::AllowTerminal(allowed) => {
                 state.terminal_allowed = allowed;
+                Effect::none()
+            }
+            Action::Settings {
+                terminal,
+                uh,
+                uh_extras,
+                calls_panel,
+            } => {
+                state.terminal_allowed = terminal;
+                state.uh_started = uh && uh_extras;
+                state.uh_extras = uh_extras;
+                state.calls_panel = calls_panel;
+                if !uh_extras {
+                    // What came before the answer goes too.
+                    state.uh = None;
+                    state.symbols = None;
+                    state.symbols_loading = false;
+                    state.base_symbols = None;
+                    state.base_symbols_loading = false;
+                    state.pending_def = None;
+                    state.def_peek = None;
+                    state.peek = None;
+                    state.back.clear();
+                }
                 Effect::none()
             }
             Action::NextChange => {

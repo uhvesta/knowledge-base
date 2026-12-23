@@ -6,7 +6,9 @@
 //! Neovim plugins colour those files in the editor's own file tree.
 
 mod annotations;
+mod calls;
 mod comments;
+mod config;
 mod context;
 mod conversations;
 mod findings;
@@ -667,6 +669,18 @@ enum Command {
         #[arg(long, value_name = "MODEL")]
         annotator_model: Option<String>,
     },
+    /// List rb's settings, or change one: `rb config uh-extras off` takes
+    /// what uh adds out of rb web (the Calls panel, peek, go to definition
+    /// and the uh button), and `rb config calls-panel off` only the Calls
+    /// panel. Both are on until you turn them off. They're kept in
+    /// ~/.config/rb/config.toml, which you can edit instead. Run it on the
+    /// computer that runs rb web.
+    Config {
+        /// uh-extras or calls-panel. Without on or off, prints it.
+        setting: Option<String>,
+        #[arg(value_enum, requires = "setting")]
+        value: Option<Switch>,
+    },
     /// Use rb from another computer against the reviews on your main one:
     /// `rb remote set URL --token -` points this computer at the host, whose
     /// `rb web` keeps the reviews. Then rb's review commands and its MCP
@@ -691,6 +705,14 @@ enum Command {
     },
 }
 
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+enum Switch {
+    #[value(alias = "true")]
+    On,
+    #[value(alias = "false")]
+    Off,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
@@ -712,6 +734,15 @@ fn run(cli: Cli) -> Result<(), Error> {
         }
         Command::Remote { action } => return remote::command(action.as_ref(), cli.json),
         Command::Ssh(args) => return remote::ssh(args, cli.json),
+        Command::Config { setting, value } => {
+            let (text, answer) = config::run(setting.as_deref(), value.map(|v| v == Switch::On))?;
+            if cli.json {
+                println!("{answer}");
+            } else {
+                println!("{text}");
+            }
+            return Ok(());
+        }
         Command::Web {
             port,
             full,
@@ -1997,6 +2028,7 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
         | Command::Install { .. }
         | Command::Uninstall { .. }
         | Command::Remote { .. }
+        | Command::Config { .. }
         | Command::Ssh(_) => {
             unreachable!("handled above")
         }

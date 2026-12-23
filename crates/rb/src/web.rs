@@ -101,6 +101,13 @@ pub fn run(options: Options) -> Result<(), Error> {
     if options.terminal && !crate::terminal::AVAILABLE {
         return Err(Error::new("rb web's terminal needs macOS or Linux."));
     }
+    match crate::config::load() {
+        Err(e) => eprintln!("rb web: {e}\nUntil that's fixed, every setting counts as on."),
+        Ok(config) if options.uh && !config.uh_extras => {
+            eprintln!("rb web: --uh does nothing while uh-extras is off. `rb config uh-extras on` turns it on.");
+        }
+        Ok(_) => {}
+    }
     git::NO_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = Store::open()?;
     let link = review_link(&store, options.path.as_deref())?;
@@ -206,6 +213,8 @@ pub fn run(options: Options) -> Result<(), Error> {
         prints: Mutex::new(HashMap::new()),
         snapshots: Mutex::new(HashMap::new()),
         symbols: Mutex::new(HashMap::new()),
+        calls: Mutex::new(HashMap::new()),
+        reading: Mutex::new(()),
         blobs: Mutex::new(Blobs::default()),
         next: options.next,
         terminal: options.terminal,
@@ -250,7 +259,13 @@ struct Shared {
     snapshots: Mutex<HashMap<String, (String, Snapshot)>>,
     /// Each review's definitions and resolved names, from uh or a scan,
     /// and the files they're good for.
-    symbols: Mutex<HashMap<String, Keyed<Arc<Vec<u8>>>>>,
+    symbols: Mutex<HashMap<String, Keyed<Arc<Found>>>>,
+    /// Each review's call graph, for the Calls panel, and the files it's
+    /// good for.
+    calls: Mutex<HashMap<String, Keyed<Arc<crate::calls::Graph>>>>,
+    /// Held while a checkout is read, so the panel and go to definition,
+    /// asked for together, don't both read it.
+    reading: Mutex<()>,
     /// Files as they are in a base commit, which never change.
     blobs: Mutex<Blobs>,
     /// Serve the new editor instead of the page.
@@ -259,6 +274,12 @@ struct Shared {
     terminal: bool,
     /// Whether `/api/symbols` asks uh when the editor doesn't say.
     uh: bool,
+}
+
+/// A checkout's definitions, and the same as the page reads them.
+struct Found {
+    symbols: crate::symbols::Symbols,
+    body: Vec<u8>,
 }
 
 /// A review's files as git gave them.
@@ -906,10 +927,23 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                     Some("0") => false,
                     Some("1") => true,
                     _ => shared.uh,
-                },
+                } && settings().uh_extras,
                 request.param("side") == Some("base"),
             ),
-            ("GET", "/api/settings") => Ok(Response::json(&json!({ "terminal": shared.terminal }))),
+            ("GET", "/api/calls") if !settings().calls() => Ok(Response::error(
+                404,
+                "The Calls panel is off. `rb config` on the computer that runs rb web says how to turn it on.",
+            )),
+            ("GET", "/api/calls") => calls(shared, param(request, "r")?, request.param("p")),
+            ("GET", "/api/settings") => {
+                let config = settings();
+                Ok(Response::json(&json!({
+                    "terminal": shared.terminal,
+                    "uh": shared.uh && config.uh_extras,
+                    "uh_extras": config.uh_extras,
+                    "calls_panel": config.calls(),
+                })))
+            }
             ("GET", "/api/plugins") => Ok(Response::json(&json!({ "plugins": plugins(shared) }))),
             ("POST", "/api/clear") => change(shared, &body, |state, i| {
                 let paths: Vec<String> = strings(&body["paths"]);
@@ -1298,6 +1332,13 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
     })))
 }
 
+/// rb's settings as they are now, so a page opened after `rb config`
+/// changed one follows it. A file rb can't read counts as none, which
+/// rb web said when it started.
+fn settings() -> crate::config::Config {
+    crate::config::load().unwrap_or_default()
+}
+
 /// Where things are defined in the review's checkout, and what each name
 /// on each line means, for the editor's go to definition. Asks uh, or
 /// scans, once for each state of the files. `uh` off only scans.
@@ -1306,46 +1347,97 @@ fn symbols(shared: &Shared, name: &str, uh: bool, base: bool) -> Result<Response
     let state = shared.store().load()?;
     let review = &state.reviews[index(&state, name)?];
     let snapshot = snapshot(shared, review)?;
-    let mut key = format!("{}\0{}\0{uh}\0{base}", review.path.display(), snapshot.base);
+    let _reading = lock(&shared.reading);
+    let found = found(shared, review, &snapshot, uh, base)?;
+    Ok(Response {
+        status: 200,
+        kind: "application/json",
+        headers: vec![("Cache-Control", "no-store".into())],
+        body: found.body.clone(),
+    })
+}
+
+/// What a checkout's definitions are good for: its files as they are.
+fn state_of(review: &Review, snapshot: &Snapshot) -> String {
+    let mut key = format!("{}\0{}", review.path.display(), snapshot.base);
     for change in snapshot.changes.iter() {
         key.push('\0');
         key.push_str(&change.path);
         key.push(':');
         key.push_str(&change.hash);
     }
+    key
+}
+
+/// The definitions, read once for each state of the files. Called with
+/// `reading` held.
+fn found(shared: &Shared, review: &Review, snapshot: &Snapshot, uh: bool, base: bool) -> Result<Arc<Found>, Error> {
+    let key = format!("{}\0{uh}\0{base}", state_of(review, snapshot));
     let slot = format!("{}{}", review.name, if base { "\0base" } else { "" });
     let cached = lock(&shared.symbols)
         .get(&slot)
         .filter(|(k, _)| *k == key)
-        .map(|(_, body)| body.clone());
-    let body = match cached {
-        Some(body) => body,
-        None => {
-            let mut found = crate::symbols::find(&review.path, &snapshot.tree, uh);
-            if base {
-                found = on_base(shared, review, &snapshot, found, uh)?;
-            }
-            let body = Arc::new(serde_json::to_vec(&found).map_err(|e| Error::new(e.to_string()))?);
-            lock(&shared.symbols).insert(slot, (key, body.clone()));
-            body
-        }
-    };
-    Ok(Response {
-        status: 200,
-        kind: "application/json",
-        headers: vec![("Cache-Control", "no-store".into())],
-        body: body.as_ref().clone(),
-    })
+        .map(|(_, found)| found.clone());
+    if let Some(found) = cached {
+        return Ok(found);
+    }
+    let mut symbols = crate::symbols::find(&review.path, &snapshot.tree, uh);
+    if base {
+        let changed = snapshot.changes.iter().map(|c| c.path.clone()).collect();
+        symbols = crate::symbols::on_base(symbols, base_symbols(shared, review, snapshot, uh)?, &changed);
+    }
+    let body = serde_json::to_vec(&symbols).map_err(|e| Error::new(e.to_string()))?;
+    let found = Arc::new(Found { symbols, body });
+    lock(&shared.symbols).insert(slot, (key, found.clone()));
+    Ok(found)
 }
 
-/// The definitions as they were at the base: the changed files' base
-/// versions, written to a folder of their own and indexed there, with the
-/// head's definitions for the files the change left alone.
-fn on_base(
+/// The Calls panel's data: one file's outline with `path`, and otherwise
+/// every function the review touched. Always from uh, which is what reads
+/// the calls.
+fn calls(shared: &Shared, name: &str, path: Option<&str>) -> Result<Response, Error> {
+    let state = shared.store().load()?;
+    let review = &state.reviews[index(&state, name)?];
+    let snapshot = snapshot(shared, review)?;
+    let key = state_of(review, &snapshot);
+    let _reading = lock(&shared.reading);
+    let cached = lock(&shared.calls)
+        .get(&review.name)
+        .filter(|(k, _)| *k == key)
+        .map(|(_, graph)| graph.clone());
+    let graph = match cached {
+        Some(graph) => graph,
+        None => {
+            let head = found(shared, review, &snapshot, true, false)?;
+            let base = base_symbols(shared, review, &snapshot, true)?;
+            let graph = Arc::new(crate::calls::Graph::new(
+                &review.path,
+                &head.symbols,
+                &base,
+                &snapshot.changes,
+                |path| {
+                    base_file(shared, review, path)
+                        .ok()
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                },
+            ));
+            lock(&shared.calls).insert(review.name.clone(), (key, graph.clone()));
+            graph
+        }
+    };
+    let panel = match path {
+        Some(path) => graph.file(&safe_path(path)?),
+        None => graph.review(),
+    };
+    Ok(Response::json(&json!(panel)))
+}
+
+/// The changed files' definitions as they were at the base: those files'
+/// base versions, written to a folder of their own and read there.
+fn base_symbols(
     shared: &Shared,
     review: &Review,
     snapshot: &Snapshot,
-    head: crate::symbols::Symbols,
     uh: bool,
 ) -> Result<crate::symbols::Symbols, Error> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1357,9 +1449,7 @@ fn on_base(
     let dir = std::env::temp_dir().join(format!("rb-base-{:x}-{nanos:x}", std::hash::Hasher::finish(&h)));
     let _ = std::fs::remove_dir_all(&dir);
     let mut written = Vec::new();
-    let mut changed = std::collections::HashSet::new();
     for change in snapshot.changes.iter() {
-        changed.insert(change.path.clone());
         let Ok(bytes) = base_file(shared, review, &change.path) else {
             continue;
         };
@@ -1371,7 +1461,7 @@ fn on_base(
         written.push(change.path.clone());
     }
     std::fs::create_dir_all(&dir).map_err(|e| Error::new(e.to_string()))?;
-    let found = crate::symbols::on_base(head, &dir, &written, &changed, uh);
+    let found = crate::symbols::find(&dir, &written, uh);
     let _ = std::fs::remove_dir_all(&dir);
     Ok(found)
 }

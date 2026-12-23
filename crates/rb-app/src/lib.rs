@@ -3,6 +3,7 @@
 //! a canvas and talks to `rb web` over its JSON API.
 
 pub mod api;
+pub mod calls;
 #[doc(hidden)]
 pub mod fixture;
 pub mod model;

@@ -37,6 +37,7 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
     let (added, removed) = detail.map_or((0, 0), |d| d.lines());
     let count = rows.len();
     let me = cx.entity().downgrade();
+    let calls = me.clone();
     div()
         .id("pull-panel")
         .test_support()
@@ -63,24 +64,36 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         .child(summary(state, cx))
         .child(description(state, cx))
         .child(section(state, total, cx))
-        .child(progress(viewed, total, added, removed))
-        .child(
-            uniform_list("pull-tree", count, move |range, _, _| {
-                range
-                    .map(|i| {
-                        let row = &rows[i];
-                        let change = changes.get(&row.path);
-                        let talk = talk.get(&row.path).copied().unwrap_or_default();
-                        let picked = shown.as_deref() == Some(row.path.as_str());
-                        file_row(row, change, talk, picked, me.clone())
-                    })
-                    .collect()
-            })
-            .track_scroll(&workbench.pull_tree_scroll)
-            .group("pull-tree")
-            .flex_1()
-            .text_size(px(13.)),
+        .when(!state.pull_files_shut, |d| {
+            d.child(progress(viewed, total, added, removed)).child(
+                uniform_list("pull-tree", count, move |range, _, _| {
+                    range
+                        .map(|i| {
+                            let row = &rows[i];
+                            let change = changes.get(&row.path);
+                            let talk = talk.get(&row.path).copied().unwrap_or_default();
+                            let picked = shown.as_deref() == Some(row.path.as_str());
+                            file_row(row, change, talk, picked, me.clone())
+                        })
+                        .collect()
+                })
+                .track_scroll(&workbench.pull_tree_scroll)
+                .group("pull-tree")
+                .flex_1()
+                .min_h_0()
+                .text_size(px(13.)),
+            )
+        })
+        .when(
+            state.pull_files_shut && !(state.has_calls() && state.calls.shown),
+            |d| {
+                // The headings under it stay at the bottom.
+                d.child(div().flex_1())
+            },
         )
+        .when(state.has_calls(), |d| {
+            d.child(super::calls::section(workbench, state, &calls))
+        })
         .child(footer(state, cx))
 }
 
@@ -245,8 +258,33 @@ fn section(state: &State, total: usize, cx: &mut Context<Workbench>) -> impl Int
         .text_size(px(11.))
         .font_weight(FontWeight::BOLD)
         .text_color(color(TEXT))
-        .child(icons::glyph("chevron-down", TEXT).size(px(14.)))
-        .child(div().flex_1().child(format!("CHANGES IN PULL REQUEST ({total})")))
+        .child(
+            div()
+                .id("pull-files-heading")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Changes in pull request")
+                .aria_expanded(!state.pull_files_shut)
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::TogglePullFiles, cx)))
+                .child(
+                    icons::glyph(
+                        if state.pull_files_shut {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        TEXT,
+                    )
+                    .size(px(14.)),
+                )
+                .child(format!("CHANGES IN PULL REQUEST ({total})")),
+        )
         .child(
             action("pull-as-tree", "View as Tree", "list-tree", !list)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::SetPullList(false), cx))),

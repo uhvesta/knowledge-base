@@ -41,6 +41,7 @@ impl PullHover {
 impl Workbench {
     /// The pointer moved over a name in Files changed, or off it.
     pub(crate) fn pull_hovered(&mut self, hover: Option<PullHover>, cx: &mut Context<Self>) {
+        let hover = hover.filter(|_| self.read(|s| s.uh_extras));
         let same = match (&self.pull_hover, &hover) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
@@ -88,7 +89,7 @@ fn tint(hex: u32, a: f32) -> Hsla {
 }
 
 /// An Octicon, 16 pixels.
-fn octicon(name: &str, color: u32) -> Svg {
+pub(super) fn octicon(name: &str, color: u32) -> Svg {
     svg()
         .flex_none()
         .path(SharedString::from(format!("kb/octicon/{name}.svg")))
@@ -2018,6 +2019,71 @@ pub fn unified(base: &str, head: &str) -> Vec<DiffLine> {
     out
 }
 
+/// [`unified`], showing some of the lines it would leave out too: ranges of
+/// the file as it is now, both ends counted.
+pub fn unified_with(base: &str, head: &str, also: &[(u32, u32)]) -> Vec<DiffLine> {
+    if also.is_empty() {
+        return unified(base, head);
+    }
+    let diff = TextDiff::from_lines(base, head);
+    let lines: Vec<DiffLine> = diff
+        .iter_all_changes()
+        .map(|change| DiffLine {
+            kind: match change.tag() {
+                ChangeTag::Equal => LineKind::Same,
+                ChangeTag::Insert => LineKind::Added,
+                ChangeTag::Delete => LineKind::Removed,
+            },
+            old: change.old_index().map(|i| i as u32 + 1),
+            new: change.new_index().map(|i| i as u32 + 1),
+            text: change.value().trim_end_matches(['\n', '\r']).to_string(),
+        })
+        .collect();
+    let mut shown: Vec<bool> = lines
+        .iter()
+        .map(|l| {
+            l.new
+                .is_some_and(|n| also.iter().any(|(from, to)| (*from..=*to).contains(&n)))
+        })
+        .collect();
+    for (i, line) in lines.iter().enumerate() {
+        if line.kind != LineKind::Same {
+            let to = (i + 4).min(lines.len());
+            shown[i.saturating_sub(3)..to].fill(true);
+        }
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if !shown[i] {
+            i += 1;
+            continue;
+        }
+        let end = shown[i..].iter().position(|s| !s).map_or(lines.len(), |n| i + n);
+        let hunk = &lines[i..end];
+        let side = |of: fn(&DiffLine) -> Option<u32>| {
+            let mut numbers = hunk.iter().filter_map(of);
+            let first = numbers.next();
+            // With none of its lines in the hunk, a side is where they'd go.
+            let before = || lines[..i].iter().rev().find_map(of).map_or(1, |n| n + 1);
+            (
+                first.unwrap_or_else(before),
+                usize::from(first.is_some()) + numbers.count(),
+            )
+        };
+        let ((old, removed), (new, added)) = (side(|l| l.old), side(|l| l.new));
+        out.push(DiffLine {
+            kind: LineKind::Hunk,
+            old: None,
+            new: None,
+            text: format!("@@ -{old},{removed} +{new},{added} @@"),
+        });
+        out.extend(hunk.iter().cloned());
+        i = end;
+    }
+    out
+}
+
 /// The lines a thread is on and the three above them, from the file's
 /// diff, as GitHub heads a thread in the conversation.
 fn snippet(state: &State, detail: &Detail, comment: &Comment) -> Vec<DiffLine> {
@@ -2159,4 +2225,39 @@ fn diff_line(line: &DiffLine, language: &str) -> impl IntoElement {
                 .whitespace_nowrap()
                 .child(code),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LineKind, unified, unified_with};
+
+    #[test]
+    fn a_diff_shows_the_lines_asked_for_with_its_changes() {
+        let text = |changed: bool| -> String {
+            (1..=60)
+                .map(|n| match n {
+                    40 if changed => "forty\nand more\n".to_string(),
+                    _ => format!("line {n}\n"),
+                })
+                .collect()
+        };
+        let (base, head) = (text(false), text(true));
+        let hunks = |also: &[(u32, u32)]| -> Vec<String> {
+            unified_with(&base, &head, also)
+                .into_iter()
+                .filter(|l| l.kind == LineKind::Hunk)
+                .map(|l| l.text)
+                .collect()
+        };
+        assert_eq!(hunks(&[]), ["@@ -37,7 +37,8 @@"]);
+        // Lines away from the change are a hunk of their own, those by it
+        // join its hunk, and past the end there are none.
+        assert_eq!(hunks(&[(5, 9)]), ["@@ -5,5 +5,5 @@", "@@ -37,7 +37,8 @@"]);
+        assert_eq!(
+            hunks(&[(30, 38), (58, 99)]),
+            ["@@ -30,14 +30,15 @@", "@@ -57,4 +58,4 @@"]
+        );
+        // Asking for what already shows changes nothing.
+        assert_eq!(unified_with(&base, &head, &[(38, 39)]), unified(&base, &head));
+    }
 }

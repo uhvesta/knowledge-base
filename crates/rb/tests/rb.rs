@@ -27,6 +27,7 @@ impl World {
     fn env(&self, command: &mut Command) {
         command
             .env("HOME", self.root.join("home"))
+            .env_remove("XDG_CONFIG_HOME")
             .env("RB_HOME", self.root.join("rb"))
             .env("RB_GITHUB_API", "off")
             .env("GIT_CONFIG_NOSYSTEM", "1")

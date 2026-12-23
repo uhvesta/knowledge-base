@@ -27,7 +27,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 tokio-stream = { version = "0.1", features = ["sync"] }
 tca-rust = { git = "https://github.com/uhvesta/tca-rs", rev = "555fa86" }
 # uh, as a library: go to definition for rb web.
-uhdiff-nav = { git = "https://github.com/uhvesta/uh", rev = "91e63d3" }
+uhdiff-nav = { git = "https://github.com/uhvesta/uh", rev = "d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e" }
 pulldown-cmark = { version = "0.13", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
@@ -48,6 +48,7 @@ serde_yaml_ng = "0.10"
 similar = "2.7"
 tempfile = "3"
 thiserror = "2"
+toml_edit = "0.25"
 ulid = "1"
 
 # Release downloads carry no symbol tables.

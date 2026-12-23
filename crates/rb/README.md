@@ -145,6 +145,9 @@ rb web --ssh devbox           # on devbox, forwarded to localhost:7420 here
 rb web --terminal             # with a shell in the review's folder on the right (⌃`)
 rb web --classic              # the earlier page, built on Monaco
 rb web --full                 # the whole of VS Code with the rb extension, at localhost:7421
+
+rb config                     # rb's settings
+rb config uh-extras off       # turn off what uh adds to rb web
 ```
 
 rb reaches GitHub only through the GitHub CLI, `gh`, on your PATH and signed
@@ -236,6 +239,34 @@ shows the definition as it was. The editor's diff takes the same keys.
 with it off, holding ⌘ or ⌥ over a name offers to turn it on. uh reads only
 the review's checkout, so a name from a library or the standard library,
 like `Duration`, has no definition here, and the peek says so.
+
+**Calls**, beside Files in Files changed's left column and a section of the
+editor's Pull Request sidebar, shows what a file defines and what each
+function calls, from uh, so it needs uh on. **This file** lists the file's
+types, constants, functions and tests in order; open a function to see what
+it calls in the same file, and tick **Changed only** to leave out what the
+review didn't touch. **All files** has every file whose functions changed,
+with what they call in other files too. **Tests** shows tests, hides them or
+shows only them. Click a name to go to its code, and **Back** (⌃-) to return.
+A call into a library, or one that no code names, such as over HTTP, isn't
+in it.
+
+If you'd rather not have what uh adds, turn it off:
+
+```sh
+rb config                     # each setting, and whether it's on
+rb config uh-extras off       # no Calls panel, peek, go to definition or uh button
+rb config calls-panel off     # only the Calls panel goes
+```
+
+Reload rb web to see a change. Both are on until you turn them off, and uh
+itself still starts off. They're kept in `~/.config/rb/config.toml`, which
+you can edit too:
+
+```toml
+uh-extras = true
+calls-panel = false
+```
 
 `rb submit` opens a pull request in rb, not on GitHub: it reviews the branch
 you're on against its base, as `rb local` does, with a title, a Markdown

@@ -90,18 +90,23 @@ pub fn start() {
                     })
                     .detach();
                 }
-                // rb web says whether it was started with --terminal.
+                // rb web says what it was started with, and what `rb
+                // config` leaves on.
                 let settings = workbench.clone();
                 cx.spawn(async move |cx| {
                     let Ok(reply) = request("GET", "/api/settings".into(), None).await else {
                         return;
                     };
-                    let terminal = reply.status == 200
-                        && serde_json::from_slice::<serde_json::Value>(&reply.body)
-                            .ok()
-                            .and_then(|v| v["terminal"].as_bool())
-                            .unwrap_or(false);
-                    settings.update(cx, |w, cx| w.send(Action::AllowTerminal(terminal), cx));
+                    let said = serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap_or_default();
+                    // An rb web from before these settings has them all.
+                    let on = |name: &str, unless: bool| said[name].as_bool().unwrap_or(unless);
+                    let action = Action::Settings {
+                        terminal: on("terminal", false),
+                        uh: on("uh", false),
+                        uh_extras: on("uh_extras", true),
+                        calls_panel: on("calls_panel", true),
+                    };
+                    settings.update(cx, |w, cx| w.send(action, cx));
                 })
                 .detach();
                 cx.new(|cx| gpui_kit::base::Root::new(workbench, window, cx))
