@@ -42,7 +42,7 @@ repository's folder as `folder` (or `review` when you know its number), and
 Without it, write the list as JSON and run:
 
 ```
-rb findings findings.json --as "NAME OF THE REVIEW" --meta '{"session": "SESSION_ID"}'
+rb findings findings.json --as "NAME OF THE REVIEW" --meta session=SESSION_ID
 ```
 
 or pipe it: `... | rb findings --as "NAME OF THE REVIEW"`. `--as` names who

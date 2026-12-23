@@ -347,11 +347,13 @@ pub fn depends_on(review: &Review) -> Vec<(String, u64, String)> {
         .unwrap_or_default();
     for line in description.lines() {
         let line = line.trim().trim_start_matches(['-', '*', '>', ' ']);
-        let lower = line.to_lowercase();
-        let Some(rest) = lower.strip_prefix("depends on") else {
+        let Some(rest) = line
+            .get(..10)
+            .filter(|p| p.eq_ignore_ascii_case("depends on"))
+            .map(|_| &line[10..])
+        else {
             continue;
         };
-        let rest = &line[line.len() - rest.len()..];
         for word in rest
             .split([' ', ',', ';'])
             .map(|w| w.trim_matches([':', '.', '(', ')', '`']))
@@ -403,11 +405,7 @@ fn down(
         .find(|(repo, _, _)| !visited.contains(repo))?;
     visited.push(repo.clone());
     let at = format!("{repo}#{pr}");
-    let mut below = match state
-        .reviews
-        .iter()
-        .position(|r| r.repo.as_deref() == Some(repo.as_str()) && r.pr == Some(pr))
-    {
+    let mut below = match state.reviews.iter().position(|r| r.slug() == repo && r.pr == Some(pr)) {
         Some(j) => {
             let mut p = repo_part(state, j);
             // Only what it waits on: up to that pull request.
@@ -707,6 +705,11 @@ pub fn stack_action(state: &State, i: usize, merge: bool) -> Result<String, Erro
 /// doesn't merge, so nothing merges before what it waits on.
 fn merge_in_order(state: &State, across: &Value) -> Result<String, Error> {
     let upto = across["position"].as_u64().unwrap_or(0) as usize;
+    if upto == 0 {
+        return Err(Error::new(
+            "This review's branch isn't in the stack, so rb can't tell what to merge up to.",
+        ));
+    }
     let mut parts: Vec<(String, Vec<&Value>)> = Vec::new();
     for layer in across["layers"].as_array().into_iter().flatten().take(upto) {
         let repo = layer["repo"].as_str().unwrap_or_default().to_string();
@@ -774,6 +777,31 @@ mod tests {
             title: Some(format!("Change {n}")),
             ..Review::default()
         }
+    }
+
+    #[test]
+    fn depends_on_lines_name_pull_requests_in_other_repositories() {
+        let mut r = review(9, "nine", "main");
+        r.pr = Some(9);
+        crate::context::set_description(
+            &mut r,
+            Some(
+                "İstanbul first.\n- DEPENDS ON acme/api#41, İ and https://github.com/acme/web/pull/3\nDepends onİ x/y#1\nDépends on a/b#2",
+            ),
+        );
+        r.depends_on = vec!["acme/api#41".into()];
+        let found = depends_on(&r);
+        assert_eq!(
+            found
+                .iter()
+                .map(|(repo, n, _)| format!("{repo}#{n}"))
+                .collect::<Vec<_>>(),
+            ["acme/api#41", "acme/web#3", "x/y#1"]
+        );
+        assert_eq!(found[0].2, "linked in rb");
+        assert!(found[1].2.contains("in #9's description"));
+        assert_eq!(parse_ref("acme/api#x"), None);
+        assert_eq!(parse_ref("not a ref"), None);
     }
 
     #[test]
