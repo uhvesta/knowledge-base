@@ -861,6 +861,16 @@ impl Workbench {
             .id("workbench")
             .key_context(WORKBENCH)
             .track_focus(&self.focus)
+            // Copying selected text keeps the empty lines of code in it,
+            // which the window's own copy drops.
+            .on_action(|_: &gpui_kit::base::input::Copy, window: &mut Window, cx: &mut App| {
+                let text = select::copied(&gpui_kit::base::TextSelection::selected_text(window, cx));
+                if text.is_empty() {
+                    cx.propagate();
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            })
             .on_action(cx.listener(Self::on_action::<ShowCommands>(Action::ShowCommands)))
             .on_action(cx.listener(Self::on_action::<ShowFiles>(Action::ShowFiles)))
             .on_action(cx.listener(Self::on_action::<ShowReviews>(Action::ShowReviews)))

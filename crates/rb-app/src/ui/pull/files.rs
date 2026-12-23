@@ -1869,7 +1869,8 @@ fn split_row(
 }
 
 /// A line's code, to select and copy without its number or marker. An
-/// empty line keeps a space, so it keeps its height.
+/// empty line holds a character that takes no room, so it keeps its height
+/// and its place when copied.
 fn code_text(
     i: usize,
     text: &str,
@@ -1877,7 +1878,7 @@ fn code_text(
     after: u64,
 ) -> gpui_kit::base::SelectableText {
     let shown = if text.is_empty() {
-        " ".to_string()
+        crate::ui::select::BLANK.to_string()
     } else {
         text.to_string()
     };

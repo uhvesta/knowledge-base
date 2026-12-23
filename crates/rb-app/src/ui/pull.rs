@@ -2070,7 +2070,7 @@ fn diff_line(line: &DiffLine, language: &str) -> impl IntoElement {
             "code",
             n,
             if line.text.is_empty() {
-                " ".to_string()
+                crate::ui::select::BLANK.to_string()
             } else {
                 line.text.clone()
             },

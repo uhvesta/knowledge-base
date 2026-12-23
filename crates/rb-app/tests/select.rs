@@ -266,6 +266,20 @@ fn selecting_and_copying_text() {
     assert!(text.contains("\n        copy(&change, to)?;\n"), "{text:?}");
     assert!(screen.state(|s| s.composer.is_none()), "a drag starts no comment");
 
+    // An empty line keeps its place when copied.
+    let from = screen.bounds(None, "line-src/sync.rs-head-3");
+    let to = screen.bounds(None, "line-src/sync.rs-head-5");
+    screen.drag(
+        point(from.left() + px(124.), from.center().y),
+        point(to.right() - px(4.), to.center().y),
+    );
+    screen.act(|window, cx| window.press("ctrl-c", cx));
+    let copied = screen.cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(
+        copied.as_deref(),
+        Some("use crate::retry::retry;\n\n/// Copies what changed, trying each copy again when it fails.")
+    );
+
     // Split: a drag down the old side stays on it.
     screen.act(|window, cx| window.click("sticky-diff-split", cx));
     screen.settle();

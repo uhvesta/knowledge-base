@@ -66,3 +66,13 @@ pub fn styled(
         .highlights(highlights)
         .document_order(next())
 }
+
+/// What an empty line of code holds: a character that takes no room, so
+/// the line keeps its height and, unlike a space, its place in a copy. The
+/// window's selection drops a piece whose text is blank.
+pub const BLANK: &str = "\u{200B}";
+
+/// The selection as it's copied: empty lines empty again.
+pub fn copied(text: &str) -> String {
+    text.replace(BLANK, "").trim().to_string()
+}
