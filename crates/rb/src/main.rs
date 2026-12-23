@@ -5,6 +5,7 @@
 //! checkout knows which files changed since its base; the VS Code and
 //! Neovim plugins colour those files in the editor's own file tree.
 
+mod annotations;
 mod comments;
 mod context;
 mod conversations;
@@ -283,6 +284,53 @@ enum Command {
         /// accept it or answer it.
         #[arg(long)]
         self_review: bool,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// List every hunk of a review, with the lines each side covers and the
+    /// annotation on it, or that it still needs one, as `rb annotate`
+    /// writes them.
+    Hunks {
+        /// Only hunks with a side still missing an annotation.
+        #[arg(long)]
+        missing: bool,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// Note what one side of a hunk does and why: its added lines, or with
+    /// --base its removed ones. Annotations are for reading the change:
+    /// nobody answers them, `rb pull` leaves them out and they're never
+    /// posted. A new one on the same lines replaces the old.
+    Annotate {
+        /// The file and lines, as path:line or path:first-last.
+        #[arg(value_name = "FILE:LINES")]
+        at: String,
+        /// What's true once this part of the change is in.
+        #[arg(long, required = true)]
+        what: String,
+        /// Why, from what the change records; leave it out when nothing does.
+        #[arg(long)]
+        why: Option<String>,
+        /// Where the why comes from, such as the description or a commit.
+        #[arg(long)]
+        source: Option<String>,
+        /// The lines are the removed ones, numbered as in the base.
+        #[arg(long)]
+        base: bool,
+        /// Who it's from; git's user.name by default.
+        #[arg(long = "as", value_name = "NAME")]
+        author: Option<String>,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// List a review's annotations, or take them off.
+    Annotations {
+        /// Take these off, by id.
+        #[arg(long, value_name = "ID", num_args = 1.., conflicts_with = "clear")]
+        remove: Vec<u64>,
+        /// Take them all off.
+        #[arg(long)]
+        clear: bool,
         #[arg(long, value_name = "REVIEW")]
         r#in: Option<String>,
     },
@@ -580,6 +628,15 @@ enum Command {
         /// way is taken out, and later installs keep it. mcp by default.
         #[arg(long, value_name = "MODE")]
         mode: Option<agent_setup::Mode>,
+        /// The helper agent the rb-annotate skill hands hunk annotations
+        /// to when the person names none, such as one of your own. rb
+        /// writes rb-annotator, a cheap one, and uses it by default.
+        #[arg(long, value_name = "AGENT")]
+        annotator: Option<String>,
+        /// The model rb-annotator runs on, in place of each agent's cheap
+        /// default (Haiku in Claude Code, low reasoning effort in Codex).
+        #[arg(long, value_name = "MODEL")]
+        annotator_model: Option<String>,
     },
     /// Use rb from another computer against the reviews on your main one:
     /// `rb remote set URL --token -` points this computer at the host, whose
@@ -665,11 +722,15 @@ fn run(cli: Cli) -> Result<(), Error> {
             editors,
             vsix,
             mode,
+            annotator,
+            annotator_model,
         } => {
             let options = install::Options {
                 editors: editors.clone(),
                 vsix: vsix.clone(),
                 mode: *mode,
+                annotator: annotator.clone(),
+                annotator_model: annotator_model.clone(),
             };
             return report(cli.json, install::install(parts, &options)?);
         }
@@ -678,6 +739,8 @@ fn run(cli: Cli) -> Result<(), Error> {
                 editors: editors.clone(),
                 vsix: None,
                 mode: None,
+                annotator: None,
+                annotator_model: None,
             };
             return report(cli.json, install::uninstall(parts, &options)?);
         }
@@ -730,6 +793,27 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
         branch,
     } = io;
     let store = Store::open()?;
+    // Commands that change the state quickly hold it from load to save, so
+    // agents running them side by side keep each other's work.
+    let quick = matches!(
+        command,
+        Command::Annotate { .. }
+            | Command::Annotations { .. }
+            | Command::Comment { .. }
+            | Command::Reply { .. }
+            | Command::Resolve { .. }
+            | Command::Ack { .. }
+            | Command::Accept { .. }
+            | Command::Dismiss { .. }
+            | Command::Context { .. }
+            | Command::Tag { .. }
+            | Command::Untag { .. }
+            | Command::Kind { .. }
+            | Command::Archive { .. }
+            | Command::Close { .. }
+            | Command::Clear { .. }
+    );
+    let _locked = quick.then(|| store.lock()).transpose()?;
     let mut state = store.load()?;
     let mut say = |text: String| {
         let _ = writeln!(out, "{text}");
@@ -1049,6 +1133,78 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             drop(say);
             out.write_all(&bytes).map_err(|e| Error::new(e.to_string()))?;
         }
+        Command::Hunks { missing, r#in } => {
+            let i = pick(&state, r#in.as_deref(), &here)?;
+            let listed = annotations::list(&state.reviews[i], missing)?;
+            if json {
+                say(pretty(&listed));
+            } else {
+                say(annotations::hunks_text(&listed).trim_end().to_string());
+            }
+        }
+        Command::Annotate {
+            at,
+            what,
+            why,
+            source,
+            base,
+            author,
+            r#in,
+        } => {
+            let (path, from, line) = lines_at(&at)?;
+            let i = match r#in.as_deref() {
+                Some(name) => state.find(name)?,
+                None => pick_for(&state, &path, &here)?,
+            };
+            let author = author.unwrap_or_else(|| comments::default_author(&state.reviews[i]));
+            let (id, replaced) = annotations::add(
+                &mut state,
+                i,
+                annotations::New {
+                    path,
+                    side: if base { store::Side::Base } else { store::Side::Head },
+                    from: from.unwrap_or(line),
+                    line,
+                    what,
+                    why: why.unwrap_or_default(),
+                    source,
+                    author,
+                    meta: meta.clone(),
+                },
+            )?;
+            store.save(&state)?;
+            if json {
+                say(pretty(&json!({ "id": id, "replaced": replaced })));
+            } else if replaced.is_empty() {
+                say(format!("Annotation #{id} added."));
+            } else {
+                say(format!(
+                    "Annotation #{id} added in place of #{}.",
+                    replaced.iter().map(u64::to_string).collect::<Vec<_>>().join(", #")
+                ));
+            }
+        }
+        Command::Annotations { remove, clear, r#in } => {
+            let i = pick(&state, r#in.as_deref(), &here)?;
+            if clear || !remove.is_empty() {
+                let removed = annotations::remove(&mut state, i, (!clear).then_some(remove.as_slice()));
+                store.save(&state)?;
+                if json {
+                    say(pretty(&json!({ "removed": removed })));
+                } else {
+                    say(format!(
+                        "Took {removed} annotation{} off.",
+                        if removed == 1 { "" } else { "s" }
+                    ));
+                }
+            } else if json {
+                say(pretty(
+                    &json!({ "review": state.reviews[i].name, "annotations": state.reviews[i].annotations }),
+                ));
+            } else {
+                say(annotations::text(&state.reviews[i]).trim_end().to_string());
+            }
+        }
         Command::Comment {
             at,
             text,
@@ -1057,20 +1213,7 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             self_review,
             r#in,
         } => {
-            let (path, from, line) = at
-                .rsplit_once(':')
-                .and_then(|(p, l)| {
-                    let (from, line) = match l.split_once('-') {
-                        Some((a, b)) => (Some(a.trim().parse::<u32>().ok()?), b.trim().parse::<u32>().ok()?),
-                        None => (None, l.parse::<u32>().ok()?),
-                    };
-                    Some((p.to_string(), from, line))
-                })
-                .ok_or_else(|| {
-                    Error::new(format!(
-                        "{at} isn't a file and line, like src/main.rs:12, or lines, like src/main.rs:12-18."
-                    ))
-                })?;
+            let (path, from, line) = lines_at(&at)?;
             let i = match r#in.as_deref() {
                 Some(name) => state.find(name)?,
                 None => pick_for(&state, &path, &here)?,
@@ -1709,6 +1852,23 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
         }
     }
     Ok(())
+}
+
+/// A file and line, as src/main.rs:12, or lines, as src/main.rs:12-18.
+fn lines_at(at: &str) -> Result<(String, Option<u32>, u32), Error> {
+    at.rsplit_once(':')
+        .and_then(|(p, l)| {
+            let (from, line) = match l.split_once('-') {
+                Some((a, b)) => (Some(a.trim().parse::<u32>().ok()?), b.trim().parse::<u32>().ok()?),
+                None => (None, l.parse::<u32>().ok()?),
+            };
+            Some((p.to_string(), from, line))
+        })
+        .ok_or_else(|| {
+            Error::new(format!(
+                "{at} isn't a file and line, like src/main.rs:12, or lines, like src/main.rs:12-18."
+            ))
+        })
 }
 
 /// What `rb install` did, a line each; fails when nothing it was asked

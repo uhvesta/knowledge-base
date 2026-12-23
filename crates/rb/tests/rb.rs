@@ -409,7 +409,7 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         .collect();
     assert_eq!(answers.len(), 11, "the notification gets no answer");
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "rb");
-    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 23);
     let checked = &answers[2]["result"]["structuredContent"];
     // A pull request checked out gets rb's own number, and a link to it.
     assert_eq!(checked["review"]["number"], 1);
@@ -1004,4 +1004,79 @@ fn external_reviews_are_tagged_stacked_posted_closed_and_archived_through_gh() {
     let missing = world.root.join("bin/no-gh-here");
     let (worked, said) = world.rb_gh(&missing, &anywhere, &["close", "2"]);
     assert!(!worked && said.contains("gh isn't on PATH"), "{said}");
+}
+
+#[test]
+fn annotations_cover_every_hunk_and_stay_out_of_the_comments() {
+    let world = World::new();
+    let origin = world.origin();
+    let mine = world.root.join("mine");
+    world.git(
+        &world.root,
+        &["clone", "-q", origin.to_str().unwrap(), mine.to_str().unwrap()],
+    );
+    // A changed line, a deleted file, and lines only taken out.
+    world.write(mine.join("change.txt"), "after\n");
+    std::fs::remove_file(mine.join("gone.txt")).unwrap();
+    let long = "a line that makes the file long enough to be seen as renamed\n".repeat(6);
+    world.write(mine.join("old/name.txt"), &long);
+    world.rb(&mine, &["local"]);
+
+    let listed: Value = serde_json::from_str(&world.rb(&mine, &["hunks", "--json"])).unwrap();
+    assert_eq!(listed["counts"]["hunks"], 3, "{listed:#}");
+    assert_eq!(listed["counts"]["sides"], 4, "change.txt has two sides, the others one");
+    assert_eq!(listed["annotator"]["agent"], "rb-annotator");
+    // Helpers write side by side, and none loses another's note.
+    let mut calls = Vec::new();
+    for hunk in listed["hunks"].as_array().unwrap() {
+        let path = hunk["path"].as_str().unwrap();
+        for (side, base) in [("removed", true), ("added", false)] {
+            let span = &hunk[side];
+            if span.is_null() {
+                continue;
+            }
+            let mut args = vec![
+                "annotate".to_string(),
+                format!("{path}:{}-{}", span["from"], span["to"]),
+                "--what".into(),
+                "Something is true now.".into(),
+            ];
+            if base {
+                args.push("--base".into());
+            }
+            if path == "change.txt" {
+                args.extend(["--why", "The description says so.", "--source", "the description"].map(String::from));
+            }
+            calls.push(args);
+        }
+    }
+    std::thread::scope(|s| {
+        for args in &calls {
+            let (world, mine) = (&world, &mine);
+            s.spawn(move || world.rb(mine, &args.iter().map(String::as_str).collect::<Vec<_>>()));
+        }
+    });
+    let left: Value = serde_json::from_str(&world.rb(&mine, &["hunks", "--missing", "--json"])).unwrap();
+    assert_eq!(left["counts"]["missing"], 0);
+    assert_eq!(left["hunks"], json!([]));
+
+    // A note on lines no hunk has is refused, and one on the same lines
+    // takes the old one's place.
+    let refused = world.rb_fails(&mine, &["annotate", "keep.txt:1", "--what", "x"]);
+    assert!(refused.contains("No hunk in keep.txt"), "{refused}");
+    let again = world.rb(&mine, &["annotate", "change.txt:1", "--what", "It says after."]);
+    assert!(again.contains("in place of"), "{again}");
+    let text = world.rb(&mine, &["annotations"]);
+    assert_eq!(text.matches("\n#").count() + 1, 4, "{text}");
+    assert!(text.contains("Why: not recorded"), "{text}");
+    assert!(text.contains("Why: The description says so."), "{text}");
+
+    // They aren't comments.
+    assert_eq!(world.rb(&mine, &["pull"]), "mine has no open review comments.\n");
+    assert_eq!(world.rb(&mine, &["comments"]), "mine has no open comments.\n");
+
+    assert_eq!(
+        world.rb(&mine, &["annotations", "--clear"]),
+        "Took 4 annotations off.\n"
+    );
 }

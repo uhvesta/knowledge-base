@@ -522,6 +522,7 @@ pub fn local(state: &mut State, dir: &Path, base: Option<String>, show_deleted: 
                 archived: state.reviews[i].archived,
                 closed: state.reviews[i].closed.take(),
                 stack: state.reviews[i].stack.take(),
+                annotations: std::mem::take(&mut state.reviews[i].annotations),
                 ..review
             };
             i

@@ -363,6 +363,152 @@ pub fn remove_skill_unless(name: &str, keep: Option<&str>) -> Vec<Step> {
         .collect()
 }
 
+/// A helper agent the main agent hands work to, written in each agent's
+/// own format: Claude Code's `~/.claude/agents/<name>.md`, Codex's
+/// `~/.codex/agents/<name>.toml` and Copilot CLI's
+/// `~/.copilot/agents/<name>.agent.md`.
+#[derive(Debug, Clone)]
+pub struct Subagent {
+    pub name: String,
+    /// When the main agent should hand it work.
+    pub description: String,
+    /// What it's told, in Markdown.
+    pub instructions: String,
+    /// The model for every agent, when the person named one.
+    pub model: Option<String>,
+    /// Claude Code's model when none was named, such as haiku.
+    pub claude_model: Option<String>,
+    /// Codex's reasoning effort, such as low.
+    pub codex_effort: Option<String>,
+}
+
+impl Subagent {
+    fn claude(&self) -> String {
+        let mut out = format!("---\nname: {}\ndescription: {}\n", self.name, yaml(&self.description));
+        if let Some(model) = self.model.as_ref().or(self.claude_model.as_ref()) {
+            out.push_str(&format!("model: {}\n", yaml(model)));
+        }
+        out.push_str("---\n\n");
+        out.push_str(self.instructions.trim());
+        out.push('\n');
+        out
+    }
+
+    fn codex(&self) -> String {
+        let mut out = format!(
+            "name = {}\ndescription = {}\n",
+            toml_string(&self.name),
+            toml_string(&self.description)
+        );
+        if let Some(model) = &self.model {
+            out.push_str(&format!("model = {}\n", toml_string(model)));
+        }
+        if let Some(effort) = &self.codex_effort {
+            out.push_str(&format!("model_reasoning_effort = {}\n", toml_string(effort)));
+        }
+        out.push_str(&format!(
+            "developer_instructions = {}\n",
+            toml_string(self.instructions.trim())
+        ));
+        out
+    }
+
+    fn copilot(&self) -> String {
+        let mut out = format!("---\nname: {}\ndescription: {}\n", self.name, yaml(&self.description));
+        if let Some(model) = &self.model {
+            out.push_str(&format!("model: {}\n", yaml(model)));
+        }
+        out.push_str("---\n\n");
+        out.push_str(self.instructions.trim());
+        out.push('\n');
+        out
+    }
+}
+
+/// A YAML scalar, quoted so any text reads back as itself.
+fn yaml(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_default()
+}
+
+/// A TOML basic string: JSON's escapes are TOML's.
+fn toml_string(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_default()
+}
+
+/// Each agent here that takes helper agents, the file its definition goes
+/// in and what's written there.
+fn subagent_files(agent: &Subagent) -> Vec<(Agent, PathBuf, String)> {
+    let Some(home) = home() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if found("claude") || home.join(".claude").is_dir() {
+        out.push((
+            Agent::Claude,
+            home.join(".claude/agents").join(format!("{}.md", agent.name)),
+            agent.claude(),
+        ));
+    }
+    if found("codex") || home.join(".codex").is_dir() {
+        out.push((
+            Agent::Codex,
+            home.join(".codex/agents").join(format!("{}.toml", agent.name)),
+            agent.codex(),
+        ));
+    }
+    if found("copilot") || home.join(".copilot").is_dir() {
+        out.push((
+            Agent::Copilot,
+            home.join(".copilot/agents").join(format!("{}.agent.md", agent.name)),
+            agent.copilot(),
+        ));
+    }
+    out
+}
+
+/// Writes the helper agent for every agent here that takes them.
+pub fn add_subagent(agent: &Subagent) -> Vec<Step> {
+    subagent_files(agent)
+        .into_iter()
+        .map(|(who, file, text)| {
+            let written = std::fs::create_dir_all(file.parent().expect("a file has a folder"))
+                .and_then(|()| std::fs::write(&file, text));
+            match written {
+                Ok(()) => step(
+                    who,
+                    Outcome::Done,
+                    format!("Added the {} helper agent to {who}, in {}.", agent.name, file.display()),
+                ),
+                Err(e) => step(who, Outcome::Failed, format!("Couldn't write {}: {e}", file.display())),
+            }
+        })
+        .collect()
+}
+
+/// Takes the helper agent out of every agent that has it.
+pub fn remove_subagent(name: &str) -> Vec<Step> {
+    let probe = Subagent {
+        name: name.to_string(),
+        description: String::new(),
+        instructions: String::new(),
+        model: None,
+        claude_model: None,
+        codex_effort: None,
+    };
+    subagent_files(&probe)
+        .into_iter()
+        .filter(|(_, file, _)| file.exists())
+        .map(|(who, file, _)| match std::fs::remove_file(&file) {
+            Ok(()) => step(
+                who,
+                Outcome::Done,
+                format!("Took the {name} helper agent out of {who}."),
+            ),
+            Err(e) => step(who, Outcome::Failed, format!("Couldn't remove {}: {e}", file.display())),
+        })
+        .collect()
+}
+
 /// Each agent here and the folder it reads personal skills from.
 fn skill_dirs() -> Vec<(Agent, PathBuf)> {
     let Some(home) = home() else {

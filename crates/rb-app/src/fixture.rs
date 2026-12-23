@@ -213,6 +213,22 @@ impl Fake {
                           "comments": 0, "replies": 1, "resolved": 1 },
                     ],
                     "files": files, "tree": tree, "context": review.context,
+                    "annotations": [
+                        { "id": 1, "path": "src/lib.rs", "side": "base", "from": 2, "line": 2, "author": "rb-annotator",
+                          "what": "The crate no longer has the old module.",
+                          "why": "Nobody calls it.", "source": "the description" },
+                        { "id": 2, "path": "src/lib.rs", "side": "head", "from": 1, "line": 1, "author": "rb-annotator",
+                          "what": "The crate has a retry module." },
+                        { "id": 3, "path": "src/old.rs", "side": "base", "from": 1, "line": 2, "author": "rb-annotator",
+                          "what": "old() is gone, with its file.",
+                          "why": "Nobody calls it.", "source": "the description" },
+                        { "id": 4, "path": "src/sync.rs", "side": "base", "from": 3, "line": 7, "author": "rb-annotator",
+                          "what": "A failed copy no longer ends the sync on its first try." },
+                        { "id": 5, "path": "src/sync.rs", "side": "head", "from": 3, "line": 9, "author": "rb-annotator",
+                          "what": "Each copy is tried up to three times, 200 ms apart, before the sync gives up.",
+                          "why": "Copies over a flaky network drive fail now and then; the nightly sync failed twice last week on one file each time.",
+                          "source": "the description and the note Why" },
+                    ],
                     "comments": review.comments.iter().map(|c| {
                         let mut c = c.clone();
                         c["new"] = json!(fresh(&c));

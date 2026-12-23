@@ -121,6 +121,9 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
             ("nvim".into(), "skipped".into()),
             ("mcp".into(), "done".into()),
             ("mcp".into(), "done".into()),
+            // The hunk-annotation skill, and its cheap helper agent.
+            ("skills".into(), "done".into()),
+            ("skills".into(), "done".into()),
         ]
     );
     // Copilot in VS Code reads its MCP servers from VS Code's mcp.json.
@@ -136,6 +139,35 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
     assert!(claude.contains("mcp add --scope user rb -- "), "{claude}");
     assert!(claude.trim_end().ends_with(" mcp"), "{claude}");
     assert!(!machine.plugin().exists());
+    let annotate = machine.root.join("home/.claude/skills/rb-annotate/SKILL.md");
+    assert!(
+        std::fs::read_to_string(&annotate)
+            .unwrap()
+            .starts_with("---\nname: rb-annotate\n")
+    );
+    let helper = machine.root.join("home/.claude/agents/rb-annotator.md");
+    let text = std::fs::read_to_string(&helper).unwrap();
+    assert!(text.starts_with("---\nname: rb-annotator\n"), "{text}");
+    assert!(text.contains("\nmodel: \"haiku\"\n"), "{text}");
+
+    // A default picked at install is kept, and the helper runs on it.
+    let (ok, out) = machine.rb(&[
+        "install",
+        "mcp",
+        "--annotator",
+        "my-reviewer",
+        "--annotator-model",
+        "sonnet",
+    ]);
+    assert!(ok, "{out}");
+    assert!(out.contains("Hunk annotations go to my-reviewer, on sonnet"), "{out}");
+    assert!(
+        std::fs::read_to_string(&helper)
+            .unwrap()
+            .contains("\nmodel: \"sonnet\"\n")
+    );
+    let kept = machine.json("config/rb/annotator.json");
+    assert_eq!(kept["agent"], "my-reviewer", "{kept}");
 
     // Named, Neovim's plugin goes in whether or not nvim is on PATH, and
     // matches the one in the repository.
@@ -179,6 +211,9 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
             ("nvim".into(), "skipped".into()),
             ("mcp".into(), "done".into()),
             ("mcp".into(), "done".into()),
+            // The hunk-annotation skill, and its cheap helper agent.
+            ("skills".into(), "done".into()),
+            ("skills".into(), "done".into()),
         ]
     );
 
@@ -192,6 +227,7 @@ fn rb_install_sets_up_each_editor_and_agent_it_finds_and_uninstall_takes_them_ou
     assert!(machine.log("claude").ends_with("mcp remove --scope user rb\n"));
     assert!(machine.json("vscode/Code/User/mcp.json")["servers"]["rb"].is_null());
     assert!(!machine.plugin().exists());
+    assert!(!annotate.exists() && !helper.exists());
 }
 
 #[test]
@@ -225,6 +261,11 @@ fn rb_install_reaches_copilot_and_antigravity_and_switches_between_mcp_and_skill
     assert_eq!(json["mcpServers"]["other"]["command"], "x", "{json}");
     assert_eq!(machine.json(antigravity)["mcpServers"]["rb"]["args"][0], "mcp");
     assert!(skills.iter().all(|f| !machine.root.join(f).exists()));
+    let helper = std::fs::read_to_string(machine.root.join("home/.copilot/agents/rb-annotator.agent.md")).unwrap();
+    assert!(
+        helper.starts_with("---\nname: rb-annotator\n") && !helper.contains("model:"),
+        "{helper}"
+    );
 
     // Skills mode: the skill goes in, every MCP entry comes out, and later
     // installs keep to it.

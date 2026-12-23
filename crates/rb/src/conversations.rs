@@ -205,12 +205,12 @@ struct Hunks {
 }
 
 #[derive(Debug, Clone, Default)]
-struct Hunk {
-    header: String,
+pub(crate) struct Hunk {
+    pub(crate) header: String,
     old_start: u32,
     new_start: u32,
     /// Each line: ' ', '+' or '-', its old and new numbers, and its text.
-    lines: Vec<(char, Option<u32>, Option<u32>, String)>,
+    pub(crate) lines: Vec<(char, Option<u32>, Option<u32>, String)>,
 }
 
 impl Hunks {
@@ -308,7 +308,7 @@ fn read_hunks(review: &Review, path: &str, context: u32) -> Vec<Hunk> {
     parse_hunks(&text)
 }
 
-fn parse_hunks(text: &str) -> Vec<Hunk> {
+pub(crate) fn parse_hunks(text: &str) -> Vec<Hunk> {
     let mut out: Vec<Hunk> = Vec::new();
     let (mut old, mut new) = (0u32, 0u32);
     for line in text.lines() {

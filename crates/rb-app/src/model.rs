@@ -564,6 +564,8 @@ pub struct DiffOptions {
     pub changes_only: bool,
     /// Lines that differ only in spaces and tabs count as the same.
     pub hide_whitespace: bool,
+    /// Leave the notes on what each hunk does and why out of Files changed.
+    pub hide_annotations: bool,
 }
 
 impl State {

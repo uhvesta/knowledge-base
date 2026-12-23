@@ -517,6 +517,28 @@ fn screens() {
         "/acme/sync/pull/7/files#src/sync.rs"
     );
     screen.shoot(&mut snapshots, "pull-files-sync");
+    // An agent's notes on what each hunk does and why sit under the lines
+    // they're on, and the toolbar hides them.
+    screen.act(|window, _| {
+        let note = window.find("annotation-5").bounds();
+        let line = window.find("line-src/sync.rs-head-9").bounds();
+        assert!(
+            note.top() >= line.bottom(),
+            "the note is under its last line: {note:?} {line:?}"
+        );
+        assert!(
+            window.try_find("annotation-4").is_some(),
+            "the removed side has its own"
+        );
+    });
+    screen.shoot(&mut snapshots, "pull-files-annotations");
+    screen.act(|window, cx| window.click("sticky-annotations-toggle", cx));
+    screen.settle();
+    assert!(screen.state(|s| s.diff.hide_annotations));
+    screen.act(|window, _| assert!(window.try_find("annotation-5").is_none(), "hidden"));
+    screen.act(|window, cx| window.click("sticky-annotations-toggle", cx));
+    screen.settle();
+    assert!(screen.state(|s| !s.diff.hide_annotations));
     // Split shows the old file beside the new, threads under their lines.
     screen.act(|window, cx| window.click("sticky-diff-split", cx));
     screen.settle();

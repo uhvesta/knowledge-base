@@ -128,6 +128,9 @@ pub fn routed(command: &Command) -> bool {
             | Command::Clear { .. }
             | Command::Base { .. }
             | Command::Comment { .. }
+            | Command::Hunks { .. }
+            | Command::Annotate { .. }
+            | Command::Annotations { .. }
             | Command::Review { .. }
             | Command::Accept { .. }
             | Command::Dismiss { .. }

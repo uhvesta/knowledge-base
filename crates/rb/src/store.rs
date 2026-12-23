@@ -107,6 +107,39 @@ pub struct Review {
     /// GitHub last said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack: Option<Stack>,
+    /// Notes on what each hunk does and why, for reading the change. They
+    /// aren't comments: nobody answers them, `rb pull` leaves them out and
+    /// they're never posted to GitHub.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<Annotation>,
+}
+
+/// A note on a hunk's removed lines or its added lines: what is true once
+/// the change is in, and why it was made.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Annotation {
+    pub id: u64,
+    /// The file, relative to the checkout.
+    pub path: String,
+    /// The removed lines are on the base, the added lines on the head.
+    #[serde(default, skip_serializing_if = "Side::is_head")]
+    pub side: Side,
+    /// The lines it's on, counted from 1, first to last.
+    pub from: u32,
+    pub line: u32,
+    /// What it does: the outcome, in a sentence or two.
+    pub what: String,
+    /// Why, from what the change records. Empty when nothing records it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// Where the why comes from: the description, a commit, a note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub author: String,
+    /// Seconds since 1970.
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Meta>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -370,6 +403,9 @@ pub struct Store {
     pub home: PathBuf,
 }
 
+/// The state held by [`Store::lock`].
+pub struct Lock(#[allow(dead_code)] std::fs::File);
+
 impl Store {
     /// `$RB_HOME`, or `~/.rb`.
     pub fn open() -> Result<Store, Error> {
@@ -412,6 +448,23 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
             Err(e) => Err(Error::new(format!("Couldn't read {}: {e}", self.file().display()))),
         }
+    }
+
+    /// Holds the state for one change, from load to save, so two rb
+    /// processes changing it at once, such as agents annotating side by
+    /// side, don't lose each other's work. Let go when dropped.
+    pub fn lock(&self) -> Result<Lock, Error> {
+        std::fs::create_dir_all(&self.home)
+            .map_err(|e| Error::new(format!("Couldn't make {}: {e}", self.home.display())))?;
+        let file = self.home.join("state.lock");
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&file)
+            .and_then(|f| f.lock().map(|()| f))
+            .map_err(|e| Error::new(format!("Couldn't lock {}: {e}", file.display())))?;
+        Ok(Lock(held))
     }
 
     /// Writes the state whole, through a temporary file, so an editor that

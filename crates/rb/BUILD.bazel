@@ -28,6 +28,8 @@ rust_binary(
     # page `rb web` serves, built by crates/rb/web/build.mjs.
     compile_data = [
         "skill/SKILL.md",
+        "skill/annotate/SKILL.md",
+        "skill/annotator.md",
         "//:embedded",
         "//editors/nvim:plugin",
     ] + glob(["web/dist/**"]) + NEXT,
@@ -59,6 +61,8 @@ rust_test_suite(
     aliases = aliases(),
     compile_data = [
         "skill/SKILL.md",
+        "skill/annotate/SKILL.md",
+        "skill/annotator.md",
         "//:embedded",
         "tests/fixtures/fake-ssh",
         "//editors/nvim:plugin",

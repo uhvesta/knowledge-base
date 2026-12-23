@@ -123,6 +123,9 @@ rb reply 3 Fixed in the next commit.
 rb ack 3                      # mark a thread read; it's new again when someone else answers
 rb resolve 3                  # and --undo to open it again
 rb pull                       # the open comments as one prompt for an agent
+rb hunks --missing            # every hunk still without a note on what it does and why
+rb annotate src/sync.rs:3-9 --what "Each copy is tried three times." --why "Copies over the drive fail now and then." --source "the description"
+rb annotations                # the notes; --clear takes them off
 
 rb web                        # the viewer, at http://127.0.0.1:7420
 rb web src/lib.rs             # the viewer, at that file of its review
@@ -225,6 +228,23 @@ once you've read the replies.
 For an agent without rb, copy the same prompt and paste it in: **Copy
 comments as prompt** at the top of rb web, **Review: Copy Comments as
 Prompt** in VS Code, `:Rb pull` in Neovim, or `rb pull | pbcopy`.
+
+### What each hunk does, and why
+
+Ask your agent to annotate the change and the rb-annotate skill has it put
+a note on every hunk: one on its removed lines and one on its added lines,
+each saying what is true once that part is in and why, taken only from what
+the change records (its description, commit messages and attached notes).
+When nothing records the why, the note says so. The agent hands the writing
+to a cheap helper: one you name when you ask, else the default you set with
+`rb install --annotator NAME` (and `--annotator-model MODEL`), else
+`rb-annotator`, which `rb install` writes for Claude Code (on Haiku), Codex
+(low reasoning effort) and Copilot CLI. It then checks with `rb hunks
+--missing` (or the `list_hunks` tool) that no side is left.
+
+Notes aren't comments: nobody answers them, `rb pull` leaves them out and
+they're never posted to GitHub. Files changed shows them under their lines,
+quieter than a thread, and **Notes** in its toolbar hides them.
 
 ## rb web
 

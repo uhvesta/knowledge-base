@@ -57,10 +57,19 @@ pub struct Options {
     /// How agents use rb. Named, it's kept for later installs, and the
     /// other way is taken out.
     pub mode: Option<agent_setup::Mode>,
+    /// The helper agent that writes hunk annotations, when the person
+    /// named their own; kept for later.
+    pub annotator: Option<String>,
+    /// The model rb-annotator runs on, in place of each agent's cheap one.
+    pub annotator_model: Option<String>,
 }
 
 /// The skill agents get in skills mode.
 const SKILL: &str = include_str!("../skill/SKILL.md");
+/// The skill that annotates every hunk with what and why, in either mode.
+const ANNOTATE_SKILL: &str = include_str!("../skill/annotate/SKILL.md");
+/// What the helper agent that writes the annotations is told.
+const ANNOTATOR: &str = include_str!("../skill/annotator.md");
 /// The step-by-step guide to remote mode, which kb installs too.
 const REMOTE_SKILL: &str = include_str!("../../../skills/remote-setup/SKILL.md");
 /// The file kb leaves in a skill folder it installed.
@@ -120,6 +129,7 @@ pub fn install(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> {
         agent_setup::remember("rb", mode);
     }
     let mut steps = Vec::new();
+    let agents_too = parts.iter().any(|p| matches!(p, Part::Mcp | Part::Skills));
     // One part failing doesn't stop the others.
     for part in parts {
         let done = match part {
@@ -140,7 +150,51 @@ pub fn install(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> {
     for part in remove {
         steps.extend(take_out(part));
     }
+    if agents_too {
+        steps.extend(annotator(options));
+    }
     Ok(steps)
+}
+
+/// The annotate skill and the cheap helper agent it hands the writing to,
+/// with the default the person picked.
+fn annotator(options: &Options) -> Vec<Step> {
+    let mut steps = agents(Part::Skills, agent_setup::add_skill("rb-annotate", ANNOTATE_SKILL));
+    let kept = crate::annotations::settings();
+    let model = options
+        .annotator_model
+        .clone()
+        .or_else(|| kept.get("model").and_then(|m| m.as_str()).map(String::from));
+    steps.extend(agents(
+        Part::Skills,
+        agent_setup::add_subagent(&agent_setup::Subagent {
+            name: crate::annotations::DEFAULT_AGENT.into(),
+            description: "Writes rb's hunk annotations: what each part of a review's change does and why, from what the change records. Hand it batches of hunks from list_hunks.".into(),
+            instructions: ANNOTATOR.into(),
+            model: model.clone(),
+            claude_model: Some("haiku".into()),
+            codex_effort: Some("low".into()),
+        }),
+    ));
+    if options.annotator.is_some() || options.annotator_model.is_some() {
+        let done = crate::annotations::remember(options.annotator.as_deref(), options.annotator_model.as_deref());
+        let agent = options
+            .annotator
+            .as_deref()
+            .unwrap_or(crate::annotations::DEFAULT_AGENT);
+        steps.push(Step {
+            part: Part::Skills,
+            outcome: did(done.is_ok()),
+            what: match done {
+                Ok(()) => match &model {
+                    Some(model) => format!("Hunk annotations go to {agent}, on {model}, unless you name another."),
+                    None => format!("Hunk annotations go to {agent} unless you name another."),
+                },
+                Err(e) => e.to_string(),
+            },
+        });
+    }
+    steps
 }
 
 /// The agents' steps as rb's.
@@ -182,7 +236,7 @@ pub fn uninstall(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> 
         parts.to_vec()
     };
     let mut steps = Vec::new();
-    for part in parts {
+    for &part in &parts {
         match part {
             Part::Vscode => {
                 for editor in editors(options) {
@@ -217,6 +271,13 @@ pub fn uninstall(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> 
             }
             Part::Mcp | Part::Skills => steps.extend(take_out(part)),
         }
+    }
+    if parts.contains(&Part::Skills) {
+        steps.extend(agents(Part::Skills, agent_setup::remove_skill("rb-annotate")));
+        steps.extend(agents(
+            Part::Skills,
+            agent_setup::remove_subagent(crate::annotations::DEFAULT_AGENT),
+        ));
     }
     Ok(steps)
 }

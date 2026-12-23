@@ -1144,6 +1144,7 @@ fn change(
 ) -> Result<Response, Error> {
     let _held = shared.writing.lock().unwrap_or_else(|e| e.into_inner());
     let store = shared.store();
+    let _locked = store.lock()?;
     let mut state = store.load()?;
     let name = body["review"].as_str().ok_or_else(|| Error::new("Which review?"))?;
     let i = index(&state, name)?;
@@ -1159,6 +1160,7 @@ fn change(
 fn remove(shared: &Shared, body: &Value) -> Result<Response, Error> {
     let _held = shared.writing.lock().unwrap_or_else(|e| e.into_inner());
     let store = shared.store();
+    let _locked = store.lock()?;
     let mut state = store.load()?;
     let name = body["review"].as_str().ok_or_else(|| Error::new("Which review?"))?;
     let i = index(&state, name)?;
@@ -1181,6 +1183,7 @@ fn new_review(shared: &Shared, body: &Value) -> Result<Response, Error> {
     };
     let _held = shared.writing.lock().unwrap_or_else(|e| e.into_inner());
     let store = shared.store();
+    let _locked = store.lock()?;
     let mut state = store.load()?;
     let folder = {
         let home = std::env::var("HOME").unwrap_or_default();
@@ -1289,6 +1292,7 @@ fn one_review(shared: &Shared, name: &str) -> Result<Response, Error> {
         "tree": *snapshot.tree,
         "comments": comments::list(review, true),
         "context": crate::context::list(review),
+        "annotations": review.annotations,
     })))
 }
 

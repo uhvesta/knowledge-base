@@ -196,8 +196,21 @@ pub(crate) fn run_tool_as(name: &str, args: &Value, author: Option<String>) -> R
     result
 }
 
+/// The tools that change the state and return quickly: they hold it from
+/// load to save, so agents running side by side keep each other's work.
+const QUICK_WRITES: &[&str] = &[
+    "annotate",
+    "remove_annotations",
+    "add_comment",
+    "resolve_comment",
+    "add_context",
+    "remove_context",
+    "mark_seen",
+];
+
 fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
     let store = Store::open()?;
+    let _locked = QUICK_WRITES.contains(&name).then(|| store.lock()).transpose()?;
     let mut state = store.load()?;
     match name {
         "checkout_pr" => {
@@ -541,6 +554,57 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             store.save(&state)?;
             Ok(json!({ "id": id, "resolved": resolved }))
         }
+        "list_hunks" => {
+            let i = state.find(&need(args, "review")?)?;
+            let missing = args.get("missing").and_then(Value::as_bool).unwrap_or(false);
+            crate::annotations::list(&state.reviews[i], missing)
+        }
+        "annotate" => {
+            let i = state.find(&need(args, "review")?)?;
+            let root = state.reviews[i].path.clone();
+            let path = need(args, "path")?;
+            let line = args.get("line").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let end = args.get("end_line").and_then(Value::as_u64).unwrap_or(line as u64) as u32;
+            let side = match text(args, "side").as_deref() {
+                Some("base") => Side::Base,
+                Some("head") | None => Side::Head,
+                Some(other) => return Err(Error::new(format!("side is head or base, not {other}."))),
+            };
+            let (id, replaced) = crate::annotations::add(
+                &mut state,
+                i,
+                crate::annotations::New {
+                    path: if std::path::Path::new(&path).is_absolute() {
+                        path
+                    } else {
+                        root.join(&path).to_string_lossy().into_owned()
+                    },
+                    side,
+                    from: line,
+                    line: end,
+                    what: need(args, "what")?,
+                    why: text(args, "why").unwrap_or_default(),
+                    source: text(args, "source"),
+                    author: author(),
+                    meta: meta(args)?,
+                },
+            )?;
+            store.save(&state)?;
+            Ok(json!({ "id": id, "replaced": replaced }))
+        }
+        "remove_annotations" => {
+            let i = state.find(&need(args, "review")?)?;
+            let ids: Option<Vec<u64>> = args
+                .get("ids")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_u64).collect());
+            if ids.is_none() && args.get("all").and_then(Value::as_bool) != Some(true) {
+                return Err(Error::new("Give ids, or all: true to take every annotation off."));
+            }
+            let removed = crate::annotations::remove(&mut state, i, ids.as_deref());
+            store.save(&state)?;
+            Ok(json!({ "removed": removed }))
+        }
         "list_sessions" => {
             let i = state.find(&need(args, "review")?)?;
             let r = &state.reviews[i];
@@ -788,6 +852,44 @@ fn tools() -> Value {
                 "meta": meta
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+        },
+        {
+            "name": "list_hunks",
+            "title": "Every hunk, and which still need a note",
+            "description": "Every hunk of the review, file by file, as rb web shows them: its lines, the lines its removed side covers on the base and its added side on the head, and the annotation on each side or null. counts says how many sides are still missing one. why_from has what the change records about why: the title, the description and notes attached to it, and every commit message. annotator names the helper agent and model the person set for writing annotations. Use it before annotating, and again after, to check none is missing.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review,
+                "missing": { "type": "boolean", "description": "Only the hunks that still lack a note on a side." }
+            }},
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "annotate",
+            "title": "Note what a hunk does and why",
+            "description": "Put an annotation on one side of a hunk: on its removed lines (side base) or its added lines (side head). what says what is true once this part is in, as an outcome, not a retelling of the code. why says why, only from what the change records (its description, a commit message, an attached note or the code's own comments); leave it empty when nothing records it, and rb shows that. An annotation isn't a comment: nobody answers it, pull_comments leaves it out and it's never posted to GitHub. A new one on the same lines replaces the old.",
+            "inputSchema": { "type": "object", "required": ["review", "path", "line", "what"], "properties": {
+                "review": review,
+                "path": { "type": "string", "description": "The file, relative to the review's folder." },
+                "side": { "type": "string", "enum": ["head", "base"], "description": "head for the added lines, base for the removed ones. Default head." },
+                "line": { "type": "integer", "minimum": 1, "description": "The first line of that side, as list_hunks gives it." },
+                "end_line": { "type": "integer", "minimum": 1, "description": "The last line of that side." },
+                "what": { "type": "string", "description": "What is true after this part of the change, in a sentence or two." },
+                "why": { "type": "string", "description": "Why, from what the change records. Empty when nothing records it." },
+                "source": { "type": "string", "description": "Where the why comes from, such as the description, commit 1a2b3c4 or the note Sync retries." },
+                "meta": meta
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+        },
+        {
+            "name": "remove_annotations",
+            "title": "Take annotations off",
+            "description": "Take annotations off a review: the ids given, such as list_hunks' stale ones, or all of them with all: true.",
+            "inputSchema": { "type": "object", "required": ["review"], "properties": {
+                "review": review,
+                "ids": { "type": "array", "items": { "type": "integer" } },
+                "all": { "type": "boolean" }
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true }
         },
         {
             "name": "list_sessions",
