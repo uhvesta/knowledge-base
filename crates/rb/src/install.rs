@@ -68,6 +68,8 @@ pub struct Options {
 const SKILL: &str = include_str!("../skill/SKILL.md");
 /// The skill that annotates every hunk with what and why, in either mode.
 const ANNOTATE_SKILL: &str = include_str!("../skill/annotate/SKILL.md");
+/// The skill that puts another review's findings on their lines.
+const FINDINGS_SKILL: &str = include_str!("../skill/findings/SKILL.md");
 /// What the helper agent that writes the annotations is told.
 const ANNOTATOR: &str = include_str!("../skill/annotator.md");
 /// The step-by-step guide to remote mode, which rb's plugin carries for kb
@@ -183,7 +185,7 @@ pub fn install(parts: &[Part], options: &Options) -> Result<Vec<Step>, Error> {
 
 /// rb's plugin: in skills mode the rb and remote-setup skills, and in
 /// either mode the annotate skill and the cheap helper agent it hands the
-/// writing to.
+/// writing to, and the skill that puts another review's findings inline.
 pub fn plugin(with_skills: bool, model: Option<String>) -> agent_setup::plugin::Plugin {
     let text = |s: &str| s.to_string();
     let mut skills = Vec::new();
@@ -192,11 +194,12 @@ pub fn plugin(with_skills: bool, model: Option<String>) -> agent_setup::plugin::
         skills.push((text("remote-setup"), text(REMOTE_SKILL)));
     }
     skills.push((text("rb-annotate"), text(ANNOTATE_SKILL)));
+    skills.push((text("rb-findings"), text(FINDINGS_SKILL)));
     agent_setup::plugin::Plugin {
         name: text(PLUGIN),
         display: text("review-base"),
         description: text(
-            "Review pull requests and local branches with review-base (rb): check one out, read what changed, answer review comments, annotate every hunk with what it does and why, and open your own change for review.",
+            "Review pull requests and local branches with review-base (rb): check one out, read what changed, answer review comments, annotate every hunk with what it does and why, put another review's findings on their lines, and open your own change for review.",
         ),
         keywords: ["code-review", "pull-requests", "review-base", "diff"]
             .map(text)
@@ -213,6 +216,7 @@ pub fn plugin(with_skills: bool, model: Option<String>) -> agent_setup::plugin::
             text("Review my open pull request with rb."),
             text("Pull my review comments from rb and address them."),
             text("Annotate every hunk of this review with what and why."),
+            text("Put that review's findings inline in rb."),
         ],
         retired: agent_setup::plugin::Retired {
             plugins: Vec::new(),

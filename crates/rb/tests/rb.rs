@@ -409,7 +409,7 @@ fn an_agent_checks_a_pull_request_out_over_mcp() {
         .collect();
     assert_eq!(answers.len(), 11, "the notification gets no answer");
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "rb");
-    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 23);
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 24);
     let checked = &answers[2]["result"]["structuredContent"];
     // A pull request checked out gets rb's own number, and a link to it.
     assert_eq!(checked["review"]["number"], 1);
@@ -1004,6 +1004,293 @@ fn external_reviews_are_tagged_stacked_posted_closed_and_archived_through_gh() {
     let missing = world.root.join("bin/no-gh-here");
     let (worked, said) = world.rb_gh(&missing, &anywhere, &["close", "2"]);
     assert!(!worked && said.contains("gh isn't on PATH"), "{said}");
+}
+
+/// A second repository, acme/api, with pull requests 40 and 41 on
+/// branches of their own.
+fn api_origin(world: &World) -> PathBuf {
+    let api = world.root.join("api");
+    std::fs::create_dir_all(&api).unwrap();
+    world.git(&api, &["init", "-q", "-b", "main"]);
+    world.write(api.join("limits.rs"), "pub const RATE: u32 = 10;\n");
+    world.git(&api, &["add", "-A"]);
+    world.git(&api, &["commit", "-q", "-m", "main"]);
+    for (n, branch, text) in [(40, "forty", "20"), (41, "fortyone", "30")] {
+        world.git(&api, &["checkout", "-q", "-b", branch, "main"]);
+        world.write(api.join("limits.rs"), &format!("pub const RATE: u32 = {text};\n"));
+        world.git(&api, &["commit", "-q", "-am", branch]);
+        world.git(&api, &["update-ref", &format!("refs/pull/{n}/head"), branch]);
+    }
+    world.git(&api, &["checkout", "-q", "main"]);
+    api
+}
+
+/// A stand-in for gh across two repositories: acme/widgets' 7 and 9,
+/// stacked, where 9's description says it depends on acme/api#41. Merges
+/// are logged and remembered, and fail while `fail` is there.
+fn fake_gh_across(world: &World) -> (PathBuf, PathBuf) {
+    let log = world.root.join("gh.log");
+    let gh = world.root.join("bin/gh");
+    let state = world.root.join("merged");
+    std::fs::create_dir_all(&state).unwrap();
+    let pull = |repo: &str, n: u64, head: &str, base: &str, title: &str, body: &str| {
+        json!({
+            "title": title, "state": "open", "merged": false,
+            "base": { "ref": base }, "head": { "ref": head, "sha": "0" },
+            "html_url": format!("https://github.com/{repo}/pull/{n}"),
+            "user": { "login": "ada" }, "body": body
+        })
+        .to_string()
+    };
+    let merged = |repo: &str, n: u64| {
+        json!({
+            "title": format!("{n}"), "state": "closed", "merged": true,
+            "base": { "ref": "main" }, "head": { "ref": "x", "sha": "0" },
+            "html_url": format!("https://github.com/{repo}/pull/{n}"),
+            "user": { "login": "ada" }, "body": ""
+        })
+        .to_string()
+    };
+    let widgets = json!([
+        { "number": 7, "title": "Seven", "headRefName": "seven", "baseRefName": "main", "state": "OPEN", "reviewDecision": "APPROVED" },
+        { "number": 9, "title": "Nine", "headRefName": "nine", "baseRefName": "seven", "state": "OPEN", "reviewDecision": "REVIEW_REQUIRED" }
+    ]);
+    let api = json!([
+        { "number": 40, "title": "Forty", "headRefName": "forty", "baseRefName": "main", "state": "OPEN" },
+        { "number": 41, "title": "Raise the rate", "headRefName": "fortyone", "baseRefName": "main", "state": "OPEN", "reviewDecision": "APPROVED" }
+    ]);
+    let script = format!(
+        r#"#!/bin/sh
+echo "$@" >> '{log}'
+case "$*" in
+  "api repos/acme/widgets/pulls/7") printf '%s\n' '{seven}' ;;
+  "api repos/acme/widgets/pulls/9") if [ -e '{state}/9' ]; then printf '%s\n' '{nine_merged}'; else printf '%s\n' '{nine}'; fi ;;
+  "api repos/acme/api/pulls/40") printf '%s\n' '{forty}' ;;
+  "api repos/acme/api/pulls/41") if [ -e '{state}/41' ]; then printf '%s\n' '{fortyone_merged}'; else printf '%s\n' '{fortyone}'; fi ;;
+  "api repos/acme/api") printf '%s\n' '{{"allow_squash_merge": false, "allow_merge_commit": true}}' ;;
+  "pr list --repo acme/widgets"*) printf '%s\n' '{widgets}' ;;
+  "pr list --repo acme/api"*) printf '%s\n' '{api}' ;;
+  "pr merge 41 --repo acme/api --merge")
+    if [ -e '{state}/fail' ]; then echo 'Pull request acme/api#41 is not mergeable: the base branch policy prohibits the merge.' >&2; exit 1; fi
+    touch '{state}/41' ;;
+  "stack merge 9 --yes") touch '{state}/9' ;;
+  *) echo "gh: not faked: $@" >&2; exit 1 ;;
+esac
+"#,
+        log = log.display(),
+        state = state.display(),
+        seven = pull("acme/widgets", 7, "seven", "main", "Seven", "From GitHub."),
+        nine = pull(
+            "acme/widgets",
+            9,
+            "nine",
+            "seven",
+            "Nine",
+            "Uses the new limit.\n\nDepends on acme/api#41"
+        ),
+        nine_merged = merged("acme/widgets", 9),
+        forty = pull("acme/api", 40, "forty", "main", "Forty", ""),
+        fortyone = pull("acme/api", 41, "fortyone", "main", "Raise the rate", ""),
+        fortyone_merged = merged("acme/api", 41),
+        widgets = widgets,
+        api = api,
+    );
+    world.write(gh.clone(), &script);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    (gh, log)
+}
+
+#[test]
+fn a_stack_spans_repositories_and_merges_in_order() {
+    let world = World::new();
+    let origin = world.origin();
+    world.git(&origin, &["checkout", "-q", "seven"]);
+    world.git(&origin, &["checkout", "-q", "-b", "nine"]);
+    world.write(origin.join("change.txt"), "after\nand more\n");
+    world.git(&origin, &["commit", "-q", "-am", "nine"]);
+    world.git(&origin, &["update-ref", "refs/pull/9/head", "nine"]);
+    world.git(&origin, &["checkout", "-q", "main"]);
+    let api = api_origin(&world);
+    let anywhere = world.root.join("home");
+    let (gh, log) = fake_gh_across(&world);
+    let ok = |args: &[&str]| {
+        let (ok, text) = world.rb_gh(&gh, &anywhere, args);
+        assert!(ok, "rb {} failed: {text}", args.join(" "));
+        text
+    };
+    let widgets = format!("file://{}", origin.display());
+    let api_remote = format!("file://{}", api.display());
+
+    // rb knows acme/api from an earlier review there.
+    ok(&["pr", "40", "--repo", "acme/api", "--remote", &api_remote]);
+    // Nine brings seven, below it in its stack, and acme/api#41, which its
+    // description says it depends on.
+    let said = ok(&["pr", "9", "--repo", "acme/widgets", "--remote", &widgets]);
+    assert!(
+        said.contains("waits on acme/api#41"),
+        "{said}\n{}",
+        std::fs::read_to_string(&log).unwrap()
+    );
+    let listed: Value = serde_json::from_str(&ok(&["ls", "--json"])).unwrap();
+    let nine = listed["reviews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["pr"] == 9)
+        .unwrap()
+        .clone();
+    let number = nine["number"].to_string();
+    let stack = &nine["stack"];
+    assert_eq!(stack["repos"], 2, "{stack}");
+    assert_eq!(stack["size"], 3);
+    assert_eq!(stack["position"], 3);
+    assert_eq!(stack["trunk"], "main");
+    let layers = stack["layers"].as_array().unwrap();
+    assert_eq!(layers[0]["repo"], "acme/api");
+    assert_eq!(layers[0]["pr"], 41);
+    assert!(layers[0]["review"].is_u64(), "41 is a review in rb too");
+    assert_eq!(layers[1]["repo"], "acme/widgets");
+    assert_eq!(layers[1]["pr"], 7);
+    assert_eq!(layers[1]["waits_on"], "acme/api#41");
+    assert!(
+        layers[1]["linked"]
+            .as_str()
+            .unwrap()
+            .contains("Depends on acme/api#41, in #9's description")
+    );
+    assert_eq!(layers[2]["pr"], 9);
+    let view = ok(&["stack", "view", &number]);
+    assert!(view.contains("  acme/widgets, waits on acme/api#41"), "{view}");
+    assert!(view.contains("  acme/api\n"), "{view}");
+    assert!(view.contains("Merge in order"), "{view}");
+    // For a picture of the page: keep this world, before anything merges.
+    if let Ok(keep) = std::env::var("RB_KEEP_STACK_WORLD") {
+        std::fs::write(keep, world.root.display().to_string()).unwrap();
+        std::mem::forget(world);
+        return;
+    }
+
+    // Merging is for your own stacks; it starts at the lowest repository
+    // and stops at the first that can't go, with nothing above it merged.
+    assert!(
+        world
+            .rb_gh(&gh, &anywhere, &["stack", "merge", &number])
+            .1
+            .contains("your own stacks")
+    );
+    ok(&["kind", &number, "self"]);
+    std::fs::write(world.root.join("merged/fail"), "").unwrap();
+    let (worked, stopped) = world.rb_gh(&gh, &anywhere, &["stack", "merge", &number]);
+    assert!(!worked, "{stopped}");
+    assert!(
+        stopped.contains("Stopped at acme/api, and merged nothing above it"),
+        "{stopped}"
+    );
+    assert!(stopped.contains("base branch policy"), "{stopped}");
+    assert!(!std::fs::read_to_string(&log).unwrap().contains("stack merge"));
+    std::fs::remove_file(world.root.join("merged/fail")).unwrap();
+    let merged = ok(&["stack", "merge", &number]);
+    assert!(merged.contains("Merged acme/api up to #41."), "{merged}");
+    assert!(merged.contains("Merged acme/widgets up to #9."), "{merged}");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let first = calls.rfind("pr merge 41 --repo acme/api --merge").unwrap();
+    let then = calls.rfind("stack merge 9 --yes").unwrap();
+    assert!(first < then, "acme/api merges first: {calls}");
+
+    // A link made by hand works like a Depends on line, and comes off.
+    let forty = listed["reviews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["pr"] == 40)
+        .unwrap()["number"]
+        .to_string();
+    assert!(
+        world
+            .rb_gh(&gh, &anywhere, &["stack", "link", &forty, "acme/api#41"])
+            .1
+            .contains("own repository")
+    );
+    assert!(
+        ok(&["stack", "link", &forty, "https://github.com/acme/widgets/pull/7"]).contains("waits on acme/widgets#7")
+    );
+    let linked: Value = serde_json::from_str(&ok(&["stack", "view", &forty, "--json"])).unwrap();
+    assert_eq!(linked["repos"], 2, "{linked}");
+    assert_eq!(linked["layers"][0]["pr"], 7);
+    assert_eq!(linked["layers"][1]["linked"], "linked in rb");
+    ok(&["stack", "unlink", &forty]);
+    assert!(ok(&["stack", "view", &forty]).contains("isn't in a stack"));
+}
+
+#[test]
+fn another_reviews_findings_go_on_their_lines_once() {
+    let world = World::new();
+    let origin = world.origin();
+    let mine = world.root.join("mine");
+    world.git(
+        &world.root,
+        &["clone", "-q", origin.to_str().unwrap(), mine.to_str().unwrap()],
+    );
+    world.git(&mine, &["checkout", "-q", "-b", "work"]);
+    world.write(mine.join("keep.txt"), "kept\nand a second line\n");
+    world.git(&mine, &["commit", "-qam", "work"]);
+    // What a review that knows nothing about rb wrote.
+    let review = "## Findings\n\n\
+1. **keep.txt:2** — Why a second line?\n\
+2. `change.txt:1`: This line isn't in the diff.\n\
+3. `keep.txt:40`: Past the end of the file.\n\
+\n\
+The change has no tests.\n";
+    let file = world.root.join("review.md");
+    world.write(file.clone(), review);
+
+    // No review for the branch yet: rb makes one.
+    let first = world.json(&mine, &["findings", file.to_str().unwrap(), "--as", "code-review"]);
+    assert_eq!(first["added"].as_array().unwrap().len(), 2, "{first}");
+    assert_eq!(first["outside_diff"], 1);
+    assert_eq!(first["on_review"], 2, "past the end and no line");
+    let said = world.rb(&mine, &["findings", file.to_str().unwrap(), "--as", "code-review"]);
+    assert!(said.contains("No new findings"), "{said}");
+    assert!(said.contains("2 were there already"), "{said}");
+
+    let listed = world.json(&mine, &["comments", "--all"]);
+    let comments = listed["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 2, "{listed}");
+    let on_two = comments.iter().find(|c| c["line"] == 2).unwrap();
+    assert_eq!(on_two["path"], "keep.txt");
+    assert_eq!(on_two["author"], "code-review");
+    assert_eq!(
+        on_two["suggested"], true,
+        "a self-review comment, waiting to be accepted"
+    );
+    let context = world.json(&mine, &["context"]);
+    let note = context["context"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["title"] == "Findings from code-review with no line")
+        .unwrap()
+        .clone();
+    assert!(
+        note["body"].as_str().unwrap().contains("The change has no tests."),
+        "{note}"
+    );
+    assert!(note["body"].as_str().unwrap().contains("`keep.txt:40`"), "{note}");
+
+    // JSON works too, and a dismissed one doesn't come back.
+    let id = on_two["id"].to_string();
+    world.rb(&mine, &["dismiss", &id]);
+    world.write(
+        file.clone(),
+        r#"[{"file": "keep.txt", "line": 2, "body": "Why a second line?"}, {"file": "keep.txt", "line": 1, "severity": "low", "body": "Say what's kept."}]"#,
+    );
+    let again = world.json(&mine, &["findings", file.to_str().unwrap(), "--as", "code-review"]);
+    assert_eq!(again["added"].as_array().unwrap().len(), 1, "{again}");
+    assert_eq!(again["already_there"], 1);
 }
 
 #[test]

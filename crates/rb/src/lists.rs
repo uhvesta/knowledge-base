@@ -204,21 +204,98 @@ pub fn base_name(review: &Review) -> String {
 
 /// The stack a review is in, as the page and `rb stack view` show it:
 /// GitHub's, for a pull request in one, or else your own reviews whose
-/// branches merge into each other. Each layer names its review in rb when
-/// there is one.
+/// branches merge into each other, and below and above it the stacks in
+/// other repositories it waits on or that wait on it. Each layer names its
+/// review in rb when there is one.
 pub fn stack(state: &State, i: usize) -> Option<Value> {
+    let mut here = repo_part(state, i);
+    let mut visited = vec![here.repo.clone()];
+    let mut below = Vec::new();
+    here.waits_on = down(state, &here, &mut visited, &mut below, 0);
+    let mut above = Vec::new();
+    up(state, &here, &mut visited, &mut above, 0);
+    below.reverse();
+    let offset: usize = below.iter().map(|p: &Part| p.layers.len()).sum();
+    let position = here.current.map(|c| offset + c + 1).unwrap_or(0);
+    let github = here.github;
+    let parts: Vec<Part> = below.into_iter().chain([here]).chain(above).collect();
+    let repos = parts.len();
+    let size: usize = parts.iter().map(|p| p.layers.len()).sum();
+    if size < 2 {
+        return None;
+    }
+    let trunk = parts[0].trunk.clone();
+    let mut layers = Vec::new();
+    for part in parts {
+        for (n, mut layer) in part.layers.into_iter().enumerate() {
+            if repos > 1 {
+                layer["repo"] = json!(part.repo);
+                if n == 0 {
+                    layer["trunk"] = json!(part.trunk);
+                }
+                if let Some((on, how)) = &part.waits_on {
+                    layer["waits_on"] = json!(on);
+                    if n == 0 {
+                        layer["linked"] = json!(how);
+                    }
+                }
+            }
+            layer["position"] = json!(layers.len() + 1);
+            layers.push(layer);
+        }
+    }
+    Some(json!({
+        "trunk": trunk,
+        "position": position,
+        "size": size,
+        "github": github,
+        "repos": repos,
+        "layers": layers,
+    }))
+}
+
+/// One repository's part of a stack, bottom first.
+struct Part {
+    repo: String,
+    trunk: String,
+    github: bool,
+    layers: Vec<Value>,
+    /// Where the review it was made for is in it.
+    current: Option<usize>,
+    /// The pull request below it, in another repository, that has to merge
+    /// first, and what says so.
+    waits_on: Option<(String, String)>,
+}
+
+/// A review's own repository's stack, or the review alone.
+fn repo_part(state: &State, i: usize) -> Part {
     let review = &state.reviews[i];
     let (stack, github) = match &review.stack {
         Some(s) => (s.clone(), true),
-        None => (own_stack(state, i)?, false),
+        None => match own_stack(state, i) {
+            Some(s) => (s, false),
+            None => (
+                Stack {
+                    trunk: base_name(review),
+                    layers: vec![Layer {
+                        // By pull request on GitHub, by review number in rb.
+                        pr: review.pr.unwrap_or(review.number),
+                        title: review.title.clone().unwrap_or_default(),
+                        branch: review.branch.clone().unwrap_or_default(),
+                        state: "open".into(),
+                        decision: None,
+                    }],
+                },
+                review.pr.is_some(),
+            ),
+        },
     };
     let this = review.branch.clone().unwrap_or_default();
-    let position = stack.layers.iter().position(|l| l.branch == this).map_or(0, |p| p + 1);
-    let layers: Vec<Value> = stack
+    let current = stack.layers.iter().position(|l| l.branch == this);
+    let layers = stack
         .layers
         .iter()
-        .enumerate()
-        .map(|(n, l)| {
+        .map(|l| {
             let rb = if github {
                 state
                     .reviews
@@ -228,8 +305,7 @@ pub fn stack(state: &State, i: usize) -> Option<Value> {
                 state.reviews.iter().find(|r| r.number == l.pr)
             };
             json!({
-                "position": n + 1,
-                "pr": if github { Some(l.pr) } else { None },
+                "pr": if github { Some(l.pr) } else { rb.and_then(|r| r.pr) },
                 "title": if l.title.is_empty() { rb.and_then(|r| r.title.clone()).unwrap_or_else(|| l.branch.clone()) } else { l.title.clone() },
                 "branch": l.branch,
                 "state": l.state,
@@ -243,13 +319,157 @@ pub fn stack(state: &State, i: usize) -> Option<Value> {
             })
         })
         .collect();
-    Some(json!({
-        "trunk": stack.trunk,
-        "position": position,
-        "size": layers.len(),
-        "github": github,
-        "layers": layers,
-    }))
+    Part {
+        repo: review.slug(),
+        trunk: stack.trunk,
+        github,
+        layers,
+        current,
+        waits_on: None,
+    }
+}
+
+/// The pull requests in other repositories a review says it depends on, as
+/// (`owner/repo`, number, what says so): those linked with `rb stack link`,
+/// then "Depends on owner/repo#12" lines in its description.
+pub fn depends_on(review: &Review) -> Vec<(String, u64, String)> {
+    let mut out: Vec<(String, u64, String)> = review
+        .depends_on
+        .iter()
+        .filter_map(|d| parse_ref(d))
+        .map(|(repo, n)| (repo, n, "linked in rb".to_string()))
+        .collect();
+    let description = review
+        .context
+        .iter()
+        .find(|c| c.kind == crate::store::ContextKind::Description)
+        .and_then(|c| c.body.as_deref())
+        .unwrap_or_default();
+    for line in description.lines() {
+        let line = line.trim().trim_start_matches(['-', '*', '>', ' ']);
+        let lower = line.to_lowercase();
+        let Some(rest) = lower.strip_prefix("depends on") else {
+            continue;
+        };
+        let rest = &line[line.len() - rest.len()..];
+        for word in rest
+            .split([' ', ',', ';'])
+            .map(|w| w.trim_matches([':', '.', '(', ')', '`']))
+        {
+            if let Some((repo, n)) = parse_ref(word)
+                && !out.iter().any(|(r, m, _)| *r == repo && *m == n)
+            {
+                let at = review.pr.map(|p| format!("#{p}'s")).unwrap_or_else(|| "its".into());
+                out.push((repo.clone(), n, format!("Depends on {repo}#{n}, in {at} description")));
+            }
+        }
+    }
+    out
+}
+
+/// `owner/repo#12`, or a link to the pull request on GitHub.
+pub fn parse_ref(text: &str) -> Option<(String, u64)> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("https://github.com/")
+        .map(|t| t.replacen("/pull/", "#", 1))
+        .unwrap_or_else(|| text.to_string());
+    let (repo, n) = text.split_once('#')?;
+    let n: u64 = n.trim_end_matches('/').parse().ok()?;
+    let (owner, name) = repo.split_once('/')?;
+    let fine = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    (fine(owner) && fine(name)).then(|| (repo.to_string(), n))
+}
+
+/// The parts below `part`, nearest first: the pull request in another
+/// repository its reviews wait on, the layers under that one in its own
+/// stack, and so on down. Returns what `part` waits on, and what says so.
+fn down(
+    state: &State,
+    part: &Part,
+    visited: &mut Vec<String>,
+    out: &mut Vec<Part>,
+    depth: usize,
+) -> Option<(String, String)> {
+    if depth > 4 {
+        return None;
+    }
+    let (repo, pr, how) = part
+        .layers
+        .iter()
+        .filter_map(|l| l["review"].as_u64())
+        .filter_map(|n| state.reviews.iter().find(|r| r.number == n))
+        .flat_map(depends_on)
+        .find(|(repo, _, _)| !visited.contains(repo))?;
+    visited.push(repo.clone());
+    let at = format!("{repo}#{pr}");
+    let mut below = match state
+        .reviews
+        .iter()
+        .position(|r| r.repo.as_deref() == Some(repo.as_str()) && r.pr == Some(pr))
+    {
+        Some(j) => {
+            let mut p = repo_part(state, j);
+            // Only what it waits on: up to that pull request.
+            if let Some(cut) = p.layers.iter().position(|l| l["pr"].as_u64() == Some(pr)) {
+                p.layers.truncate(cut + 1);
+            }
+            p.current = None;
+            p
+        }
+        // Not checked out in rb: only what the link says.
+        None => Part {
+            repo: repo.clone(),
+            trunk: String::new(),
+            github: true,
+            layers: vec![json!({
+                "pr": pr,
+                "title": at,
+                "branch": "",
+                "state": "",
+                "decision": null,
+                "review": null,
+                "pending": 0,
+                "url": format!("https://github.com/{repo}/pull/{pr}"),
+            })],
+            current: None,
+            waits_on: None,
+        },
+    };
+    let mut next = Vec::new();
+    below.waits_on = down(state, &below, visited, &mut next, depth + 1);
+    out.push(below);
+    out.extend(next);
+    Some((at, how))
+}
+
+/// The parts above `part`, nearest first: reviews in other repositories
+/// that wait on one of its pull requests, and what waits on those.
+fn up(state: &State, part: &Part, visited: &mut Vec<String>, out: &mut Vec<Part>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    let prs: Vec<u64> = part.layers.iter().filter_map(|l| l["pr"].as_u64()).collect();
+    let found = state.reviews.iter().enumerate().find_map(|(k, r)| {
+        if visited.contains(&r.slug()) {
+            return None;
+        }
+        depends_on(r)
+            .into_iter()
+            .find(|(on, n, _)| *on == part.repo && prs.contains(n))
+            .map(|(on, n, how)| (k, format!("{on}#{n}"), how))
+    });
+    let Some((k, at, how)) = found else {
+        return;
+    };
+    let mut above = repo_part(state, k);
+    visited.push(above.repo.clone());
+    above.current = None;
+    above.waits_on = Some((at, how));
+    let mut next = Vec::new();
+    up(state, &above, visited, &mut next, depth + 1);
+    out.push(above);
+    out.extend(next);
 }
 
 /// Your own reviews in one repository whose branches merge into each
@@ -295,11 +515,11 @@ pub fn describe(state: &State, i: usize, about: &mut Value) {
 }
 
 /// Line ranges in a file, on its old side and its new side.
-type Hunks = (Vec<(u32, u32)>, Vec<(u32, u32)>);
+pub(crate) type Hunks = (Vec<(u32, u32)>, Vec<(u32, u32)>);
 
 /// The lines a review comment can go on in each file: those in the diff's
 /// hunks, on each side, as GitHub allows.
-fn commentable(review: &Review) -> BTreeMap<String, Hunks> {
+pub(crate) fn commentable(review: &Review) -> BTreeMap<String, Hunks> {
     let mut out: BTreeMap<String, Hunks> = BTreeMap::new();
     let Ok(base) = review::merge_base(review) else {
         return out;
@@ -454,6 +674,12 @@ pub fn stack_action(state: &State, i: usize, merge: bool) -> Result<String, Erro
             "Rebasing and merging are for your own stacks. An external review's stack is its author's to change.",
         ));
     }
+    if merge
+        && let Some(across) = stack(state, i)
+        && across["repos"].as_u64().unwrap_or(1) > 1
+    {
+        return merge_in_order(state, &across);
+    }
     let Some(stack) = &review.stack else {
         return Err(Error::new(format!(
             "#{} isn't in a stack of pull requests on GitHub, so there's nothing for gh stack to do.",
@@ -473,6 +699,64 @@ pub fn stack_action(state: &State, i: usize, merge: bool) -> Result<String, Erro
     } else {
         github::stack_rebase(&review.path)
     }
+}
+
+/// Merges a stack across repositories up to the review it was made for:
+/// each repository's part in turn, the lowest first, through gh stack where
+/// a part has more than one pull request, and stops at the first that
+/// doesn't merge, so nothing merges before what it waits on.
+fn merge_in_order(state: &State, across: &Value) -> Result<String, Error> {
+    let upto = across["position"].as_u64().unwrap_or(0) as usize;
+    let mut parts: Vec<(String, Vec<&Value>)> = Vec::new();
+    for layer in across["layers"].as_array().into_iter().flatten().take(upto) {
+        let repo = layer["repo"].as_str().unwrap_or_default().to_string();
+        match parts.last_mut() {
+            Some((r, layers)) if *r == repo => layers.push(layer),
+            _ => parts.push((repo, vec![layer])),
+        }
+    }
+    let merged = |l: &&Value| l["state"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("merged"));
+    let mut said = String::new();
+    for (repo, layers) in parts {
+        if layers.iter().all(merged) {
+            said.push_str(&format!("{repo}: already merged.\n"));
+            continue;
+        }
+        let top = layers.last().and_then(|l| l["pr"].as_u64()).filter(|n| *n > 0);
+        let stop = |why: String| Error::new(format!("{said}Stopped at {repo}, and merged nothing above it: {why}"));
+        let Some(top) = top else {
+            return Err(stop("it has no pull request on GitHub.".into()));
+        };
+        let out = if layers.len() > 1 {
+            let folder = layers
+                .iter()
+                .filter_map(|l| l["review"].as_u64())
+                .filter_map(|n| state.reviews.iter().find(|r| r.number == n))
+                .find(|r| r.stack.is_some())
+                .map(|r| r.path.clone());
+            match folder {
+                Some(folder) => github::stack_merge(&folder, top),
+                None => Err(Error::new(format!(
+                    "its {} pull requests merge with gh stack, from a review of them in rb, and none is checked out.",
+                    layers.len()
+                ))),
+            }
+        } else {
+            github::merge_pull(&repo, top)
+        };
+        if let Err(e) = out {
+            return Err(stop(e.to_string()));
+        }
+        match github::pull(&repo, top) {
+            Some(p) if p.merged => said.push_str(&format!("Merged {repo} up to #{top}.\n")),
+            _ => {
+                return Err(stop(format!(
+                    "GitHub hasn't merged #{top} yet, as with a merge queue or checks still running. Merge in order again once it has."
+                )));
+            }
+        }
+    }
+    Ok(said)
 }
 
 #[cfg(test)]

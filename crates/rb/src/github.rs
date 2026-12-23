@@ -232,6 +232,24 @@ pub fn stack_rebase(dir: &Path) -> Result<String, Error> {
     Ok(out)
 }
 
+/// Merges one pull request on GitHub, the way its repository allows:
+/// squash when it can, else a merge commit, else a rebase.
+pub fn merge_pull(repo: &str, number: u64) -> Result<String, Error> {
+    let about: Value = run(&["api", &format!("repos/{repo}")], None, None)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let allowed = |key: &str| about[key].as_bool().unwrap_or(true);
+    let how = if allowed("allow_squash_merge") {
+        "--squash"
+    } else if allowed("allow_merge_commit") {
+        "--merge"
+    } else {
+        "--rebase"
+    };
+    run(&["pr", "merge", &number.to_string(), "--repo", repo, how], None, None)
+}
+
 /// Merges the stack up to and including pull request `top`.
 pub fn stack_merge(dir: &Path, top: u64) -> Result<String, Error> {
     run(&["stack", "merge", &top.to_string(), "--yes"], None, Some(dir))

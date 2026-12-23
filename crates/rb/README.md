@@ -38,7 +38,7 @@ it's installed with the agent's own `plugin` command as
 `review-base@review-base`, from `~/.claude/plugins/review-base`,
 `~/.copilot/local-plugins/review-base` and `~/.codex/local-plugins/review-base`,
 and Antigravity reads `~/.gemini/config/plugins/review-base`. It holds the
-rb-annotate skill and its helper agent, and in skills mode the `rb` and
+rb-annotate and rb-findings skills and the annotate helper agent, and in skills mode the `rb` and
 `remote-setup` skills. Installing takes out the plain skill copies and the
 helper agent older versions of rb put in the agents' own folders; a copy
 you edited is saved to `~/.config/rb/replaced` first.
@@ -112,6 +112,8 @@ rb archive 7                  # put it away in rb only; --undo brings it back
 rb stack view 7               # the stack it's in
 rb stack rebase 7             # your own stack: gh stack rebase and push
 rb stack merge 7              # your own stack: merge up to 7 with gh stack
+rb stack link 7 acme/api#41   # 7 waits on a pull request in another repository
+rb stack unlink 7             # take the links off
 
 rb status                     # what's left to review, in the folder you're in
 rb clear src/                 # mark a folder's files as seen
@@ -153,6 +155,15 @@ the repository's default branch; `--base` names another. Posting, closing
 and `rb stack rebase`/`merge` need gh, and the last two the `gh stack`
 extension: `gh extension install github/gh-stack` (gh 2.90 or later). Stacks
 show without it, worked out from each pull request's base branch.
+
+A stack can cross repositories. A line such as `Depends on acme/api#41` in a
+pull request's description, or `rb stack link`, says it waits on a pull
+request in another repository. `rb pr` checks that one out too, and rb web
+and `rb stack view` show both repositories as one stack, each under its own
+name with what it waits on. Merge in order, or `rb stack merge`, merges the
+lowest repository first, with `gh pr merge` for a single pull request and
+`gh stack merge` for several, waits until GitHub shows each merged, and
+stops at the first that doesn't go.
 
 ### Self reviews and external reviews
 
@@ -261,6 +272,27 @@ unless you ask (`rb post --notes`). Once you reply, the agent gets it back
 like any comment. Running the skill again rewrites only notes nobody has
 answered, and never opens one you resolved. **Notes** in the Files changed
 toolbar hides them.
+
+### Another review's findings, on their lines
+
+Chain the rb-findings skill after any review, one that knows nothing about
+rb included: "review this branch with code-review, then rb-findings". It
+takes what that review found and puts each finding on its line in rb as a
+self-review comment, without reviewing again; you accept, dismiss or answer
+each one as usual. A finding with no line goes on the review itself, in a
+note. The skill uses one call, `rb findings` or the MCP tool `add_findings`,
+which you can run yourself too:
+
+```sh
+rb findings review.json --as code-review   # or pipe it in
+```
+
+It reads JSON (a list of `file`, `line`, `body`, with `start_line`, `side`,
+`severity`, `title` and `suggestion` if the review gave them), one JSON
+object a line, or plain lines like `src/sync.rs:42: retry never stops`. In a
+repository with no rb review yet it makes one for the branch, as `rb local`
+does. Running it again adds only what's new, and one you dismissed doesn't
+come back. Nothing goes to GitHub.
 
 ## rb web
 

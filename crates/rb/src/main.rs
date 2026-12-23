@@ -9,6 +9,7 @@ mod annotations;
 mod comments;
 mod context;
 mod conversations;
+mod findings;
 mod full;
 mod git;
 mod github;
@@ -120,8 +121,15 @@ pub(crate) enum StackAction {
     /// gh stack push, in the review's folder.
     Rebase { review: String },
     /// Merge your stack up to and including this review's pull request on
-    /// GitHub: gh stack merge.
+    /// GitHub: gh stack merge. A stack across repositories merges in order,
+    /// the lowest repository first, and stops at the first that can't go.
     Merge { review: String },
+    /// Say that a review waits on a pull request in another repository,
+    /// such as acme/api#41, so they show as one stack. A "Depends on
+    /// acme/api#41" line in its description does the same.
+    Link { review: String, on: String },
+    /// Take a link off, or all of them.
+    Unlink { review: String, on: Option<String> },
 }
 
 #[derive(Subcommand, Debug)]
@@ -284,6 +292,24 @@ enum Command {
         /// accept it or answer it.
         #[arg(long)]
         self_review: bool,
+        #[arg(long, value_name = "REVIEW")]
+        r#in: Option<String>,
+    },
+    /// Put another review's findings on their lines in rb, as comments from
+    /// a self-review that you accept, dismiss or answer. Reads JSON (a list,
+    /// or an object holding one, of file, line and body), one JSON object a
+    /// line, or plain `src/main.rs:12: text` lines. A finding with no line
+    /// goes on the review itself. Running it again adds only what's new.
+    /// Without --in, it's the review for the folder you're in, made like
+    /// `rb local` when there's none yet. Nothing goes to GitHub.
+    #[command(after_help = sessions::HELP)]
+    Findings {
+        /// The findings, from a file, or - or nothing for stdin.
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Who found them, such as the review's name; Claude by default.
+        #[arg(long = "as", value_name = "NAME")]
+        author: Option<String>,
         #[arg(long, value_name = "REVIEW")]
         r#in: Option<String>,
     },
@@ -803,6 +829,7 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
         Command::Annotate { .. }
             | Command::Annotations { .. }
             | Command::Comment { .. }
+            | Command::Findings { .. }
             | Command::Reply { .. }
             | Command::Resolve { .. }
             | Command::Ack { .. }
@@ -896,6 +923,37 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                         }
                         Err(e) => {
                             let _ = writeln!(err, "rb: couldn't check out {repo}#{} from its stack: {e}", layer.pr);
+                        }
+                    }
+                }
+            }
+            // What it waits on in other repositories, so the stack across
+            // them can be shown.
+            if !no_stack {
+                for (repo, pr, _) in lists::depends_on(&state.reviews[i]) {
+                    if state
+                        .reviews
+                        .iter()
+                        .any(|r| r.repo.as_deref() == Some(repo.as_str()) && r.pr == Some(pr))
+                    {
+                        continue;
+                    }
+                    let wanted = Wanted {
+                        target: format!("{repo}#{pr}"),
+                        repo: None,
+                        remote: None,
+                        base: None,
+                        kb: None,
+                        show_deleted: !no_deleted,
+                        kind,
+                    };
+                    match review::checkout(&store, &mut state, wanted) {
+                        Ok(j) => {
+                            store.save(&state)?;
+                            let _ = writeln!(err, "rb: waits on {repo}#{pr}: #{}", state.reviews[j].number);
+                        }
+                        Err(e) => {
+                            let _ = writeln!(err, "rb: couldn't check out {repo}#{pr}, which it waits on: {e}");
                         }
                     }
                 }
@@ -1244,6 +1302,34 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             } else {
                 say(format!("Comment {id} added."));
             }
+        }
+        Command::Findings { file, author, r#in } => {
+            let text = match (&stdin, file.as_deref()) {
+                (Some(given), _) => given.clone(),
+                (None, Some(path)) if path != std::path::Path::new("-") => std::fs::read_to_string(path)
+                    .map_err(|e| Error::new(format!("Couldn't read {}: {e}", path.display())))?,
+                _ => words(vec!["-".into()])?,
+            };
+            let found = findings::parse(&text)?;
+            let i = match r#in.as_deref() {
+                Some(name) => state.find(name)?,
+                None => match state.containing(&here) {
+                    Some(i) => i,
+                    // No review here yet: one for what this branch changed.
+                    None => {
+                        let i = review::local(&mut state, &here, None, false)?;
+                        let review = &mut state.reviews[i];
+                        if review.title.is_none() {
+                            review.title = review.branch.clone();
+                        }
+                        i
+                    }
+                },
+            };
+            let author = author.unwrap_or_else(|| "Claude".into());
+            let report = findings::add(&mut state, i, found, &author, meta.clone())?;
+            store.save(&state)?;
+            say(if json { pretty(&report) } else { findings::said(&report) });
         }
         Command::Context { action, r#in } => {
             let i = pick(&state, r#in.as_deref(), &here)?;
@@ -1705,59 +1791,117 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                 ));
             }
         }
-        Command::Stack { action } => match action {
-            StackAction::View { review } => {
-                let i = state.find(&review)?;
-                let Some(stack) = lists::stack(&state, i) else {
-                    say(format!("#{} isn't in a stack.", state.reviews[i].number));
-                    return Ok(());
-                };
-                if json {
-                    say(pretty(&stack));
-                } else {
-                    let here_at = stack["position"].as_u64().unwrap_or(0);
-                    for layer in stack["layers"].as_array().into_iter().flatten().rev() {
-                        let at = layer["position"].as_u64().unwrap_or(0);
-                        let number = layer["review"]
-                            .as_u64()
-                            .map(|n| format!("#{n}"))
-                            .unwrap_or_else(|| "  ".into());
-                        let github = layer["pr"].as_u64().map(|n| format!("  PR {n}")).unwrap_or_default();
-                        let status = match (layer["decision"].as_str(), layer["pending"].as_u64()) {
-                            (_, Some(n)) if n > 0 => format!("{n} pending"),
-                            (Some("APPROVED"), _) => "Approved".into(),
-                            (Some("CHANGES_REQUESTED"), _) => "Changes requested".into(),
-                            (Some(_), _) => "Review required".into(),
-                            _ => String::new(),
-                        };
-                        say(format!(
-                            "{} {at}  {number:<4} {}{github}  {status}",
-                            if at == here_at { ">" } else { " " },
-                            layer["title"].as_str().unwrap_or_default(),
-                        ));
+        Command::Stack { action } => {
+            match action {
+                StackAction::View { review } => {
+                    let i = state.find(&review)?;
+                    let Some(stack) = lists::stack(&state, i) else {
+                        say(format!("#{} isn't in a stack.", state.reviews[i].number));
+                        return Ok(());
+                    };
+                    if json {
+                        say(pretty(&stack));
+                    } else {
+                        let here_at = stack["position"].as_u64().unwrap_or(0);
+                        let mut repo_was: Option<&str> = None;
+                        for layer in stack["layers"].as_array().into_iter().flatten().rev() {
+                            // A stack across repositories: each one's name over
+                            // its part, with what that part waits on.
+                            if let Some(repo) = layer["repo"].as_str()
+                                && repo_was != Some(repo)
+                            {
+                                repo_was = Some(repo);
+                                let waits = layer["waits_on"]
+                                    .as_str()
+                                    .map(|w| format!(", waits on {w}"))
+                                    .unwrap_or_default();
+                                say(format!("  {repo}{waits}"));
+                            }
+                            let at = layer["position"].as_u64().unwrap_or(0);
+                            let number = layer["review"]
+                                .as_u64()
+                                .map(|n| format!("#{n}"))
+                                .unwrap_or_else(|| "  ".into());
+                            let github = layer["pr"].as_u64().map(|n| format!("  PR {n}")).unwrap_or_default();
+                            let status = match (layer["decision"].as_str(), layer["pending"].as_u64()) {
+                                (_, Some(n)) if n > 0 => format!("{n} pending"),
+                                (Some("APPROVED"), _) => "Approved".into(),
+                                (Some("CHANGES_REQUESTED"), _) => "Changes requested".into(),
+                                (Some(_), _) => "Review required".into(),
+                                _ => String::new(),
+                            };
+                            say(format!(
+                                "{} {at}  {number:<4} {}{github}  {status}",
+                                if at == here_at { ">" } else { " " },
+                                layer["title"].as_str().unwrap_or_default(),
+                            ));
+                        }
+                        say(format!("      {}", stack["trunk"].as_str().unwrap_or_default()));
+                        if stack["repos"].as_u64().unwrap_or(1) > 1 {
+                            say("Merge in order merges the lowest repository first and stops at the first that can't go.".to_string());
+                        }
                     }
-                    say(format!("      {}", stack["trunk"].as_str().unwrap_or_default()));
+                }
+                StackAction::Link { review, on } => {
+                    let i = state.find(&review)?;
+                    let (repo, pr) = lists::parse_ref(&on).ok_or_else(|| {
+                        Error::new(format!(
+                            "{on} isn't a pull request. Name it as owner/repo#12 or by its link on GitHub."
+                        ))
+                    })?;
+                    let at = format!("{repo}#{pr}");
+                    let r = &mut state.reviews[i];
+                    if r.slug() == repo {
+                        return Err(Error::new(format!(
+                            "{at} is in #{}'s own repository, where its stack comes from its branches.",
+                            r.number
+                        )));
+                    }
+                    if !r.depends_on.contains(&at) {
+                        r.depends_on.push(at.clone());
+                    }
+                    let number = r.number;
+                    store.save(&state)?;
+                    say(format!(
+                        "#{number} waits on {at}. `rb stack view {number}` shows the stack."
+                    ));
+                }
+                StackAction::Unlink { review, on } => {
+                    let i = state.find(&review)?;
+                    let r = &mut state.reviews[i];
+                    let before = r.depends_on.len();
+                    match on.as_deref().and_then(lists::parse_ref) {
+                        Some((repo, pr)) => r.depends_on.retain(|d| *d != format!("{repo}#{pr}")),
+                        None if on.is_none() => r.depends_on.clear(),
+                        None => return Err(Error::new("Name the pull request as owner/repo#12.")),
+                    }
+                    let (number, gone) = (r.number, before - r.depends_on.len());
+                    store.save(&state)?;
+                    say(format!(
+                        "Took {gone} link{} off #{number}. A Depends on line in its description still counts.",
+                        if gone == 1 { "" } else { "s" }
+                    ));
+                }
+                StackAction::Rebase { review } => {
+                    let i = state.find(&review)?;
+                    let out = lists::stack_action(&state, i, false)?;
+                    say(format!(
+                        "Rebased and pushed #{}'s stack.\n{}",
+                        state.reviews[i].number,
+                        out.trim()
+                    ));
+                }
+                StackAction::Merge { review } => {
+                    let i = state.find(&review)?;
+                    let out = lists::stack_action(&state, i, true)?;
+                    say(format!(
+                        "Merged #{}'s stack up to it.\n{}",
+                        state.reviews[i].number,
+                        out.trim()
+                    ));
                 }
             }
-            StackAction::Rebase { review } => {
-                let i = state.find(&review)?;
-                let out = lists::stack_action(&state, i, false)?;
-                say(format!(
-                    "Rebased and pushed #{}'s stack.\n{}",
-                    state.reviews[i].number,
-                    out.trim()
-                ));
-            }
-            StackAction::Merge { review } => {
-                let i = state.find(&review)?;
-                let out = lists::stack_action(&state, i, true)?;
-                say(format!(
-                    "Merged #{}'s stack up to it.\n{}",
-                    state.reviews[i].number,
-                    out.trim()
-                ));
-            }
-        },
+        }
         Command::Ls { filter, session } => {
             let query = filter.join(" ");
             let kept = lists::filter(&state, &query);

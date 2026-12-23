@@ -107,6 +107,10 @@ pub struct Review {
     /// GitHub last said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack: Option<Stack>,
+    /// Pull requests in other repositories this one waits on, as
+    /// `owner/repo#12`, linked with `rb stack link`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
     /// Hunk notes as 0.3.42 kept them, apart from the comments. They're
     /// read once and become comments marked as notes.
     #[serde(default, skip_serializing)]

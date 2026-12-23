@@ -289,6 +289,7 @@ fn rb_install_replaces_the_skill_copies_older_versions_made() {
     for file in [
         "skills/rb/SKILL.md",
         "skills/rb-annotate/SKILL.md",
+        "skills/rb-findings/SKILL.md",
         "skills/remote-setup/SKILL.md",
         "agents/rb-annotator.md",
     ] {

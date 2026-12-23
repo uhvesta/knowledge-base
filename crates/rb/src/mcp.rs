@@ -202,6 +202,7 @@ const QUICK_WRITES: &[&str] = &[
     "annotate",
     "remove_annotations",
     "add_comment",
+    "add_findings",
     "resolve_comment",
     "add_context",
     "remove_context",
@@ -424,6 +425,31 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             review::remove(&store, &mut state, i)?;
             store.save(&state)?;
             Ok(json!({ "removed": name }))
+        }
+        "add_findings" => {
+            let found = match (args.get("findings"), text(args, "text")) {
+                (Some(list), _) if list.is_array() => crate::findings::parse(&list.to_string())?,
+                (_, Some(text)) => crate::findings::parse(&text)?,
+                _ => return Err(Error::new("Give findings, a list, or text, the review's own words.")),
+            };
+            let i = match (text(args, "review"), text(args, "folder")) {
+                (Some(r), _) => state.find(&r)?,
+                (None, Some(folder)) => match state.containing(std::path::Path::new(&folder)) {
+                    Some(i) => i,
+                    None => {
+                        let i = review::local(&mut state, std::path::Path::new(&folder), None, false)?;
+                        let review = &mut state.reviews[i];
+                        if review.title.is_none() {
+                            review.title = review.branch.clone();
+                        }
+                        i
+                    }
+                },
+                (None, None) => return Err(Error::new("Name the review, or give the folder of the repository.")),
+            };
+            let report = crate::findings::add(&mut state, i, found, &author(), meta(args)?)?;
+            store.save(&state)?;
+            Ok(report)
         }
         "add_comment" => {
             let i = state.find(&need(args, "review")?)?;
@@ -782,6 +808,28 @@ fn tools() -> Value {
                 "meta": meta
             }},
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+        },
+        {
+            "name": "add_findings",
+            "title": "Put a review's findings on their lines",
+            "description": "Put what another review found on its lines in rb, all at once, as comments from a self-review: the person accepts, dismisses or answers each. Use it after any review, yours or another tool's, without reviewing again. A finding with no file or line, or one whose line isn't there, goes on the review itself. Calling it again adds only what's new, so it's safe to repeat. Nothing goes to GitHub. Pass meta with your session id: optional, but strongly encouraged.",
+            "inputSchema": { "type": "object", "properties": {
+                "review": { "type": "string", "description": "The review, by number or name. Or give folder instead." },
+                "folder": { "type": "string", "description": "The repository's folder, when you don't know the review: rb uses its review, or makes one for what its branch changed." },
+                "findings": { "type": "array", "description": "The findings.", "items": { "type": "object", "properties": {
+                    "file": { "type": "string", "description": "Relative to the repository's top." },
+                    "line": { "type": "integer", "minimum": 1, "description": "The line in the file as it is now; the last line for several." },
+                    "start_line": { "type": "integer", "minimum": 1, "description": "The first line, for several." },
+                    "side": { "type": "string", "enum": ["head", "base"], "description": "base for a line the change removed." },
+                    "severity": { "type": "string" },
+                    "title": { "type": "string" },
+                    "body": { "type": "string", "description": "What was found, in Markdown." },
+                    "suggestion": { "type": "string" }
+                }}},
+                "text": { "type": "string", "description": "Instead of findings: the review's own words, with lines like src/main.rs:12: text." },
+                "meta": meta
+            }},
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
         },
         {
             "name": "list_context",

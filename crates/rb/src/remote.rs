@@ -128,6 +128,7 @@ pub fn routed(command: &Command) -> bool {
             | Command::Clear { .. }
             | Command::Base { .. }
             | Command::Comment { .. }
+            | Command::Findings { .. }
             | Command::Hunks { .. }
             | Command::Annotate { .. }
             | Command::Annotations { .. }
@@ -279,6 +280,7 @@ pub fn run(client: &Client, cli: &Cli, meta: Option<Meta>) -> Result<(), Error> 
     let dash = |words: &[String]| words.len() == 1 && words[0] == "-";
     let reads = match &cli.command {
         Command::Comment { text, .. } | Command::Reply { text, .. } => dash(text),
+        Command::Findings { file, .. } => file.as_deref().is_none_or(|f| f == std::path::Path::new("-")),
         Command::Submit { body: Some(b), .. } => b == "-",
         Command::Resolve { reason: Some(r), .. } => r == "-",
         Command::Context {
@@ -293,6 +295,14 @@ pub fn run(client: &Client, cli: &Cli, meta: Option<Meta>) -> Result<(), Error> 
         std::io::stdin()
             .read_to_string(&mut text)
             .map_err(|e| Error::new(format!("Couldn't read stdin: {e}")))?;
+        extra.insert("stdin".into(), json!(text));
+    }
+    // A findings file is on this computer, so its text goes along.
+    if let Command::Findings { file: Some(path), .. } = &cli.command
+        && path != std::path::Path::new("-")
+    {
+        let text =
+            std::fs::read_to_string(path).map_err(|e| Error::new(format!("Couldn't read {}: {e}", path.display())))?;
         extra.insert("stdin".into(), json!(text));
     }
     if let Command::Submit { base, .. } = &cli.command {

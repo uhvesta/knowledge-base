@@ -454,7 +454,7 @@ pub(crate) fn stack_box(state: &State, row: &ReviewRow, send: &Send) -> Option<i
                         .text_size(px(12.))
                         .text_color(ink(FG_MUTED))
                         .child(
-                            "GitHub merges one repository at a time, so Merge in order merges the lower repository's pull requests first, then rebases the next one's onto its trunk and merges them, and stops at the first that can't go.",
+                            "GitHub merges one repository at a time, so Merge in order merges the lower repository's pull requests first, then the next one's, and stops at the first that can't go.",
                         ),
                 )
             }),
@@ -729,6 +729,11 @@ fn confirm_dialog(confirm: PullConfirm, row: &ReviewRow, send: &Send) -> impl In
                 row.path
             ),
             "Rebase and push",
+        ),
+        (PullConfirm::MergeStack, _) if row.stack.as_ref().is_some_and(|s| s.repos > 1) => (
+            "Merge the stack in order, up to here?".into(),
+            "rb merges as you, one repository at a time, the lowest first: gh pr merge for a single pull request, gh stack merge for several. It waits until GitHub shows each one merged, and stops at the first that doesn't go, so nothing merges before what it waits on. This can't be undone from rb.".into(),
+            "Merge in order",
         ),
         (PullConfirm::MergeStack, _) => (
             "Merge the stack up to here?".into(),
