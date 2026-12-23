@@ -285,6 +285,9 @@ pub fn pulled(review: &Review) -> Vec<Value> {
 fn values(review: &Review, keep: impl Fn(&Comment) -> bool) -> Vec<Value> {
     let me = default_author(review);
     let mut cache: std::collections::HashMap<(String, Side), Vec<String>> = Default::default();
+    // The base and the renames once, not once a file: a review with a note
+    // on every hunk has comments in most of its files.
+    let base = OnceBase::new(review);
     review
         .comments
         .iter()
@@ -292,7 +295,7 @@ fn values(review: &Review, keep: impl Fn(&Comment) -> bool) -> Vec<Value> {
         .map(|c| {
             let lines = cache
                 .entry((c.path.clone(), c.side))
-                .or_insert_with(|| file_lines(review, &c.path, c.side).unwrap_or_default());
+                .or_insert_with(|| base.lines(review, &c.path, c.side).unwrap_or_default());
             let (line, outdated) = place(c, lines);
             let mut value = serde_json::to_value(c).unwrap_or(Value::Null);
             value["line"] = json!(line);
@@ -458,6 +461,41 @@ fn place(comment: &Comment, lines: &[String]) -> (u32, bool) {
     match found {
         Some(n) => (n as u32, false),
         None => (comment.line.min(lines.len().max(1) as u32), true),
+    }
+}
+
+/// The merge base and the renamed files' old paths, read once for many
+/// files' base text.
+struct OnceBase {
+    base: std::cell::OnceCell<Option<(String, std::collections::HashMap<String, String>)>>,
+}
+
+impl OnceBase {
+    fn new(_: &Review) -> OnceBase {
+        OnceBase {
+            base: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn lines(&self, review: &Review, path: &str, side: Side) -> Result<Vec<String>, Error> {
+        if side == Side::Head {
+            return file_lines(review, path, side);
+        }
+        let Some((base, renames)) = self.base.get_or_init(|| {
+            let base = review::merge_base(review).ok()?;
+            let renames = review::changes_from(review, &base)
+                .ok()?
+                .into_iter()
+                .filter_map(|c| Some((c.path, c.from?)))
+                .collect();
+            Some((base, renames))
+        }) else {
+            return file_lines(review, path, side);
+        };
+        let old = renames.get(path).map_or(path, String::as_str);
+        let bytes = crate::git::output(&review.path, &["cat-file", "blob", &format!("{base}:{old}")])
+            .map_err(|_| Error::new(format!("{path} isn't in {}'s base: it's new.", review.name)))?;
+        Ok(String::from_utf8_lossy(&bytes).lines().map(String::from).collect())
     }
 }
 

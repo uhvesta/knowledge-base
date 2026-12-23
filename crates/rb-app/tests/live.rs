@@ -156,15 +156,24 @@ fn live() {
     let (path, hash) = route.split_once('#').unwrap_or((&route, ""));
     screen.send(Action::Navigate(Route::parse(path, hash)));
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(8) {
+    while started.elapsed()
+        < Duration::from_secs(
+            std::env::var("RB_LIVE_WAIT")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(8),
+        )
+    {
         screen.settle();
     }
     // Again, now every file's diff is read, so a file in the address is
     // where the page stays.
-    screen.send(Action::Navigate(Route::parse(path, hash)));
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(2) {
-        screen.settle();
+    for _ in 0..3 {
+        screen.send(Action::Navigate(Route::parse(path, hash)));
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(2) {
+            screen.settle();
+        }
     }
     let dir = out_dir();
     std::fs::create_dir_all(&dir).unwrap();
