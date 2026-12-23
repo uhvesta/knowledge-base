@@ -557,7 +557,8 @@ pub enum Panel {
 /// How the editor shows a file's changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DiffOptions {
-    /// Old and new side by side, not one above the other.
+    /// Old and new side by side, not one above the other, in the editor
+    /// and in Files changed alike.
     pub split: bool,
     /// Only the changes and a few lines around them, not the whole file.
     pub changes_only: bool,

@@ -517,6 +517,22 @@ fn screens() {
         "/acme/sync/pull/7/files#src/sync.rs"
     );
     screen.shoot(&mut snapshots, "pull-files-sync");
+    // Split shows the old file beside the new, threads under their lines.
+    screen.act(|window, cx| window.click("sticky-diff-split", cx));
+    screen.settle();
+    assert!(screen.state(|s| s.diff.split));
+    // A long line wraps, and both sides of its row grow together.
+    screen.act(|window, _| {
+        let old = window.find("line-src/sync.rs-base-7").bounds();
+        let new = window.find("line-src/sync.rs-head-9").bounds();
+        assert!(f32::from(new.size.height) > 20., "line 9 wraps: {new:?}");
+        assert_eq!(old.size.height, new.size.height, "the sides stay lined up");
+        assert_eq!(old.top(), new.top());
+    });
+    screen.shoot(&mut snapshots, "pull-files-split");
+    screen.act(|window, cx| window.click("sticky-diff-unified", cx));
+    screen.settle();
+    assert!(screen.state(|s| !s.diff.split));
     // Viewed is Mark as Seen.
     screen.act(|window, cx| window.click("viewed-src/sync.rs", cx));
     let seen = |s: &State| s.detail().and_then(|d| d.change("src/sync.rs")).is_some_and(|c| c.seen);
