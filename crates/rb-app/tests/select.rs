@@ -107,6 +107,57 @@ impl Screen<'_> {
     }
 }
 
+/// Clicks along a row of a line, `y` down it, and holds the name each click
+/// finds against the one a double click there selects.
+#[track_caller]
+fn names_match(screen: &mut Screen, line: gpui_kit::Bounds<Pixels>, y: f32) {
+    let mut names = std::collections::BTreeSet::new();
+    let mut x = line.left() + px(75.);
+    while x < line.right() - px(30.) {
+        let at = point(x, line.top() + px(y));
+        screen.send(Action::HighlightWord(None));
+        screen.act(|window, cx| click(window, cx, at, 1));
+        let found = screen.state(|s| s.highlight.as_ref().map(|w| w.word.clone()));
+        screen.act(|window, cx| click(window, cx, at, 2));
+        let mut picked = String::new();
+        screen.act(|window, cx| picked = TextSelection::selected_text(window, cx));
+        // On the last half of a name's last letter, a double click takes what
+        // comes after it.
+        let picked = picked.trim();
+        if let Some(found) = found
+            && picked.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+        {
+            assert_eq!(found, picked, "at {at:?}");
+            names.insert(found);
+        }
+        x += px(11.);
+    }
+    assert!(names.len() > 1, "{names:?} at {y}");
+}
+
+fn click(window: &mut Window, cx: &mut App, position: Point<Pixels>, click_count: usize) {
+    let (button, modifiers) = (gpui_kit::MouseButton::Left, Default::default());
+    window.dispatch_event(
+        gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+        }),
+        cx,
+    );
+}
+
 fn pin_fonts() {
     let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kb-app/fonts");
     let output = out_dir();
@@ -191,27 +242,7 @@ fn selecting_and_copying_text() {
 
     // A double click takes a word, a triple click its paragraph.
     let word = point(d.left() + px(20.), d.top() + px(10.));
-    screen.act(|window, cx| {
-        window.dispatch_event(
-            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
-                button: gpui_kit::MouseButton::Left,
-                position: word,
-                modifiers: Default::default(),
-                click_count: 2,
-                first_mouse: false,
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
-                button: gpui_kit::MouseButton::Left,
-                position: word,
-                modifiers: Default::default(),
-                click_count: 2,
-            }),
-            cx,
-        );
-    });
+    screen.act(|window, cx| click(window, cx, word, 2));
     screen.settle();
     let mut picked = String::new();
     screen.act(|window, cx| picked = TextSelection::selected_text(window, cx));
@@ -303,6 +334,48 @@ fn selecting_and_copying_text() {
         "{text:?} {long:?}"
     );
     assert_eq!(text.trim().lines().count(), 1, "{text:?}");
+
+    // A click finds the name it's on, for go to definition, all along a line
+    // that wraps, and past the tabs of one that starts with them. What a
+    // double click selects says which name that is.
+    let long = screen.bounds(None, "line-src/sync.rs-head-9");
+    for y in [10., 30.] {
+        names_match(&mut screen, long, y);
+    }
+    let (review, hash) = screen.state(|s| (s.review.clone().unwrap(), s.texts["src/sync.rs"].hash.clone()));
+    let tabs = screen.state(|s| s.texts["src/sync.rs"].head.clone().unwrap().unwrap());
+    screen.send(Action::TextLoaded {
+        review,
+        path: "src/sync.rs".into(),
+        side: rb_app::api::Side::Head,
+        hash,
+        text: Ok(tabs.replace("    ", "\t")),
+    });
+    screen.settle();
+    let tabbed = screen.bounds(None, "line-src/sync.rs-head-9");
+    names_match(&mut screen, tabbed, 10.);
+
+    // F12 with a peek open goes to its definition, or to that of a name
+    // clicked since.
+    let name = |line, word: &str| rb_app::model::Word {
+        path: "src/sync.rs".into(),
+        line,
+        word: word.into(),
+        side: rb_app::api::Side::Head,
+    };
+    screen.send(Action::PeekDefinition(name(9, "retry")));
+    screen.settle();
+    assert!(screen.state(|s| s.def_peek.is_some()));
+    screen.send(Action::HighlightWord(Some(name(7, "scan"))));
+    screen.act(|window, cx| window.press("f12", cx));
+    screen.settle();
+    assert_eq!(
+        screen.state(|s| s.at_file.clone()),
+        Some(("src/sync.rs".into(), Some(14)))
+    );
+    screen.send(Action::GoBack);
+    screen.send(Action::HighlightWord(None));
+    screen.settle();
 
     // The notes on a hunk.
     let note = screen.bounds(Some("thread-8"), "message-8-0");

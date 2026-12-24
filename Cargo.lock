@@ -6904,7 +6904,7 @@ checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 [[package]]
 name = "seated-tree"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "tree-sitter",
 ]
@@ -8123,7 +8123,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-cpp"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "seated-tree",
  "tree-sitter",
@@ -8134,7 +8134,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-go"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "seated-tree",
  "tree-sitter",
@@ -8145,7 +8145,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-hir"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "serde",
  "tree-sitter",
@@ -8154,7 +8154,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-index"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "uhdiff-hir",
 ]
@@ -8162,7 +8162,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-java"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "seated-tree",
  "tree-sitter",
@@ -8173,12 +8173,12 @@ dependencies = [
 [[package]]
 name = "uhdiff-mmap"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 
 [[package]]
 name = "uhdiff-nav"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "uhdiff-cpp",
  "uhdiff-go",
@@ -8198,7 +8198,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-pipeline"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "serde",
  "uhdiff-hir",
@@ -8211,7 +8211,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-proto"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "uhdiff-hir",
 ]
@@ -8219,7 +8219,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-python"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "seated-tree",
  "tree-sitter",
@@ -8230,7 +8230,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-report"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "serde",
  "uhdiff-hir",
@@ -8240,7 +8240,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-resolve"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "serde",
  "uhdiff-hir",
@@ -8251,7 +8251,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-rust"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "seated-tree",
  "tree-sitter",
@@ -8262,7 +8262,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-starlark"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "seated-tree",
  "tree-sitter",
@@ -8273,7 +8273,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-swift"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "seated-tree",
  "tree-sitter",
@@ -8284,7 +8284,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-ts"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "seated-tree",
  "tree-sitter",
@@ -8295,7 +8295,7 @@ dependencies = [
 [[package]]
 name = "uhdiff-zig"
 version = "0.1.0"
-source = "git+https://github.com/uhvesta/uh?rev=d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e#d8bf9f3caa7a7dca29331b9f37cd2f79cc84507e"
+source = "git+https://github.com/uhvesta/uh?rev=6b18135304e2a194818346576e36a2a9bc6f2e8d#6b18135304e2a194818346576e36a2a9bc6f2e8d"
 dependencies = [
  "seated-tree",
  "tree-sitter",

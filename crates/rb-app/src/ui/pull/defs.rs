@@ -135,7 +135,17 @@ fn card(state: &State, peek: &DefPeek, send: &Send) -> impl IntoElement {
             Some(Ok(text)) => code(text, place.line, &place.path).into_any_element(),
         },
     };
-    let guessed = (!state.uh_on() && place.is_some()).then(|| {
+    let failed = [&state.symbols, &state.base_symbols]
+        .into_iter()
+        .flatten()
+        .map(|k| k.0.failed.as_str())
+        .find(|f| !f.is_empty());
+    let guess = match failed {
+        Some(why) => Some(format!("{why}, so this was found by name.")),
+        None => (!state.uh_on())
+            .then(|| "uh is off, so this was found by name. Turn uh on in the toolbar to follow names exactly.".into()),
+    };
+    let guessed = guess.filter(|_| place.is_some()).map(|why| {
         div()
             .px(px(12.))
             .py(px(4.))
@@ -143,7 +153,7 @@ fn card(state: &State, peek: &DefPeek, send: &Send) -> impl IntoElement {
             .border_color(ink(BORDER))
             .text_size(px(11.))
             .text_color(ink(FG_MUTED))
-            .child("uh is off, so this was found by name. Turn uh on in the toolbar to follow names exactly.")
+            .child(why)
     });
     div()
         .id("def-peek")

@@ -754,6 +754,8 @@ pub struct Symbols {
     pub source: String,
     /// Whether rb web asked uh.
     pub uh: bool,
+    /// Why uh gave nothing when it was asked: these are then a scan's.
+    pub failed: String,
     pub symbols: Vec<Symbol>,
     pub refs: Vec<Ref>,
     /// Each (file, line, name)'s place in [`Self::refs`].

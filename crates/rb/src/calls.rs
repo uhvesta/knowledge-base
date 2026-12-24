@@ -95,7 +95,12 @@ fn within(qualified: &str) -> &str {
 
 /// What a name in a file belongs to: `Query` for `Query.parse`.
 fn owner(symbol: &Symbol) -> &str {
+    // uh marks a second one with its line, as `Id.from#12`.
     let whole = within(&symbol.qualified);
+    let whole = match whole.rsplit_once('#') {
+        Some((name, line)) if line.parse::<u32>().is_ok() => name,
+        _ => whole,
+    };
     whole
         .strip_suffix(symbol.name.as_str())
         .map(|o| o.trim_end_matches(['.', '$', '/', ':']))
@@ -725,5 +730,6 @@ pub fn run() {
         };
         assert_eq!(of("src/a.rs::Query.parse", "parse"), "Query");
         assert_eq!(of("src/a.rs::parse", "parse"), "");
+        assert_eq!(of("src/a.rs::Id.from#12", "from"), "Id");
     }
 }

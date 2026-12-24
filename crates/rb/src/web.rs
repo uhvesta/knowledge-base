@@ -21,7 +21,7 @@
 //! request, and a connection carries many requests, so the page stays
 //! quick in a big checkout and over a forward.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::comments::{self, New};
-use crate::review::Change;
+use crate::review::{Change, Kind};
 use crate::store::{Review, Side, State, Store};
 use crate::{Error, git, review};
 
@@ -1346,8 +1346,10 @@ fn settings() -> crate::config::Config {
 fn symbols(shared: &Shared, name: &str, uh: bool, base: bool) -> Result<Response, Error> {
     let state = shared.store().load()?;
     let review = &state.reviews[index(&state, name)?];
-    let snapshot = snapshot(shared, review)?;
+    // The files as they are once it's this request's turn: ones asked for
+    // while an earlier answer was worked out all get the latest.
     let _reading = lock(&shared.reading);
+    let snapshot = snapshot(shared, review)?;
     let found = found(shared, review, &snapshot, uh, base)?;
     Ok(Response {
         status: 200,
@@ -1381,11 +1383,26 @@ fn found(shared: &Shared, review: &Review, snapshot: &Snapshot, uh: bool, base: 
     if let Some(found) = cached {
         return Ok(found);
     }
-    let mut symbols = crate::symbols::find(&review.path, &snapshot.tree, uh);
-    if base {
+    let symbols = if base {
+        let head = found(shared, review, snapshot, uh, false)?.symbols.clone();
         let changed = snapshot.changes.iter().map(|c| c.path.clone()).collect();
-        symbols = crate::symbols::on_base(symbols, base_symbols(shared, review, snapshot, uh)?, &changed);
-    }
+        crate::symbols::on_base(head, base_symbols(shared, review, snapshot, uh)?, &changed)
+    } else {
+        // Not the files the review deletes, which rb can put back to look at.
+        let gone: HashSet<&str> = snapshot
+            .changes
+            .iter()
+            .filter(|c| c.status == Kind::Deleted)
+            .map(|c| c.path.as_str())
+            .collect();
+        let files: Vec<String> = snapshot
+            .tree
+            .iter()
+            .filter(|p| !gone.contains(p.as_str()))
+            .cloned()
+            .collect();
+        crate::symbols::find(&review.path, &files, uh)
+    };
     let body = serde_json::to_vec(&symbols).map_err(|e| Error::new(e.to_string()))?;
     let found = Arc::new(Found { symbols, body });
     lock(&shared.symbols).insert(slot, (key, found.clone()));
@@ -1398,9 +1415,9 @@ fn found(shared: &Shared, review: &Review, snapshot: &Snapshot, uh: bool, base: 
 fn calls(shared: &Shared, name: &str, path: Option<&str>) -> Result<Response, Error> {
     let state = shared.store().load()?;
     let review = &state.reviews[index(&state, name)?];
+    let _reading = lock(&shared.reading);
     let snapshot = snapshot(shared, review)?;
     let key = state_of(review, &snapshot);
-    let _reading = lock(&shared.reading);
     let cached = lock(&shared.calls)
         .get(&review.name)
         .filter(|(k, _)| *k == key)
@@ -1410,6 +1427,9 @@ fn calls(shared: &Shared, name: &str, path: Option<&str>) -> Result<Response, Er
         None => {
             let head = found(shared, review, &snapshot, true, false)?;
             let base = base_symbols(shared, review, &snapshot, true)?;
+            if let Some(why) = [&head.symbols, &base].iter().map(|s| &s.failed).find(|f| !f.is_empty()) {
+                return Err(Error::new(format!("The calls come from uh, and {why}.")));
+            }
             let graph = Arc::new(crate::calls::Graph::new(
                 &review.path,
                 &head.symbols,
@@ -1454,10 +1474,13 @@ fn base_symbols(
             continue;
         };
         let to = dir.join(&change.path);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::new(e.to_string()))?;
+        // A file whose name is now a folder's has no place beside what's in
+        // the folder. The rest still count.
+        if to.parent().is_some_and(|p| std::fs::create_dir_all(p).is_err())
+            || std::fs::write(&to, bytes.as_slice()).is_err()
+        {
+            continue;
         }
-        std::fs::write(&to, bytes.as_slice()).map_err(|e| Error::new(e.to_string()))?;
         written.push(change.path.clone());
     }
     std::fs::create_dir_all(&dir).map_err(|e| Error::new(e.to_string()))?;

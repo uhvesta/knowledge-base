@@ -1242,3 +1242,81 @@ fn settings_turn_uhs_extras_off_in_rb_web() {
     assert!(world.rb_fails(&repo, &["config"]).contains("config.toml"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "uh-extras = maybe\n");
 }
+
+/// Go to definition for code uh can't read: the server answers with a scan and
+/// why, and goes on. Before uh had a process of its own, this ended rb web.
+#[test]
+fn code_uh_stops_on_leaves_the_server_running() {
+    let world = World::new();
+    let repo = world.review();
+    // A test that stores the function it tests, which had uh go round for
+    // good, and code nested deeper than a thread's usual stack takes.
+    world.write(repo.join("go.mod"), "module example.com/m\n\ngo 1.21\n");
+    world.write(repo.join("foo/foo.go"), "package foo\n\nfunc New() int { return 1 }\n");
+    world.write(
+        repo.join("foo/foo_test.go"),
+        "package foo_test\n\nimport \"example.com/m/foo\"\n\nvar New = foo.New\n",
+    );
+    let nested = format!(
+        "fn deep(a: i32) -> i32 {{ {}a{} }}\n",
+        "(".repeat(4000),
+        ")".repeat(4000)
+    );
+    world.write(repo.join("src/deep.rs"), &nested);
+    world.git(&repo, &["add", "-A"]);
+    world.git(&repo, &["commit", "-q", "-m", "more"]);
+    let server = Server::start(&world);
+    let found = server.get("/api/symbols?r=widgets&uh=1");
+    assert_eq!(found["source"], "uh", "{found}");
+    assert_eq!(found["failed"], Value::Null);
+    let names: Vec<&str> = found["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    assert!(names.contains(&"New") && names.contains(&"deep"), "{names:?}");
+
+    // Deeper than any stack: uh is lost, and nothing else.
+    let bottomless = format!(
+        "fn deep(a: i32) -> i32 {{ {}a{} }}\n",
+        "(".repeat(900_000),
+        ")".repeat(900_000)
+    );
+    world.write(repo.join("src/deep.rs"), &bottomless);
+    let found = server.get("/api/symbols?r=widgets&uh=1");
+    assert_eq!(found["source"], "scan");
+    assert!(
+        found["failed"].as_str().unwrap().contains("uh stopped"),
+        "{}",
+        found["failed"]
+    );
+    assert!(found["symbols"].as_array().unwrap().iter().any(|s| s["name"] == "two"));
+    let (status, _, body) = server.request("GET", "/api/calls?r=widgets&p=src/lib.rs", None, &[]);
+    assert!(status >= 400 && String::from_utf8_lossy(&body).contains("uh stopped"));
+    assert_eq!(server.get("/api/reviews")["reviews"].as_array().unwrap().len(), 1);
+}
+
+/// uh reads the whole folder. What isn't the review's stays out, and so do the
+/// files it deletes, which rb puts back to look at.
+#[test]
+fn definitions_come_from_the_reviews_own_files() {
+    let world = World::new();
+    let repo = world.review();
+    world.write(repo.join(".gitignore"), ".venv/\n");
+    world.write(repo.join(".venv/lib/two.rs"), "fn two() {}\n");
+    world.write(repo.join("src/gone.rs"), "fn two() {}\n");
+    world.git(&repo, &["add", "-A"]);
+    world.git(&repo, &["commit", "-q", "-m", "ignored"]);
+    let server = Server::start(&world);
+    let found = server.get("/api/symbols?r=widgets&uh=1");
+    let mut files: Vec<&str> = found["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == "two")
+        .filter_map(|s| s["file"].as_str())
+        .collect();
+    files.sort_unstable();
+    assert_eq!(files, ["src/gone.rs", "src/lib.rs"], "nothing git ignores");
+}

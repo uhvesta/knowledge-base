@@ -669,6 +669,10 @@ enum Command {
         #[arg(long, value_name = "MODEL")]
         annotator_model: Option<String>,
     },
+    /// uh's definitions of a folder, as JSON, for rb web, which runs this as
+    /// a process of its own.
+    #[command(hide = true, name = symbols::apart::COMMAND)]
+    UhIndex { folder: PathBuf },
     /// List rb's settings, or change one: `rb config uh-extras off` takes
     /// what uh adds out of rb web (the Calls panel, peek, go to definition
     /// and the uh button), and `rb config calls-panel off` only the Calls
@@ -734,6 +738,9 @@ fn run(cli: Cli) -> Result<(), Error> {
         }
         Command::Remote { action } => return remote::command(action.as_ref(), cli.json),
         Command::Ssh(args) => return remote::ssh(args, cli.json),
+        Command::UhIndex { folder } => {
+            return symbols::apart::index(folder).map_err(|e| Error::new(e.to_string()));
+        }
         Command::Config { setting, value } => {
             let (text, answer) = config::run(setting.as_deref(), value.map(|v| v == Switch::On))?;
             if cli.json {
@@ -2024,6 +2031,7 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             }
         }
         Command::Mcp
+        | Command::UhIndex { .. }
         | Command::Web { .. }
         | Command::Install { .. }
         | Command::Uninstall { .. }

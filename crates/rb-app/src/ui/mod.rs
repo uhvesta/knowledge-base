@@ -951,8 +951,13 @@ impl Workbench {
             // F12 acts on the name last clicked, as VS Code's
             // act on the one the cursor is in.
             .on_action(cx.listener(|this, _: &Definition, _, cx| {
-                // In a peek, F12 goes to the definition it shows.
-                if this.read(|s| s.def_peek.is_some()) {
+                // In a peek, F12 goes to the definition it shows, unless
+                // you've clicked another name since.
+                if this.read(|s| {
+                    s.def_peek
+                        .as_ref()
+                        .is_some_and(|p| !p.places.is_empty() && s.highlight.as_ref().is_none_or(|w| *w == p.word))
+                }) {
                     return this.send(Action::DefPeekGo, cx);
                 }
                 match this.read(|s| s.highlight.clone()) {

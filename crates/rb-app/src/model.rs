@@ -453,6 +453,13 @@ pub struct State {
     /// A go to definition or peek waiting for definitions to arrive, and
     /// whether it's a peek.
     pub pending_def: Option<(Word, bool)>,
+    /// The view it was asked in. It's dropped when you've left that.
+    pub pending_view: View,
+    /// Goes up each time what's known of where things are defined is let go,
+    /// so an answer asked for before that isn't taken for the new one.
+    pub symbols_version: u64,
+    /// The last time it was asked for failed.
+    pub symbols_failed: bool,
     /// Where each go to definition came from, newest last.
     pub back: Vec<Back>,
     /// A line for the focused editor to scroll to, with the jump it's for.
@@ -578,12 +585,20 @@ pub struct Back {
     pub view: View,
     pub path: String,
     pub line: u32,
+    /// The base's line for a removed one.
+    pub side: Side,
 }
 
 /// Why a name has no definition: uh reads only the review's checkout, so a
 /// name from a library, such as std's Duration, has none, and with uh off
 /// rb only guesses by name.
 pub fn not_found(word: &Word, symbols: &Symbols) -> String {
+    if !symbols.failed.is_empty() {
+        return format!(
+            "No definition found for {}. {}, so rb only looked for a definition with this name.",
+            word.word, symbols.failed
+        );
+    }
     let uh = if symbols.uh {
         "uh reads only the files in this review's checkout, so a name from a library or the standard library has no definition here."
     } else {
@@ -1126,7 +1141,8 @@ pub enum Action {
     /// The pull request's changes as a flat list, or as a tree.
     SetPullList(bool),
     /// rb web's answer to where things are defined.
-    SymbolsLoaded(String, Result<Symbols, String>),
+    /// The review, [`State::symbols_version`] when it was asked, the answer.
+    SymbolsLoaded(String, u64, Result<Symbols, String>),
     /// A word was clicked in the editor, or the click was elsewhere.
     HighlightWord(Option<Word>),
     /// Go to where a word is defined, as F12 and ⌘-click.
@@ -1171,7 +1187,7 @@ pub enum Action {
     /// Back to where the last go to definition left from, as ⌃-.
     GoBack,
     /// The definitions as they were at the base, for removed lines.
-    BaseSymbolsLoaded(String, Result<Symbols, String>),
+    BaseSymbolsLoaded(String, u64, Result<Symbols, String>),
     /// Say something in the status bar.
     Notice(String),
     /// Fold a file away in Files changed, or open it again.
@@ -1575,7 +1591,8 @@ impl Reducer for Editor {
 
 impl Editor {
     fn load_symbols(&self, state: &mut State) -> Effect<Action> {
-        if state.view != View::Editor {
+        // After a failure, only another go to definition asks again.
+        if state.view != View::Editor || state.symbols_failed {
             return Effect::none();
         }
         self.load_symbols_now(state)
@@ -1592,10 +1609,10 @@ impl Editor {
         };
         state.symbols_loading = true;
         let api = self.api.clone();
-        let uh = state.uh;
+        let (uh, version) = (state.uh, state.symbols_version);
         Effect::future(async move {
             let symbols = api.symbols(&name, uh).await;
-            Action::SymbolsLoaded(name, symbols)
+            Action::SymbolsLoaded(name, version, symbols)
         })
         .cancellable("symbols", true)
     }
@@ -1690,7 +1707,11 @@ impl Editor {
             name: node.name.clone(),
             path: node.file.clone(),
             line: node.line,
-            side: Side::Head,
+            side: if removed && state.view == View::Files {
+                Side::Base
+            } else {
+                Side::Head
+            },
         };
         if state.view == View::Files && !removed {
             Self::reveal(state, &node.file, node.line, node.end);
@@ -1759,6 +1780,7 @@ impl Editor {
             return (Some(symbols), Effect::none());
         }
         state.pending_def = Some((word.clone(), peek));
+        state.pending_view = state.view;
         let effect = if word.side == Side::Base {
             self.load_base_symbols(state)
         } else {
@@ -1776,16 +1798,50 @@ impl Editor {
         };
         state.base_symbols_loading = true;
         let api = self.api.clone();
-        let uh = state.uh;
+        let (uh, version) = (state.uh, state.symbols_version);
         Effect::future(async move {
             let symbols = api.symbols_at(&name, uh, Side::Base).await;
-            Action::BaseSymbolsLoaded(name, symbols)
+            Action::BaseSymbolsLoaded(name, version, symbols)
         })
         .cancellable("base-symbols", true)
     }
 
+    /// Forgets where things are defined, on both sides: what was read is no
+    /// longer so, and an answer still on its way isn't either.
+    fn forget_symbols(state: &mut State) {
+        state.symbols_version += 1;
+        state.symbols_failed = false;
+        state.symbols = None;
+        state.symbols_loading = false;
+        state.base_symbols = None;
+        state.base_symbols_loading = false;
+    }
+
+    /// Asks again for what a go to definition is waiting for, after
+    /// [`Self::forget_symbols`].
+    fn ask_pending(&self, state: &mut State) -> Effect<Action> {
+        match state.pending_def.clone() {
+            Some((word, _)) if word.side == Side::Base => self.load_base_symbols(state),
+            Some(_) => self.load_symbols_now(state),
+            None => Effect::none(),
+        }
+    }
+
+    /// Reading where things are defined failed. It isn't kept as an answer
+    /// with nothing in it, so the next go to definition asks again.
+    fn symbols_error(state: &mut State, error: &str) {
+        state.symbols_failed = true;
+        if state.pending_def.take().is_some() {
+            state.notice = Some(format!("Couldn't read where things are defined: {error} Try again."));
+        }
+    }
+
     /// A go to definition or peek asked before the definitions came.
     fn run_pending(&self, state: &mut State) -> Effect<Action> {
+        if state.pending_def.is_some() && state.view != state.pending_view {
+            // You went on to something else: don't pull the page back.
+            state.pending_def = None;
+        }
         let ready = |w: &Word| {
             if w.side == Side::Base {
                 state.base_symbols.is_some()
@@ -1826,6 +1882,43 @@ impl Editor {
         })
     }
 
+    /// Where a line of a file's base version is now, if the change kept it.
+    fn kept_line(state: &State, path: &str, line: u32) -> Option<u32> {
+        let text = state.texts.get(path)?;
+        let read = |side: &Option<Result<String, String>>| side.as_ref()?.as_ref().ok().cloned();
+        let (base, head) = (read(&text.base)?, read(&text.head)?);
+        similar::TextDiff::from_lines(base.as_str(), head.as_str())
+            .iter_all_changes()
+            .find(|c| c.old_index() == Some(line as usize - 1))?
+            .new_index()
+            .map(|i| i as u32 + 1)
+    }
+
+    /// Scrolls Files changed to a line of a file, as it is now or as it was
+    /// at the base, with `below` lines after it, showing the file when a
+    /// filter hides it.
+    fn show_in_files(&self, state: &mut State, path: String, line: u32, side: Side, below: u32) -> Effect<Action> {
+        let hidden = state
+            .detail()
+            .is_some_and(|d| !state.shown_files(d).iter().any(|f| f.path == path));
+        if hidden {
+            state.file_filter.clear();
+            state.hide_viewed = false;
+            state.hidden_kinds.clear();
+            state.notice = Some(format!("Took the file filter off to show {path}."));
+        }
+        let now = match side {
+            Side::Head => Some(line),
+            Side::Base => Self::kept_line(state, &path, line),
+        };
+        if let Some(now) = now {
+            Self::reveal(state, &path, now, now + below);
+        }
+        let effect = self.reduce(state, Action::JumpTo(path, Some(line)));
+        state.at_base = side == Side::Base;
+        effect
+    }
+
     /// Goes to a definition, leaving Back to return to the word. In Files
     /// changed it scrolls there when the file is among the changes, and
     /// otherwise opens it in the editor.
@@ -1838,13 +1931,10 @@ impl Editor {
             view: state.view,
             path: word.path.clone(),
             line: word.line,
+            side: word.side,
         });
         if state.view == View::Files && in_review {
-            let line = (place.side == Side::Head).then_some(place.line);
-            if let Some(line) = line {
-                Self::reveal(state, &place.path, line, line + 12);
-            }
-            return self.reduce(state, Action::JumpTo(place.path, line));
+            return self.show_in_files(state, place.path, place.line, place.side, 12);
         }
         if state.view != View::Editor {
             state.overlay = None;
@@ -2541,8 +2631,8 @@ impl Editor {
                 let mut effect = self.load_reviews();
                 if state.review.as_deref() == Some(name.as_str()) {
                     // Asked again once the review is read again.
-                    state.symbols = None;
-                    state.symbols_loading = false;
+                    Self::forget_symbols(state);
+                    effect = effect.and(self.ask_pending(state));
                     if !state.calls.slots.is_empty() {
                         state.calls.version += 1;
                     }
@@ -2566,8 +2656,9 @@ impl Editor {
                 state.composer = None;
                 state.open_folders.clear();
                 state.pull_closed.clear();
-                state.symbols = None;
-                state.symbols_loading = false;
+                Self::forget_symbols(state);
+                state.pending_def = None;
+                state.def_peek = None;
                 state.revealed.clear();
                 state.back.clear();
                 state.calls.slots.clear();
@@ -2632,15 +2723,26 @@ impl Editor {
                 Effect::none()
             }
             Action::OpenFile(path) => self.open(state, Tab::File(path)),
-            Action::SymbolsLoaded(name, symbols) => {
-                if state.review.as_deref() != Some(name.as_str()) {
+            Action::SymbolsLoaded(name, version, symbols) => {
+                if state.review.as_deref() != Some(name.as_str()) || version != state.symbols_version {
                     return Effect::none();
                 }
                 state.symbols_loading = false;
-                // A failure counts as nothing found, so it isn't asked again
-                // until the review changes.
-                state.symbols = Some(Known(Arc::new(symbols.unwrap_or_default())));
-                self.run_pending(state)
+                match symbols {
+                    Ok(symbols) => {
+                        if !symbols.failed.is_empty() {
+                            state.notice =
+                                Some(format!("{}, so go to definition guesses by name here.", symbols.failed));
+                        }
+                        state.symbols = Some(Known(Arc::new(symbols)));
+                        state.symbols_failed = false;
+                        self.run_pending(state)
+                    }
+                    Err(e) => {
+                        Self::symbols_error(state, &e);
+                        Effect::none()
+                    }
+                }
             }
             Action::HighlightWord(word) => {
                 state.highlight = word;
@@ -2732,7 +2834,7 @@ impl Editor {
                 };
                 state.def_peek = None;
                 if back.view == View::Files {
-                    self.reduce(state, Action::JumpTo(back.path, Some(back.line)))
+                    self.show_in_files(state, back.path, back.line, back.side, 0)
                 } else {
                     if state.view != View::Editor {
                         state.view = View::Editor;
@@ -2741,22 +2843,27 @@ impl Editor {
                     self.go_to(state, back.path, back.line)
                 }
             }
-            Action::BaseSymbolsLoaded(name, symbols) => {
-                if state.review.as_deref() != Some(name.as_str()) {
+            Action::BaseSymbolsLoaded(name, version, symbols) => {
+                if state.review.as_deref() != Some(name.as_str()) || version != state.symbols_version {
                     return Effect::none();
                 }
                 state.base_symbols_loading = false;
-                state.base_symbols = Some(Known(Arc::new(symbols.unwrap_or_default())));
-                self.run_pending(state)
+                match symbols {
+                    Ok(symbols) => {
+                        state.base_symbols = Some(Known(Arc::new(symbols)));
+                        self.run_pending(state)
+                    }
+                    Err(e) => {
+                        Self::symbols_error(state, &e);
+                        Effect::none()
+                    }
+                }
             }
             Action::SetUh(_) if !state.uh_extras => Effect::none(),
             Action::SetUh(on) => {
                 state.uh = Some(on);
                 // Asked again, with uh or without, once the editor shows.
-                state.symbols = None;
-                state.symbols_loading = false;
-                state.base_symbols = None;
-                state.base_symbols_loading = false;
+                Self::forget_symbols(state);
                 state.peek = None;
                 state.def_peek = None;
                 state.notice = if on && state.calls.shown {
@@ -2919,10 +3026,7 @@ impl Editor {
                 if !uh_extras {
                     // What came before the answer goes too.
                     state.uh = None;
-                    state.symbols = None;
-                    state.symbols_loading = false;
-                    state.base_symbols = None;
-                    state.base_symbols_loading = false;
+                    Self::forget_symbols(state);
                     state.pending_def = None;
                     state.def_peek = None;
                     state.peek = None;

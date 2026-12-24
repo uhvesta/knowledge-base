@@ -7,13 +7,12 @@
 //! Files in languages uh doesn't read get a quick scan for definitions.
 
 use std::collections::HashSet;
-use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// One definition: a function, a type or a constant.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Symbol {
     pub name: String,
     pub qualified: String,
@@ -23,7 +22,7 @@ pub struct Symbol {
     pub line: u32,
     pub end: u32,
     /// A test, as uh marks one. The scan can't tell, so it says no.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test: bool,
 }
 
@@ -36,7 +35,7 @@ impl Symbol {
 
 /// A name on a line that uh resolved: `name` there means the symbols at
 /// these places in [`Symbols::symbols`].
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Ref {
     pub file: String,
     pub line: u32,
@@ -44,13 +43,17 @@ pub struct Ref {
     pub to: Vec<usize>,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Symbols {
     /// "uh", "scan", or "none" when neither found anything.
     pub source: String,
     /// Whether uh was asked: off with `rb web --no-uh`, or when the editor
     /// turns it off.
     pub uh: bool,
+    /// Why uh gave nothing, when it was asked and stopped or gave up. The
+    /// definitions are then a scan's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub failed: String,
     pub symbols: Vec<Symbol>,
     pub refs: Vec<Ref>,
 }
@@ -60,19 +63,20 @@ pub struct Symbols {
 const MOST: usize = 60_000;
 
 /// Asks uh about the checkout, and scans the files uh found nothing in.
-/// With `uh` off, only scans.
+/// With `uh` off, only scans. Only `files` count: uh reads the whole folder,
+/// with what git ignores, such as `.venv` or another worktree inside it.
 pub fn find(root: &Path, files: &[String], uh: bool) -> Symbols {
-    let index = if uh {
-        // A parser bug in uh shouldn't take the server down with it.
-        panic::catch_unwind(AssertUnwindSafe(|| uhdiff_nav::Index::build(root)))
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default()
+    let mut found = if uh {
+        apart::read(root).unwrap_or_else(|failed| Symbols {
+            failed,
+            ..Symbols::default()
+        })
     } else {
-        uhdiff_nav::Index::default()
+        Symbols::default()
     };
-    let mut found = from_index(&index);
     found.uh = uh;
+    let ours: HashSet<&str> = files.iter().map(String::as_str).collect();
+    found.keep(|s| ours.contains(s.file.as_str()));
     let covered: HashSet<&str> = found.symbols.iter().map(|s| s.file.as_str()).collect();
     let (known, rest): (Vec<String>, Vec<String>) = files.iter().cloned().partition(|f| covered.contains(f.as_str()));
     // uh reads functions and types, so its files' constants come from here.
@@ -96,6 +100,122 @@ pub fn find(root: &Path, files: &[String], uh: bool) -> Symbols {
     found
 }
 
+impl Symbols {
+    /// Leaves out the definitions `wanted` doesn't want, and past [`MOST`],
+    /// with the references to them.
+    fn keep(&mut self, wanted: impl Fn(&Symbol) -> bool) {
+        let mut kept = 0;
+        let places: Vec<Option<usize>> = self
+            .symbols
+            .iter()
+            .map(|s| {
+                (kept < MOST && wanted(s)).then(|| {
+                    kept += 1;
+                    kept - 1
+                })
+            })
+            .collect();
+        let mut of = places.iter();
+        self.symbols.retain(|_| of.next().is_some_and(Option::is_some));
+        for r in &mut self.refs {
+            r.to = r.to.iter().filter_map(|&t| places.get(t).copied().flatten()).collect();
+        }
+        self.refs.retain(|r| !r.to.is_empty());
+    }
+}
+
+/// uh, in a process of its own. It reads whatever code is in the checkout, and
+/// a bug it meets there can be one no program recovers from, such as running
+/// out of stack, or can keep it busy for good. Neither may take rb web along.
+pub mod apart {
+    use std::io::{Read as _, Write as _};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::{Symbols, from_index};
+
+    /// The hidden command that is that process: `rb uh-index FOLDER`.
+    pub const COMMAND: &str = "uh-index";
+    /// The stack each of its threads may use. uh goes one call deeper for
+    /// each level code is nested, and minified code nests thousands of them.
+    /// Only what's used is taken.
+    const STACK: usize = 128 << 20;
+    /// How long it may take. A checkout of a million lines takes seconds.
+    const LONGEST: Duration = Duration::from_secs(120);
+
+    /// What the process does: prints uh's definitions as JSON.
+    pub fn index(root: &Path) -> std::io::Result<()> {
+        // rb web may be gone before it can stop this.
+        std::thread::spawn(|| {
+            std::thread::sleep(LONGEST * 2);
+            std::process::exit(1);
+        });
+        let mut out = std::io::stdout().lock();
+        serde_json::to_writer(&mut out, &from_index(&uhdiff_nav::Index::build(root)?))?;
+        out.flush()
+    }
+
+    /// uh's definitions of the checkout, or why there are none.
+    pub fn read(root: &Path) -> Result<Symbols, String> {
+        if cfg!(test) {
+            // A test's program isn't rb.
+            return Ok(from_index(&uhdiff_nav::Index::build(root).map_err(|e| e.to_string())?));
+        }
+        match program() {
+            Some(rb) => ask(Command::new(rb).arg(COMMAND).arg(root), LONGEST),
+            None => Err("uh needs rb web started again, since rb was updated".into()),
+        }
+    }
+
+    /// This rb. An upgrade may have taken its file away since rb web started,
+    /// and Linux still runs it then.
+    fn program() -> Option<PathBuf> {
+        let running = Path::new("/proc/self/exe");
+        if running.exists() {
+            return Some(running.into());
+        }
+        std::env::current_exe().ok().filter(|exe| exe.exists())
+    }
+
+    /// Runs it, for at most `longest`.
+    pub fn ask(command: &mut Command, longest: Duration) -> Result<Symbols, String> {
+        let mut child = command
+            .env("RUST_MIN_STACK", STACK.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("uh couldn't start: {e}"))?;
+        let mut out = child.stdout.take().expect("a pipe");
+        // Read as it comes, so a full pipe doesn't hold it up.
+        let reader = std::thread::spawn(move || {
+            let mut all = Vec::new();
+            out.read_to_end(&mut all).map(|_| all)
+        });
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() < longest => std::thread::sleep(Duration::from_millis(10)),
+                gone => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(match gone {
+                        Err(e) => format!("uh was lost: {e}"),
+                        _ => format!("uh didn't finish in {} seconds", longest.as_secs()),
+                    });
+                }
+            }
+        };
+        let all = reader.join().ok().and_then(Result::ok).unwrap_or_default();
+        if !status.success() {
+            return Err("uh stopped on code it couldn't read".into());
+        }
+        serde_json::from_slice(&all).map_err(|e| format!("uh's answer made no sense: {e}"))
+    }
+}
+
 /// The checkout as it was at the base: the base's own versions of the
 /// files the change touched, `old`, as [`find`] reads them from a folder
 /// that holds them under the names the diff shows, and the head's
@@ -105,6 +225,7 @@ pub fn on_base(head: Symbols, old: Symbols, changed: &HashSet<String>) -> Symbol
     let mut out = Symbols {
         source: head.source.clone(),
         uh: head.uh,
+        failed: if old.failed.is_empty() { head.failed } else { old.failed },
         symbols: head
             .symbols
             .into_iter()
@@ -131,7 +252,6 @@ pub fn from_index(index: &uhdiff_nav::Index) -> Symbols {
     let symbols: Vec<Symbol> = index
         .definitions()
         .iter()
-        .take(MOST)
         .map(|def| Symbol {
             name: def.name.clone(),
             qualified: def.qualified_name.clone(),
@@ -159,6 +279,7 @@ pub fn from_index(index: &uhdiff_nav::Index) -> Symbols {
     Symbols {
         source: "uh".into(),
         uh: true,
+        failed: String::new(),
         symbols,
         refs,
     }
@@ -379,6 +500,24 @@ pub fn scan_text(path: &str, text: &str) -> Vec<Symbol> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn uh_failing_or_taking_too_long_is_an_answer() {
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+        let ask = |script: &str, longest| apart::ask(Command::new("sh").args(["-c", script]), longest);
+        let minute = Duration::from_secs(60);
+        let stopped = ask("kill -ABRT $$", minute).unwrap_err();
+        assert!(stopped.contains("uh stopped"), "{stopped}");
+        let started = Instant::now();
+        let late = ask("exec sleep 60", Duration::from_millis(200)).unwrap_err();
+        assert!(late.contains("didn't finish"), "{late}");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(ask("echo hello", minute).is_err());
+        let some = r#"{"source":"uh","uh":true,"symbols":[],"refs":[]}"#;
+        assert_eq!(ask(&format!("echo '{some}'"), minute).unwrap().source, "uh");
+    }
 
     #[test]
     fn uh_resolves_names_and_the_scan_covers_the_rest() {

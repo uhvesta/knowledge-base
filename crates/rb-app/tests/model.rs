@@ -641,7 +641,7 @@ fn symbols_read(store: &mut TestStore<Editor>) {
     }
     store.receive_matching(
         "SymbolsLoaded",
-        |a| matches!(a, Action::SymbolsLoaded(_, Ok(_))),
+        |a| matches!(a, Action::SymbolsLoaded(_, _, Ok(_))),
         |s| assert!(s.symbols.is_some()),
     );
 }
@@ -710,7 +710,7 @@ fn files_changed_peeks_goes_to_definitions_and_back() {
     if !had {
         store.receive_matching(
             "SymbolsLoaded",
-            |a| matches!(a, Action::SymbolsLoaded(_, Ok(_))),
+            |a| matches!(a, Action::SymbolsLoaded(_, _, Ok(_))),
             |_| {},
         );
     }
@@ -746,7 +746,7 @@ fn files_changed_peeks_goes_to_definitions_and_back() {
     store.send(Action::PeekDefinition(copy), |_| {});
     store.receive_matching(
         "BaseSymbolsLoaded",
-        |a| matches!(a, Action::BaseSymbolsLoaded(_, Ok(_))),
+        |a| matches!(a, Action::BaseSymbolsLoaded(_, _, Ok(_))),
         |_| {},
     );
     store.receive_matching(
@@ -771,6 +771,135 @@ fn files_changed_peeks_goes_to_definitions_and_back() {
         assert!(peek.places.is_empty());
     });
     store.send(Action::Dismiss, |s| assert!(s.def_peek.is_none()));
+}
+
+/// An answer with nothing in it, as rb web might give for `asked`.
+fn answer(store: &TestStore<Editor>, version: u64, uh: bool) -> Action {
+    let source = if uh { "uh" } else { "scan" };
+    let review = store.state().review.clone().unwrap();
+    Action::SymbolsLoaded(review, version, Ok(rb_app::api::Symbols::new(source, vec![], vec![])))
+}
+
+/// In Files changed, with the definitions read.
+fn in_files() -> (Fake, TestStore<Editor>) {
+    let (fake, mut store) = open();
+    symbols_read(&mut store);
+    store.send(Action::JumpTo("src/sync.rs".into(), Some(9)), |_| {});
+    (fake, store)
+}
+
+fn base_read(store: &mut TestStore<Editor>) {
+    store.receive_matching(
+        "BaseSymbolsLoaded",
+        |a| matches!(a, Action::BaseSymbolsLoaded(_, _, Ok(_))),
+        |_| {},
+    );
+}
+
+#[test]
+fn an_answer_from_before_uh_was_turned_on_isnt_kept() {
+    let (_, mut store) = in_files();
+    let before = store.state().symbols_version;
+    store.send(Action::SetUh(true), |s| assert!(s.symbols.is_none()));
+    // What was asked with uh off arrives now.
+    let late = answer(&store, before, false);
+    store.send(late, |s| assert!(s.symbols.is_none(), "it isn't uh's answer"));
+    let now = store.state().symbols_version;
+    let uhs = answer(&store, now, true);
+    store.send(uhs, |s| assert!(s.symbols.as_ref().is_some_and(|k| k.0.uh)));
+    // A change to the files lets both sides go.
+    let review = store.state().review.clone().unwrap();
+    store.send(Action::Changed(review), |s| {
+        assert!(s.symbols.is_none() && s.base_symbols.is_none() && s.symbols_version > now);
+    });
+}
+
+#[test]
+fn a_failed_read_is_said_and_asked_for_again() {
+    let (_, mut store) = in_files();
+    store.send(Action::SetUh(true), |_| {});
+    let retry = || Action::GoToDefinition(word("src/sync.rs", 9, "retry"));
+    store.send(retry(), |s| assert!(s.pending_def.is_some()));
+    let (review, version) = (store.state().review.clone().unwrap(), store.state().symbols_version);
+    store.send(
+        Action::SymbolsLoaded(review, version, Err("rb web didn't answer.".into())),
+        |s| {
+            assert!(
+                s.symbols.is_none() && !s.symbols_loading,
+                "not an answer with nothing in it"
+            );
+            assert!(s.notice.as_ref().unwrap().contains("rb web didn't answer."));
+        },
+    );
+    // The next try asks again, and goes there.
+    store.send(retry(), |s| assert!(s.symbols_loading));
+    symbols_read(&mut store);
+    assert_eq!(store.state().at_file, Some(("src/retry.rs".into(), Some(4))));
+}
+
+#[test]
+fn a_removed_lines_name_goes_to_the_line_it_had_and_back() {
+    let (_, mut store) = in_files();
+    let mut copy = word("src/sync.rs", 7, "copy");
+    copy.side = Side::Base;
+    store.send(Action::GoToDefinition(copy.clone()), |_| {});
+    base_read(&mut store);
+    let state = store.state();
+    assert_eq!(state.at_file, Some(("src/sync.rs".into(), Some(16))));
+    assert!(state.at_base, "line 16 as it was, not the file's header");
+    store.send(Action::GoBack, |s| {
+        assert_eq!(s.at_file, Some(("src/sync.rs".into(), Some(7))));
+        assert!(s.at_base, "back on the removed line");
+    });
+    // Another review has its own, and nothing waits for the last one's.
+    store.send(Action::OpenReview("retry-7".into()), |s| {
+        assert!(s.base_symbols.is_none() && !s.base_symbols_loading && s.pending_def.is_none());
+    });
+}
+
+#[test]
+fn a_definition_a_filter_hides_is_shown() {
+    let (_, mut store) = in_files();
+    store.send(Action::FilterFiles("sync".into()), |_| {});
+    store.send(Action::GoToDefinition(word("src/sync.rs", 9, "retry")), |s| {
+        assert!(
+            s.shown_files(s.detail().unwrap())
+                .iter()
+                .any(|f| f.path == "src/retry.rs")
+        );
+        assert_eq!(s.at_file, Some(("src/retry.rs".into(), Some(4))));
+        assert!(s.notice.as_ref().unwrap().contains("src/retry.rs"));
+    });
+}
+
+#[test]
+fn a_jump_you_left_doesnt_pull_you_back() {
+    let (_, mut store) = in_files();
+    store.send(Action::SetUh(true), |_| {});
+    store.send(Action::GoToDefinition(word("src/sync.rs", 9, "retry")), |_| {});
+    store.send(Action::ShowView(View::Conversation), |_| {});
+    symbols_read(&mut store);
+    assert_eq!(store.state().view, View::Conversation);
+    assert!(store.state().pending_def.is_none());
+}
+
+#[test]
+fn uh_giving_up_is_said() {
+    let (_, mut store) = in_files();
+    store.send(Action::SetUh(true), |_| {});
+    let review = store.state().review.clone().unwrap();
+    let mut scan = rb_app::api::Symbols::new("scan", vec![], vec![]);
+    scan.uh = true;
+    scan.failed = "uh stopped on code it couldn't read".into();
+    let version = store.state().symbols_version;
+    store.send(Action::SymbolsLoaded(review, version, Ok(scan)), |s| {
+        assert!(s.notice.as_ref().unwrap().contains("guesses by name"));
+    });
+    store.send(Action::GoToDefinition(word("src/sync.rs", 9, "retry")), |s| {
+        let symbols = &s.symbols.as_ref().unwrap().0;
+        let why = rb_app::model::not_found(&s.def_peek.as_ref().unwrap().word, symbols);
+        assert!(why.contains("uh stopped on code it couldn't read"), "{why}");
+    });
 }
 
 #[test]
@@ -956,7 +1085,8 @@ fn go_to_definition_goes_where_uh_resolved_the_name() {
         }],
     );
     let review = store.state().review.clone().expect("a review");
-    store.send(Action::SymbolsLoaded(review, Ok(symbols)), |_| {});
+    let version = store.state().symbols_version;
+    store.send(Action::SymbolsLoaded(review, version, Ok(symbols)), |_| {});
     store.send(Action::GoToDefinition(word("src/sync.rs", 9, "copy")), |s| {
         assert!(s.peek.is_none());
         assert_eq!(s.goto.as_ref().map(|g| (g.0.as_str(), g.1)), Some(("src/retry.rs", 12)));
