@@ -1832,7 +1832,10 @@ impl Editor {
     fn symbols_error(state: &mut State, error: &str) {
         state.symbols_failed = true;
         if state.pending_def.take().is_some() {
-            state.notice = Some(format!("Couldn't read where things are defined: {error} Try again."));
+            state.notice = Some(format!(
+                "Couldn't read where things are defined: {}. Try again.",
+                error.trim_end_matches('.')
+            ));
         }
     }
 
@@ -2730,13 +2733,15 @@ impl Editor {
                 state.symbols_loading = false;
                 match symbols {
                     Ok(symbols) => {
-                        if !symbols.failed.is_empty() {
-                            state.notice =
-                                Some(format!("{}, so go to definition guesses by name here.", symbols.failed));
-                        }
+                        let failed = symbols.failed.clone();
                         state.symbols = Some(Known(Arc::new(symbols)));
                         state.symbols_failed = false;
-                        self.run_pending(state)
+                        let effect = self.run_pending(state);
+                        // After the jump, which takes older notices away.
+                        if !failed.is_empty() {
+                            state.notice = Some(format!("{failed}, so go to definition guesses by name here."));
+                        }
+                        effect
                     }
                     Err(e) => {
                         Self::symbols_error(state, &e);

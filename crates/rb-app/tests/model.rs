@@ -888,14 +888,24 @@ fn uh_giving_up_is_said() {
     let (_, mut store) = in_files();
     store.send(Action::SetUh(true), |_| {});
     let review = store.state().review.clone().unwrap();
-    let mut scan = rb_app::api::Symbols::new("scan", vec![], vec![]);
+    let retry = rb_app::api::Symbol {
+        name: "retry".into(),
+        qualified: "src/retry.rs::retry".into(),
+        kind: "function".into(),
+        file: "src/retry.rs".into(),
+        line: 4,
+        end: 4,
+    };
+    let mut scan = rb_app::api::Symbols::new("scan", vec![retry], vec![]);
     scan.uh = true;
     scan.failed = "uh stopped on code it couldn't read".into();
     let version = store.state().symbols_version;
+    store.send(Action::GoToDefinition(word("src/sync.rs", 9, "retry")), |_| {});
     store.send(Action::SymbolsLoaded(review, version, Ok(scan)), |s| {
+        assert_eq!(s.at_file, Some(("src/retry.rs".into(), Some(4))));
         assert!(s.notice.as_ref().unwrap().contains("guesses by name"));
     });
-    store.send(Action::GoToDefinition(word("src/sync.rs", 9, "retry")), |s| {
+    store.send(Action::GoToDefinition(word("src/sync.rs", 1, "Duration")), |s| {
         let symbols = &s.symbols.as_ref().unwrap().0;
         let why = rb_app::model::not_found(&s.def_peek.as_ref().unwrap().word, symbols);
         assert!(why.contains("uh stopped on code it couldn't read"), "{why}");
