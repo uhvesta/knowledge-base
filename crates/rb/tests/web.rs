@@ -1426,12 +1426,12 @@ fn the_calls_panel_has_what_tests_are_told_to_be_called_and_calls_in_macros() {
     let rust = server.get("/api/calls?r=widgets&p=src/say.rs");
     assert_eq!(
         drawn(&rust, "items"),
-        [
-            "trait Say; has say; added",
-            "struct Row; has say; added",
-            "function print; calls say; added",
-        ],
-        "words is under Row's say"
+        ["function print; calls say; added"],
+        "nothing else is a place to start"
+    );
+    assert_eq!(
+        drawn(&rust, "types"),
+        ["trait Say; has say; added", "struct Row; has say; added"]
     );
     // The trait's method leads to the one that runs.
     let say = rust["nodes"]

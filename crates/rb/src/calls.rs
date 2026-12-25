@@ -1,6 +1,6 @@
-//! The Calls panel's data: a file's top level, as types, constants,
-//! functions and tests in the order the file has them, what each function
-//! calls, and what the review did to each.
+//! The Calls panel's data: where to start in a file, its other functions,
+//! types, constants and tests, what each function calls, and what the review
+//! did to each.
 //!
 //! It's a static reading of the code, rb's own for the languages it reads and
 //! uh's for the rest: a call through a stored function or a request to a
@@ -59,12 +59,49 @@ pub struct Node {
     pub unchanged: Vec<usize>,
 }
 
+/// The most starting points to show before the rest are a row to open.
+const STARTS: usize = 10;
+
+/// Methods that a language or its library calls, which are nowhere to start.
+const QUIET: &[&str] = &[
+    "clone",
+    "cmp",
+    "default",
+    "deserialize",
+    "drop",
+    "eq",
+    "fmt",
+    "from",
+    "hash",
+    "partial_cmp",
+    "serialize",
+    "toString",
+    "toJSON",
+    "String",
+    "Error",
+    "__repr__",
+    "__str__",
+    "__eq__",
+    "__hash__",
+    "__lt__",
+    "__post_init__",
+    "__exit__",
+    "__aexit__",
+];
+
 /// A file's part of the panel.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FileCalls {
     pub path: String,
-    /// Its top level, in the file's order, by places in [`Panel::nodes`].
+    /// Where to start in it, by places in [`Panel::nodes`]. For one file,
+    /// what leads to the most first; with every file, in the file's order.
     pub items: Vec<usize>,
+    /// Starting points that lead to little, and past the first few.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<usize>,
+    /// Its types and constants.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<usize>,
     /// Its tests, apart from the rest.
     pub tests: Vec<usize>,
     /// How many functions the review touched in it, tests left out.
@@ -221,7 +258,7 @@ impl Graph {
                 calls[from].insert((line, to), to);
             }
         }
-        let calls: Vec<Vec<usize>> = calls
+        let mut calls: Vec<Vec<usize>> = calls
             .into_iter()
             .map(|by_line| {
                 let mut seen = HashSet::new();
@@ -233,6 +270,36 @@ impl Graph {
             for &to in to {
                 if !nodes[from].test && from != to {
                     callers[to].push(from);
+                }
+            }
+        }
+        // A function written in another that nothing calls by name is handed
+        // on by the one it's in, so it's that one's.
+        let mut inside: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            if n.kind == "function" && n.edit != Some(Edit::Removed) {
+                inside.entry(n.file.as_str()).or_default().push(i);
+            }
+        }
+        for all in inside.values() {
+            for &i in all {
+                let n = &nodes[i];
+                if n.own.is_empty() || callers[i].iter().any(|&c| nodes[c].file == n.file) {
+                    continue;
+                }
+                let around = all
+                    .iter()
+                    .copied()
+                    .filter(|&o| o != i && nodes[o].name == n.own && nodes[o].line <= n.line && n.end <= nodes[o].end)
+                    .min_by_key(|&o| nodes[o].end - nodes[o].line);
+                if let Some(o) = around
+                    && nodes[o].test == n.test
+                    && !calls[o].contains(&i)
+                {
+                    calls[o].push(i);
+                    if !n.test {
+                        callers[i].push(o);
+                    }
                 }
             }
         }
@@ -268,8 +335,25 @@ impl Graph {
             || !callers.iter().any(|&c| self.nodes[c].file == *here && counts(c))
     }
 
-    /// One file's outline: everything it declares, and the calls that stay
-    /// in it.
+    /// How many of its file's functions one leads to, tests left out.
+    fn leads_to(&self, i: usize) -> usize {
+        let mut seen: HashSet<usize> = [i].into();
+        let mut todo = vec![i];
+        while let Some(n) = todo.pop() {
+            for &to in &self.calls[n] {
+                let there = &self.nodes[to];
+                if there.file == self.nodes[i].file && !there.test && seen.insert(to) {
+                    todo.push(to);
+                }
+            }
+        }
+        seen.len() - 1
+    }
+
+    /// One file, by where to start reading it: the functions other files
+    /// call or nothing here does, the ones that lead to the most first, with
+    /// the calls that stay in the file. Its types and constants, the starting
+    /// points that lead nowhere, and its tests are lists of their own.
     pub fn file(&self, path: &str) -> Panel {
         let mut out = Subset::default();
         let mine = self.files.get(path).cloned().unwrap_or_default();
@@ -278,77 +362,175 @@ impl Graph {
         }
         let mut file = FileCalls {
             path: path.into(),
-            items: Vec::new(),
-            tests: Vec::new(),
-            count: 0,
+            ..FileCalls::default()
         };
-        // A type's methods go under it, and those of a type from another
-        // file under a row that stands for it.
+        // A type's methods go under it too.
         let mut types: HashMap<(&str, bool), usize> = HashMap::new();
         for &i in &mine {
             if !self.function(i) {
                 let n = &self.nodes[i];
-                types.insert((n.name.as_str(), n.test), out.at[&i]);
+                types.insert((n.name.as_str(), n.test), i);
             }
         }
-        let functions: HashSet<&str> = mine
+        let tested: HashSet<usize> = mine
             .iter()
-            .filter(|&&i| self.function(i))
-            .map(|&i| self.nodes[i].name.as_str())
+            .filter(|&&i| self.nodes[i].test)
+            .flat_map(|&i| self.calls[i].iter().copied().filter(move |&to| to != i))
             .collect();
+        let script = matches!(
+            path.rsplit('.').next().unwrap_or_default(),
+            "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts"
+        );
+        // `describe("adding", …)` groups, and classes that hold tests.
+        let mut groups: HashMap<&str, usize> = HashMap::new();
+        let mut code = Vec::new();
         for &i in &mine {
             let n = &self.nodes[i];
             let at = out.at[&i];
-            file.count += usize::from(self.function(i) && !n.test && n.edit.is_some());
-            let list = if n.test { &mut file.tests } else { &mut file.items };
             if !self.function(i) {
-                list.push(at);
                 continue;
             }
-            let own = n.own.as_str();
-            if let Some(&t) = types.get(&(own, n.test)) {
-                out.nodes[t].members.push(at);
-            } else if own.is_empty() || functions.contains(own) {
-                // A function, or one written inside another, which shows
-                // under it when it's called there.
-                if n.test || self.heads(i, |c| c != i) {
-                    list.push(at);
+            file.count += usize::from(!n.test && n.edit.is_some());
+            let of = types.get(&(n.own.as_str(), n.test)).copied();
+            if let Some(of) = of {
+                let of = out.at[&of];
+                out.nodes[of].members.push(at);
+            }
+            if !n.test {
+                code.push(at);
+                continue;
+            }
+            // What a test here calls is under it.
+            if tested.contains(&i) {
+                continue;
+            }
+            match of {
+                Some(of) if self.nodes[of].kind == "class" => {
+                    groups.entry(n.own.as_str()).or_insert_with(|| {
+                        file.tests.push(out.at[&of]);
+                        out.at[&of]
+                    });
                 }
-            } else {
-                let group = out.nodes.len();
-                out.nodes.push(Node {
-                    name: own.into(),
-                    owner: String::new(),
-                    own: String::new(),
-                    kind: match path.rsplit('.').next().unwrap_or_default() {
-                        "rs" => "impl",
-                        // `describe("adding", …)`, whose tests these are.
-                        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" if n.test => "describe",
-                        _ => "type",
-                    }
-                    .into(),
-                    file: path.into(),
-                    line: n.line,
-                    end: n.end,
-                    edit: None,
-                    test: n.test,
-                    members: vec![at],
-                    calls: Vec::new(),
-                    unchanged: Vec::new(),
-                });
-                types.insert((own, n.test), group);
-                list.push(group);
+                None if script && !n.own.is_empty() && self.nodes_named(&mine, &n.own).is_none() => {
+                    let group = *groups.entry(n.own.as_str()).or_insert_with(|| {
+                        out.nodes.push(Node {
+                            name: n.own.clone(),
+                            owner: String::new(),
+                            own: String::new(),
+                            kind: "describe".into(),
+                            file: path.into(),
+                            line: n.line,
+                            end: n.end,
+                            edit: None,
+                            test: true,
+                            members: Vec::new(),
+                            calls: Vec::new(),
+                            unchanged: Vec::new(),
+                        });
+                        file.tests.push(out.nodes.len() - 1);
+                        out.nodes.len() - 1
+                    });
+                    out.nodes[group].members.push(at);
+                }
+                _ => file.tests.push(at),
             }
         }
         out.link(self, |_, _| false);
-        let functions = |i: &usize| self.function(*i) && !self.nodes[*i].test;
-        let missed: Vec<usize> = mine.iter().filter(|i| functions(i)).map(|i| out.at[i]).collect();
-        reach(&out.nodes, &mut file.items, &missed);
+        let tests: Vec<usize> = mine
+            .iter()
+            .filter(|&&i| self.function(i) && self.nodes[i].test)
+            .map(|i| out.at[i])
+            .collect();
+        reach(&out.nodes, &mut file.tests, &tests);
+        file.types = mine
+            .iter()
+            .filter(|&&i| !self.function(i) && !self.local(i, &mine))
+            .map(|i| out.at[i])
+            .filter(|at| !file.tests.contains(at))
+            .collect();
+        if code.is_empty() {
+            if file.tests.is_empty() {
+                file.items = std::mem::take(&mut file.types);
+            }
+        } else {
+            file.items = code
+                .iter()
+                .copied()
+                .filter(|&at| self.heads(out.of[at], |c| c != out.of[at]))
+                .collect();
+            reach(&out.nodes, &mut file.items, &code);
+            self.first(&mut file, &out);
+        }
         Panel {
             files: vec![file],
             nodes: out.nodes,
             missing: String::new(),
         }
+    }
+
+    /// Whether a type or a constant is written inside one of these functions,
+    /// so it isn't the file's.
+    fn local(&self, i: usize, among: &[usize]) -> bool {
+        let n = &self.nodes[i];
+        among.iter().any(|&f| {
+            let around = &self.nodes[f];
+            self.function(f)
+                && (around.edit == Some(Edit::Removed)) == (n.edit == Some(Edit::Removed))
+                && around.line <= n.line
+                && n.end <= around.end
+                && (around.line, around.end) != (n.line, n.end)
+        })
+    }
+
+    /// A function of this name among these.
+    fn nodes_named(&self, among: &[usize], name: &str) -> Option<usize> {
+        among
+            .iter()
+            .copied()
+            .find(|&i| self.function(i) && self.nodes[i].name == name)
+    }
+
+    /// Puts a file's starting points in order, and those that say little
+    /// about it in [`FileCalls::more`].
+    fn first(&self, file: &mut FileCalls, out: &Subset) {
+        let mut all: Vec<(usize, usize, usize)> = file
+            .items
+            .iter()
+            .map(|&at| {
+                let i = out.of[at];
+                let from: HashSet<&str> = self.callers[i]
+                    .iter()
+                    .map(|&c| self.nodes[c].file.as_str())
+                    .filter(|f| *f != file.path)
+                    .collect();
+                (at, self.leads_to(i), from.len())
+            })
+            .collect();
+        // The nodes are in the file's order.
+        all.sort_by_key(|&(at, leads, used)| (std::cmp::Reverse((leads, used)), at));
+        let quiet = |at: usize| QUIET.contains(&out.nodes[at].name.as_str());
+        let some_lead = all.iter().any(|&(at, leads, _)| leads > 0 && !quiet(at));
+        // One the review changed is somewhere to start whatever it leads to,
+        // unless it changed them all, as in a new file.
+        let whole = out
+            .nodes
+            .iter()
+            .all(|n| n.kind != "function" || n.test || n.edit.is_some());
+        let changed = |at: usize| !whole && out.nodes[at].edit.is_some();
+        let mut fits: Vec<usize> = all
+            .iter()
+            .filter(|&&(at, leads, _)| changed(at) || !quiet(at) && (leads > 0 || !some_lead))
+            .map(|&(at, ..)| at)
+            .collect();
+        fits.sort_by_key(|&at| !changed(at));
+        fits.truncate(STARTS);
+        let (mut first, mut more): (Vec<usize>, Vec<usize>) =
+            all.iter().map(|&(at, ..)| at).partition(|at| fits.contains(at));
+        // A row for one more says less than the one does.
+        if first.is_empty() || more.len() == 1 {
+            first.append(&mut more);
+        }
+        (file.items, file.more) = (first, more);
     }
 
     /// Every file the review changed a function in: those functions, and
@@ -383,6 +565,8 @@ impl Graph {
             files.push(FileCalls {
                 path: path.clone(),
                 items: at(false),
+                more: Vec::new(),
+                types: Vec::new(),
                 tests: at(true),
                 count: mine.iter().filter(|&&i| !self.nodes[i].test).count(),
             });
@@ -695,13 +879,15 @@ pub fn run() {
         let file = &panel.files[0];
         assert_eq!(
             drawn(&panel, &file.items),
-            [
-                "struct Query > parse quiet",
-                "const ~LIMIT",
-                // `words` and `term` show under what calls them.
-                "suggest > ~term",
-                "impl Other > +far",
-            ]
+            // `words` and `term` show under what calls them, and `far`, which
+            // leads nowhere, is new. `ping` and `pong` are under `term`.
+            // Nothing goes in `more` for one row alone.
+            ["parse > words ~term", "suggest > ~term", "+far", "quiet"]
+        );
+        assert!(file.more.is_empty());
+        assert_eq!(
+            drawn(&panel, &file.types),
+            ["struct Query > parse quiet", "const ~LIMIT"]
         );
         assert_eq!(drawn(&panel, &file.tests), ["+it_parses > parse"]);
         assert_eq!(file.count, 5);
@@ -741,6 +927,137 @@ pub fn run() {
         let mut items = vec![0];
         reach(&nodes, &mut items, &[0, 1, 2]);
         assert_eq!(items, [0, 1]);
+    }
+
+    /// One new file's panel, beside one that uses it.
+    fn read(path: &str, text: &str, uses: (&str, &str)) -> Panel {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in [(path, text), uses] {
+            let at = dir.path().join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let files = [path, uses.0].map(String::from);
+        let head = crate::symbols::find(dir.path(), &files, true);
+        let base = crate::symbols::find(dir.path(), &[], true);
+        Graph::new(dir.path(), &head, &base, &[], |_| None).file(path)
+    }
+
+    #[test]
+    fn what_leads_to_the_most_is_first() {
+        let rust = "\
+pub struct Id(u32);
+
+impl std::fmt::Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { show(f) }
+}
+
+fn show(_: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }
+
+pub fn name() -> u32 { 1 }
+pub fn size() -> u32 { 2 }
+
+pub fn small() { shared(); }
+
+pub fn big() { one(); shared(); }
+
+fn one() { two(); }
+fn two() { fn inner() {} inner(); }
+
+/// Called here and in the other file.
+pub fn shared() { three(); }
+fn three() {}
+
+fn ping() { pong(); }
+fn pong() { ping(); }
+";
+        let uses = "use crate::a::*;\npub fn go() { big(); small(); shared(); name(); size(); }\n";
+        let panel = read("src/a.rs", rust, ("src/b.rs", uses));
+        let file = &panel.files[0];
+        assert_eq!(
+            drawn(&panel, &file.items),
+            [
+                "big > one shared",
+                "small > shared",
+                "shared > three",
+                // The two only call each other, so one stands for both.
+                "ping > pong",
+            ]
+        );
+        assert_eq!(drawn(&panel, &file.more), ["fmt > show", "name", "size"]);
+    }
+
+    #[test]
+    fn a_class_shows_where_to_start_by_its_methods() {
+        let python = "\
+LIMIT = 3
+
+
+class Client:
+    def __init__(self):
+        self.setup()
+
+    def setup(self):
+        pass
+
+    def call(self):
+        def again():
+            return self.send()
+
+        return retry(again)
+
+    def send(self):
+        return LIMIT
+
+    def close(self):
+        pass
+
+
+def retry(run):
+    return run()
+";
+        let panel = read("client.py", python, ("main.py", "x = 1\n"));
+        let file = &panel.files[0];
+        assert_eq!(
+            drawn(&panel, &file.items),
+            ["call > again retry", "__init__ > setup", "close"]
+        );
+        assert_eq!(drawn(&panel, &file.types).len(), 2);
+    }
+
+    #[test]
+    fn a_long_file_starts_with_ten_and_keeps_the_rest() {
+        let mut text = String::new();
+        for i in 0..30 {
+            text.push_str(&format!("pub fn start{i}() {{ help{i}(); }}\nfn help{i}() {{}}\n"));
+        }
+        let panel = read("src/a.rs", &text, ("src/b.rs", ""));
+        let file = &panel.files[0];
+        assert_eq!((file.items.len(), file.more.len()), (10, 20));
+        assert_eq!(drawn(&panel, &file.items)[0], "start0 > help0");
+        assert_eq!(drawn(&panel, &file.more)[0], "start10 > help10");
+    }
+
+    #[test]
+    fn a_test_file_lists_its_tests_and_keeps_what_they_share_under_them() {
+        let text = "\
+#[test]
+fn it_opens() { world(); }
+
+#[test]
+fn it_closes() { world(); }
+
+fn world() {}
+fn ping() { pong(); }
+fn pong() { ping(); }
+";
+        let panel = read("tests/open.rs", text, ("src/b.rs", ""));
+        let file = &panel.files[0];
+        assert!(file.items.is_empty() && file.more.is_empty());
+        assert_eq!(
+            drawn(&panel, &file.tests),
+            ["it_opens > world", "it_closes > world", "ping > pong"]
+        );
     }
 
     #[test]

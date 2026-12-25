@@ -1,5 +1,5 @@
-//! The Calls panel: a file's top level and what each function calls, or the
-//! same for every function the review touched, as one indented list. rb web
+//! The Calls panel: where to start in a file and what each function calls,
+//! or every function the review touched, as one indented list. rb web
 //! works out what calls what (`/api/calls`); this turns it into rows, with
 //! what's open, the tests filter and Changed only.
 
@@ -43,7 +43,11 @@ pub struct Node {
 #[serde(default)]
 pub struct FileCalls {
     pub path: String,
+    /// Where to start in it.
     pub items: Vec<usize>,
+    /// The starting points that say less about it.
+    pub more: Vec<usize>,
+    pub types: Vec<usize>,
     pub tests: Vec<usize>,
     /// How many functions the review touched in it, tests left out.
     pub count: usize,
@@ -140,6 +144,10 @@ pub enum What {
     Tests,
     /// What a function calls that the review left alone.
     Unchanged,
+    /// The rest of a file's starting points.
+    More,
+    /// A file's types and constants.
+    Types,
 }
 
 /// One row of the panel.
@@ -227,6 +235,16 @@ struct Rows<'a> {
     rows: Vec<Row>,
     /// The file being listed; names from others say where they are.
     home: String,
+}
+
+/// A name with what it's in, unless it's under that: two types can each have
+/// a `parse`.
+fn whole(node: &Node, owner: &str) -> String {
+    if node.owner.is_empty() || node.owner == owner {
+        node.name.clone()
+    } else {
+        format!("{}.{}", node.owner, node.name)
+    }
 }
 
 /// What a row under another is called: the keys of the rows above, too.
@@ -321,7 +339,7 @@ impl Rows<'_> {
     /// A function's row and, when it's open, what it calls.
     fn function(&mut self, i: usize, depth: usize, above: &str, owner: &str, chain: &[usize]) {
         let node = self.node(i);
-        let key = under(above, &node.name);
+        let key = under(above, &whole(node, owner));
         let (calls, unchanged) = (node.calls.clone(), node.unchanged.clone());
         let mut row = self.called(i, depth, key.clone(), owner);
         row.again = chain.contains(&i);
@@ -375,6 +393,29 @@ impl Rows<'_> {
         }
     }
 
+    /// A row for a part of a file that's no place to start, and that part
+    /// when it's open.
+    fn folded(&mut self, what: What, name: &str, all: &[usize], above: &str) {
+        if all.is_empty() {
+            return;
+        }
+        let key = under(above, name);
+        let mut row = Row::new(key.clone(), what, 0, name);
+        row.count = Some(all.len());
+        (row.opens, row.open) = (true, self.is_open(&key));
+        row.inside = !row.open
+            && all
+                .iter()
+                .any(|&i| self.node(i).edit.is_some() || self.changed_inside(i));
+        let open = row.open;
+        self.rows.push(row);
+        if open {
+            for &i in all {
+                self.item(i, 1, &key);
+            }
+        }
+    }
+
     /// The row over a file's tests.
     fn tests(&mut self, key: String, depth: usize, count: usize) -> Row {
         let mut row = Row::new(key, What::Tests, depth, "tests");
@@ -392,7 +433,7 @@ impl Rows<'_> {
         if seen.dead.contains(&i) {
             return;
         }
-        let key = under(above, &self.node(i).name);
+        let key = under(above, &whole(self.node(i), owner));
         let calls = self.node(i).calls.clone();
         let mut row = self.called(i, depth, key.clone(), owner);
         (row.opens, row.open, row.way) = (true, true, true);
@@ -418,7 +459,7 @@ impl Rows<'_> {
     /// A changed function with Changed only on: it opens to the changed
     /// functions it calls.
     fn touched(&mut self, i: usize, depth: usize, above: &str, owner: &str, chain: &[usize]) {
-        let key = under(above, &self.node(i).name);
+        let key = under(above, &whole(self.node(i), owner));
         let calls: Vec<usize> = self
             .node(i)
             .calls
@@ -445,7 +486,7 @@ impl Rows<'_> {
         // under what calls it.
         let mut seen = Seen::default();
         for &i in items {
-            seen.listed.extend([i].iter().chain(&self.node(i).members));
+            seen.listed.insert(i);
         }
         for &i in items {
             let node = self.node(i);
@@ -458,34 +499,18 @@ impl Rows<'_> {
                 }
                 continue;
             }
-            let (key, members, name) = (under(top, &node.name), node.members.clone(), node.name.clone());
-            let mut row = self.called(i, 0, key.clone(), "");
-            let at = self.rows.len();
-            self.rows.push(row.clone());
-            for m in members {
-                if self.node(m).edit.is_some() {
-                    self.touched(m, 1, &key, &name, &[]);
-                } else {
-                    self.way(m, 1, &key, &name, &[], &mut seen);
-                }
-            }
-            row.opens = self.rows.len() > at + 1;
-            row.way = !changed;
-            row.open = row.opens && (!changed || self.is_open(&key));
-            if !row.open {
-                self.rows.truncate(at + 1);
-            }
-            if changed || row.opens {
-                self.rows[at] = row;
-            } else {
-                self.rows.pop();
+            // What's in a type is a start of its own, or under one.
+            if changed {
+                self.rows.push(self.called(i, 0, under(top, &node.name), ""));
             }
         }
-        // A group or a type of the tests' isn't changed itself: what's in it is.
-        let whole = tests
-            .iter()
-            .flat_map(|i| [*i].into_iter().chain(self.node(*i).members.clone()));
-        let tests: Vec<usize> = whole.filter(|&i| self.node(i).edit.is_some()).collect();
+        if tests.is_empty() {
+            return;
+        }
+        // Those in a group, or under a test that calls them, too.
+        let tests: Vec<usize> = (0..self.panel.nodes.len())
+            .filter(|&i| self.node(i).test && self.node(i).edit.is_some())
+            .collect();
         if tests.is_empty() {
             return;
         }
@@ -520,12 +545,24 @@ pub fn file_rows(panel: &Panel, view: &View) -> Vec<Row> {
     let items: &[usize] = if view.tests == Tests::Only { &[] } else { &file.items };
     let tests: &[usize] = if view.tests == Tests::Hide { &[] } else { &file.tests };
     if view.changed_only {
-        out.file_changes(file, items, tests, top);
+        let mut all = items.to_vec();
+        if view.tests != Tests::Only {
+            all.extend(file.more.iter().chain(&file.types));
+        }
+        out.file_changes(file, &all, tests, top);
         return out.rows;
     }
     for &i in items {
         out.item(i, 0, top);
     }
+    let shown = |all: &'_ [usize]| {
+        if view.tests == Tests::Only {
+            Vec::new()
+        } else {
+            all.to_vec()
+        }
+    };
+    out.folded(What::More, "more", &shown(&file.more), top);
     let key = under(top, "tests");
     if items.is_empty() {
         for &i in tests {
@@ -544,6 +581,7 @@ pub fn file_rows(panel: &Panel, view: &View) -> Vec<Row> {
             }
         }
     }
+    out.folded(What::Types, "types and constants", &shown(&file.types), top);
     out.rows
 }
 
@@ -669,7 +707,9 @@ mod tests {
             ],
             files: vec![FileCalls {
                 path: "src/lib.rs".into(),
-                items: vec![8, 0, 4, 5, 6],
+                items: vec![1, 4, 5],
+                more: vec![6],
+                types: vec![0, 8],
                 tests: vec![9],
                 count: 2,
             }],
@@ -769,39 +809,44 @@ mod tests {
     }
 
     #[test]
-    fn a_file_opens_from_its_top_level_down() {
+    fn a_file_opens_from_where_to_start_down() {
         let panel = panel();
         assert_eq!(
             drawn(&file_rows(&panel, &view(&[]))),
             [
-                "const LIMIT ~",
-                "> struct Query •",
+                "> Query.parse •",
                 "> suggest •",
                 "> address +",
-                "> walk",
+                "> more 1",
                 "> mod tests 1 •",
+                "> types and constants 2 •",
             ]
         );
         let open = view(&[
-            "src|lib.rs/Query",
-            "src|lib.rs/Query/parse",
-            "src|lib.rs/walk",
+            "src|lib.rs/Query.parse",
+            "src|lib.rs/more",
+            "src|lib.rs/more/walk",
+            "src|lib.rs/types and constants",
+            "src|lib.rs/types and constants/Query",
             "src|lib.rs/tests",
         ]);
         assert_eq!(
             drawn(&file_rows(&panel, &open)),
             [
-                "const LIMIT ~",
-                "v struct Query",
-                "  v parse",
-                "    words",
-                "    term ~",
+                "v Query.parse",
+                "  words",
+                "  term ~",
                 "> suggest •",
                 "> address +",
-                "v walk",
-                "  walk again",
+                "v more 1",
+                "  v walk",
+                "    walk again",
                 "v mod tests 1",
                 "  > it_parses +",
+                "v types and constants 2",
+                "  v struct Query",
+                "    > parse •",
+                "  const LIMIT ~",
             ]
         );
     }
@@ -816,11 +861,10 @@ mod tests {
         assert_eq!(
             drawn(&file_rows(&panel, &only)),
             [
-                "const LIMIT ~",
-                "v struct Query way",
-                "  v parse way",
-                "    term ~",
+                "v Query.parse way",
+                "  term ~",
                 "address +",
+                "const LIMIT ~",
                 "v mod tests 1 way",
                 "  > it_parses +",
             ]
@@ -850,6 +894,7 @@ mod tests {
             items: vec![10],
             tests: vec![],
             count: 1,
+            ..FileCalls::default()
         });
         assert_eq!(
             drawn(&review_rows(&panel, &view(&[]), &BTreeSet::new())),

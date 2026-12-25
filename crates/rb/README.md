@@ -241,11 +241,13 @@ the review's checkout, so a name from a library or the standard library,
 like `Duration`, has no definition here, and the peek says so.
 
 **Calls**, beside Files in Files changed's left column and a section of the
-editor's Pull Request sidebar, shows what a file defines and what each
-function calls, from uh, so it needs uh on. **This file** lists the file's
-types, constants, functions and tests in order; open a function to see what
-it calls in the same file, and tick **Changed only** to leave out what the
-review didn't touch. **All files** has every file whose functions changed,
+editor's Pull Request sidebar, shows where to start in a file and what each
+function calls, from uh, so it needs uh on. **This file** lists up to ten
+functions that other files call or nothing in this one does, the ones that
+lead to the most first; open one to see what it calls in the same file.
+The others are under **more**, and the file's tests, types and constants
+under rows of their own. Tick **Changed only** to leave out what the review
+didn't touch. **All files** has every file whose functions changed,
 with what they call in other files too. **Tests** shows tests, hides them or
 shows only them. Click a name to go to its code, and **Back** (⌃-) to return.
 A call into a library, or one that no code names, such as over HTTP, isn't
