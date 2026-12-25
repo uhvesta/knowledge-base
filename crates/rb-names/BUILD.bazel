@@ -1,6 +1,6 @@
 load("@cargo_meta//:defs.bzl", "VERSION")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test", "rust_test_suite")
 
 exports_files(["Cargo.toml"])
 
@@ -21,4 +21,13 @@ rust_test(
     aliases = aliases(),
     crate = ":rb-names",
     deps = all_crate_deps(normal_dev = True),
+)
+
+rust_test_suite(
+    name = "tests",
+    size = "small",
+    srcs = glob(["tests/*.rs"]),
+    aliases = aliases(),
+    shared_srcs = glob(["tests/common/*.rs"]),
+    deps = [":rb-names"] + all_crate_deps(normal_dev = True),
 )
