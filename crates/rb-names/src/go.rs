@@ -5,14 +5,16 @@ use tree_sitter::{Node, Parser};
 use crate::model::*;
 use crate::read::{Members, Reader, field, fields, first, named};
 
-pub fn read(text: &str) -> Facts {
+pub fn read(path: &str, text: &str) -> Facts {
     let mut parser = Parser::new();
     let mut facts = Facts::new(text);
     if parser.set_language(&tree_sitter_go::LANGUAGE.into()).is_err() {
         return facts;
     }
     if let Some(tree) = parser.parse(text, None) {
-        Go(Reader::new(text, &mut facts)).file(tree.root_node());
+        let mut reader = Reader::new(text, &mut facts);
+        reader.testing = path.ends_with("_test.go");
+        Go(reader).file(tree.root_node());
     }
     facts
 }
@@ -104,7 +106,8 @@ impl Go<'_> {
         let scope = self.block(0);
         let generics = self.generics(node, scope);
         let bind = self.signature(node, scope, generics);
-        self.0.define(name, Kind::Function, 0, 0, bind);
+        let def = self.0.define(name, Kind::Function, 0, 0, bind);
+        self.0.list(def, node);
         if let Some(body) = field(node, "body") {
             self.children(body, scope);
         }
@@ -114,6 +117,7 @@ impl Go<'_> {
         let Some(name) = field(node, "name") else { return };
         let scope = self.block(0);
         let mut target = NONE;
+        let mut owner = None;
         let mut generics = Vec::new();
         for part in field(node, "receiver").map(named).unwrap_or_default() {
             let Some(ty) = field(part, "type") else { continue };
@@ -135,13 +139,18 @@ impl Go<'_> {
                 self.0.facts.define(def);
             }
             target = self.ty(ty, scope);
+            let named = field(inner, "type").unwrap_or(inner);
+            owner = Some(self.0.str(named).to_string());
             for name in fields(part, "name") {
                 self.0.define(name, Kind::Param, scope, 0, Bind::Ann(target));
             }
         }
         let bind = self.signature(node, scope, Vec::new());
         let mut members = Members::new();
-        self.0.member(name, Kind::Function, 0, bind, &mut members);
+        let def = self.0.member(name, Kind::Function, 0, bind, &mut members);
+        self.0.owners.extend(owner);
+        self.0.list(def, node);
+        self.0.owners.clear();
         if target != NONE {
             self.0.facts.impls.push(Impl {
                 target,
@@ -353,7 +362,10 @@ impl Go<'_> {
                     ret,
                     ..Func::default()
                 });
-                self.0.member(name, Kind::Function, scope, bind, &mut members);
+                let def = self.0.member(name, Kind::Function, scope, bind, &mut members);
+                if !self.0.owners.is_empty() {
+                    self.0.list(def, part);
+                }
             } else {
                 bases.push(self.ty(part, scope));
             }
@@ -376,6 +388,10 @@ impl Go<'_> {
         let from = if scope == 0 { 0 } else { node.start_byte() as u32 };
         let def = self.0.define(name, kind, scope, from, Bind::Type(id));
         self.0.declare(def, Vec::new(), Members::new(), Vec::new(), NONE);
+        if scope == 0 {
+            self.0.list(def, node);
+            self.0.owners.push(self.0.str(name).to_string());
+        }
         let generics = self.generics(node, inner);
         let (members, bases, alias) = match of.kind() {
             "struct_type" => {
@@ -390,6 +406,7 @@ impl Go<'_> {
         };
         let decl = &mut self.0.facts.types[id as usize];
         (decl.generics, decl.members, decl.bases, decl.alias) = (generics, members, bases, alias);
+        self.0.owners.clear();
     }
 
     // Statements.
@@ -426,7 +443,10 @@ impl Go<'_> {
                         Some(ty) => Bind::Ann(ty),
                         None => self.nth(&values, i, names.len(), scope, name),
                     };
-                    self.0.define(name, kind, scope, from, bind);
+                    let def = self.0.define(name, kind, scope, from, bind);
+                    if scope == 0 && kind == Kind::Const && self.0.str(name) != "_" {
+                        self.0.list(def, node);
+                    }
                 }
             }
             "short_var_declaration" => {

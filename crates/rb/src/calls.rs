@@ -2,8 +2,9 @@
 //! functions and tests in the order the file has them, what each function
 //! calls, and what the review did to each.
 //!
-//! It's a static reading of the code, from uh: a call through a stored
-//! function, a macro or a request to a server isn't in it.
+//! It's a static reading of the code, rb's own for the languages it reads and
+//! uh's for the rest: a call through a stored function or a request to a
+//! server isn't in it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -30,6 +31,9 @@ pub struct Node {
     /// What it belongs to, such as `Query`, or nothing.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub owner: String,
+    /// The innermost part of that.
+    #[serde(skip)]
+    own: String,
     /// "function", or what a type or constant is declared as: "struct",
     /// "enum", "const". "impl" and "type" stand for a type declared in
     /// another file, over the methods this one gives it.
@@ -72,6 +76,9 @@ pub struct FileCalls {
 pub struct Panel {
     pub files: Vec<FileCalls>,
     pub nodes: Vec<Node>,
+    /// Why some of the review's files aren't in it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub missing: String,
 }
 
 /// Every definition of a checkout, with the ones the review removed, and
@@ -87,24 +94,34 @@ pub struct Graph {
     changed: BTreeSet<String>,
 }
 
-/// The name a definition goes by within its file: `Query.parse` for
+/// What a definition goes by within its file: `Query.parse` for
 /// `src/lib.rs::Query.parse`.
-fn within(qualified: &str) -> &str {
-    qualified.rsplit("::").next().unwrap_or(qualified)
+fn within(symbol: &Symbol) -> &str {
+    if symbol.owners.is_some() {
+        return &symbol.qualified;
+    }
+    let whole = symbol.qualified.as_str();
+    whole.rsplit("::").next().unwrap_or(whole)
 }
 
-/// What a name in a file belongs to: `Query` for `Query.parse`.
-fn owner(symbol: &Symbol) -> &str {
+/// What a definition belongs to, and the innermost part of that: `Query` for
+/// `Query.parse`.
+fn owner(symbol: &Symbol) -> (String, String) {
+    if let Some(owners) = &symbol.owners {
+        return (owners.join("."), owners.last().cloned().unwrap_or_default());
+    }
     // uh marks a second one with its line, as `Id.from#12`.
-    let whole = within(&symbol.qualified);
+    let whole = within(symbol);
     let whole = match whole.rsplit_once('#') {
         Some((name, line)) if line.parse::<u32>().is_ok() => name,
         _ => whole,
     };
-    whole
+    let owner = whole
         .strip_suffix(symbol.name.as_str())
         .map(|o| o.trim_end_matches(['.', '$', '/', ':']))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let own = owner.rsplit(['.', '$', '/', ':']).next().unwrap_or_default();
+    (owner.into(), own.into())
 }
 
 /// Reads a file's lines once.
@@ -140,7 +157,7 @@ impl Graph {
         let gone = |file: &str| status.get(file) == Some(&Kind::Deleted);
         type Key<'a> = (&'a str, bool, &'a str);
         fn key(s: &Symbol) -> Key<'_> {
-            (s.file.as_str(), s.is_function(), within(&s.qualified))
+            (s.file.as_str(), s.is_function(), within(s))
         }
         let before: HashMap<Key, usize> = base.symbols.iter().enumerate().map(|(i, s)| (key(s), i)).collect();
         let (mut now, mut was) = (Texts::default(), Texts::default());
@@ -288,7 +305,7 @@ impl Graph {
                 list.push(at);
                 continue;
             }
-            let own = n.owner.rsplit(['.', '$', '/', ':']).next().unwrap_or_default();
+            let own = n.own.as_str();
             if let Some(&t) = types.get(&(own, n.test)) {
                 out.nodes[t].members.push(at);
             } else if own.is_empty() || functions.contains(own) {
@@ -302,7 +319,14 @@ impl Graph {
                 out.nodes.push(Node {
                     name: own.into(),
                     owner: String::new(),
-                    kind: if path.ends_with(".rs") { "impl" } else { "type" }.into(),
+                    own: String::new(),
+                    kind: match path.rsplit('.').next().unwrap_or_default() {
+                        "rs" => "impl",
+                        // `describe("adding", …)`, whose tests these are.
+                        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" if n.test => "describe",
+                        _ => "type",
+                    }
+                    .into(),
                     file: path.into(),
                     line: n.line,
                     end: n.end,
@@ -323,6 +347,7 @@ impl Graph {
         Panel {
             files: vec![file],
             nodes: out.nodes,
+            missing: String::new(),
         }
     }
 
@@ -389,6 +414,7 @@ impl Graph {
         Panel {
             files,
             nodes: out.nodes,
+            missing: String::new(),
         }
     }
 }
@@ -475,9 +501,11 @@ fn word(s: &Symbol) -> &str {
 }
 
 fn node(s: &Symbol, edit: Option<Edit>) -> Node {
+    let (owner, own) = owner(s);
     Node {
         name: s.name.clone(),
-        owner: owner(s).to_string(),
+        owner,
+        own,
         kind: word(s).into(),
         file: s.file.clone(),
         line: s.line,
@@ -698,6 +726,7 @@ pub fn run() {
             .map(|calls| Node {
                 name: "f".into(),
                 owner: String::new(),
+                own: String::new(),
                 kind: "function".into(),
                 file: "a.rs".into(),
                 line: 1,
@@ -725,8 +754,9 @@ pub fn run() {
                 line: 1,
                 end: 1,
                 test: false,
+                owners: None,
             })
-            .to_string()
+            .0
         };
         assert_eq!(of("src/a.rs::Query.parse", "parse"), "Query");
         assert_eq!(of("src/a.rs::parse", "parse"), "");

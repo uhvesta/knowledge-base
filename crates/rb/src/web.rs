@@ -217,6 +217,7 @@ pub fn run(options: Options) -> Result<(), Error> {
         naming: Mutex::new(()),
         calls: Mutex::new(HashMap::new()),
         reading: Mutex::new(()),
+        calling: Mutex::new(()),
         blobs: Mutex::new(Blobs::default()),
         next: options.next,
         terminal: options.terminal,
@@ -273,6 +274,8 @@ struct Shared {
     /// Held while a checkout is read, so the panel and go to definition,
     /// asked for together, don't both read it.
     reading: Mutex<()>,
+    /// Held while the Calls panel's graph is made, so two asks make one.
+    calling: Mutex<()>,
     /// Files as they are in a base commit, which never change.
     blobs: Mutex<Blobs>,
     /// Serve the new editor instead of the page.
@@ -432,7 +435,11 @@ fn snapshot(shared: &Shared, review: &Review) -> Result<Snapshot, Error> {
 /// A file as it is in the review's base, renamed files under their old
 /// name.
 fn base_file(shared: &Shared, review: &Review, path: &str) -> Result<Arc<Vec<u8>>, Error> {
-    let snapshot = snapshot(shared, review)?;
+    base_in(shared, review, &snapshot(shared, review)?, path)
+}
+
+/// [`base_file`], for who has the snapshot: making one asks git what changed.
+fn base_in(shared: &Shared, review: &Review, snapshot: &Snapshot, path: &str) -> Result<Arc<Vec<u8>>, Error> {
     let change = snapshot.changes.iter().find(|c| c.path == path);
     let new = || Error::new(format!("{path} isn't in {}'s base: it's new.", review.name));
     if change.is_some_and(|c| c.status == review::Kind::Added) {
@@ -1514,43 +1521,82 @@ fn found(shared: &Shared, review: &Review, snapshot: &Snapshot, uh: bool, base: 
 }
 
 /// The Calls panel's data: one file's outline with `path`, and otherwise
-/// every function the review touched. Always from uh, which is what reads
-/// the calls.
+/// every function the review touched. rb reads the calls itself, and asks uh
+/// only for the languages it doesn't read.
 fn calls(shared: &Shared, name: &str, path: Option<&str>) -> Result<Response, Error> {
     let state = shared.store().load()?;
     let review = &state.reviews[index(&state, name)?];
-    let _reading = lock(&shared.reading);
-    let snapshot = snapshot(shared, review)?;
-    let key = state_of(review, &snapshot);
+    let path = path.map(safe_path).transpose()?;
+    let _calling = lock(&shared.calling);
+    let (snapshot, names) = named(shared, review, false)?;
+    // Whether it takes uh: for a file only uh reads.
+    let only_uh = |path: &str| !crate::names::reads(path) && crate::symbols::reads(path);
+    let uh = match &path {
+        Some(path) => only_uh(path),
+        None => snapshot.changes.iter().any(|c| only_uh(&c.path)),
+    };
+    let state = state_of(review, &snapshot);
+    let key = format!("{state}\0{uh}");
+    // One made with uh has all that one without it does.
     let cached = lock(&shared.calls)
         .get(&review.name)
-        .filter(|(k, _)| *k == key)
+        .filter(|(k, _)| *k == key || *k == format!("{state}\0true"))
         .map(|(_, graph)| graph.clone());
     let graph = match cached {
         Some(graph) => graph,
         None => {
-            let head = found(shared, review, &snapshot, true, false)?;
-            let base = base_symbols(shared, review, &snapshot, true)?;
-            if let Some(why) = [&head.symbols, &base].iter().map(|s| &s.failed).find(|f| !f.is_empty()) {
-                return Err(Error::new(format!("The calls come from uh, and {why}.")));
+            let (_, then) = named(shared, review, true)?;
+            let (mut head, mut base) = (names.symbols(), then.symbols());
+            let mut missing = None;
+            // What only uh reads, or all of it when rb couldn't.
+            let ours = names.failed.is_empty() && then.failed.is_empty();
+            if uh || !ours {
+                let _reading = lock(&shared.reading);
+                let more = found(shared, review, &snapshot, true, false)?;
+                let was = base_symbols(shared, review, &snapshot, true)?;
+                missing = [&more.symbols, &was]
+                    .iter()
+                    .map(|s| s.failed.clone())
+                    .find(|f| !f.is_empty());
+                let some = snapshot.changes.iter().any(|c| crate::names::reads(&c.path));
+                if let Some(why) = &missing
+                    && (path.is_some() || !ours || !some)
+                {
+                    return Err(Error::new(format!("The calls come from uh, and {why}.")));
+                }
+                if !ours {
+                    (head, base) = Default::default();
+                }
+                if missing.is_none() {
+                    for (to, mut from) in [(&mut head, more.symbols.clone()), (&mut base, was)] {
+                        from.keep(|s| !ours || !crate::names::reads(&s.file));
+                        to.add(from);
+                    }
+                }
             }
             let graph = Arc::new(crate::calls::Graph::new(
                 &review.path,
-                &head.symbols,
+                &head,
                 &base,
                 &snapshot.changes,
                 |path| {
-                    base_file(shared, review, path)
+                    base_in(shared, review, &snapshot, path)
                         .ok()
                         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 },
             ));
+            if let Some(why) = missing {
+                // Not kept, so the next ask tries uh again.
+                let mut panel = graph.review();
+                panel.missing = format!("Files in other languages aren't here: {why}.");
+                return Ok(Response::json(&json!(panel)));
+            }
             lock(&shared.calls).insert(review.name.clone(), (key, graph.clone()));
             graph
         }
     };
     let panel = match path {
-        Some(path) => graph.file(&safe_path(path)?),
+        Some(path) => graph.file(&path),
         None => graph.review(),
     };
     Ok(Response::json(&json!(panel)))
@@ -1582,7 +1628,7 @@ fn base_files(shared: &Shared, review: &Review, snapshot: &Snapshot) -> Result<(
     let _ = std::fs::remove_dir_all(&dir);
     let mut written = Vec::new();
     for change in snapshot.changes.iter() {
-        let Ok(bytes) = base_file(shared, review, &change.path) else {
+        let Ok(bytes) = base_in(shared, review, snapshot, &change.path) else {
             continue;
         };
         let to = dir.join(&change.path);

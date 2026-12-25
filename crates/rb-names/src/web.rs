@@ -3,7 +3,7 @@
 use tree_sitter::{Node, Parser};
 
 use crate::model::*;
-use crate::read::{Members, Reader, field, fields, first, named};
+use crate::read::{Members, Reader, field, fields, first, named, slots};
 
 pub fn read(path: &str, text: &str) -> Facts {
     let mut parser = Parser::new();
@@ -22,7 +22,16 @@ pub fn read(path: &str, text: &str) -> Facts {
             read: Reader::new(text, &mut facts),
             own: Vec::new(),
             this: Vec::new(),
+            inside: false,
+            passed: false,
         };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        web.read.testing = [".test.", ".spec."].iter().any(|t| name.contains(t))
+            || path
+                .split('/')
+                .rev()
+                .skip(1)
+                .any(|p| matches!(p, "__tests__" | "test" | "tests"));
         web.children(tree.root_node(), 0);
     }
     facts
@@ -34,6 +43,21 @@ struct Web<'a> {
     own: Vec<Vec<(Sym, DefId)>>,
     /// What each function around this says its `this` is.
     this: Vec<Option<TyId>>,
+    /// Whether this is in a function.
+    inside: bool,
+    /// Whether an object here is a function's own business, as in
+    /// `el("a", { onclick: () => go() })`: what's in it isn't listed. One
+    /// that the function gives back is.
+    passed: bool,
+}
+
+/// Whether a function gives back an object written there, `({ add, close })`.
+fn gives_object(node: Node) -> bool {
+    match node.kind() {
+        "object" => true,
+        "parenthesized_expression" | "as_expression" | "satisfies_expression" => first(node).is_some_and(gives_object),
+        _ => false,
+    }
 }
 
 /// The type of what's written somewhere, when that place says: a value that's
@@ -109,8 +133,12 @@ impl Web<'_> {
             "export_statement" => self.export(node, scope),
             "function_declaration" | "generator_function_declaration" | "function_signature" => {
                 let Some(name) = field(node, "name") else { return };
+                self.read.owners.push(self.read.str(name).to_string());
                 let (bind, _) = self.function(node, scope, None);
-                self.read.define(name, Kind::Function, scope, 0, bind);
+                self.read.owners.pop();
+                let def = self.read.define(name, Kind::Function, scope, 0, bind);
+                let said = field(node, "body").is_none();
+                self.read.list_as(def, node, if said { "overload" } else { "" });
             }
             "class_declaration" | "abstract_class_declaration" => {
                 self.class(node, scope);
@@ -142,7 +170,15 @@ impl Web<'_> {
                     let ty = field(part, "type").map(|t| self.annotation(t, scope));
                     let want = ty.map(|ty| self.read.at(Expr::Typed(ty), scope, name));
                     let value = field(part, "value");
+                    let named = name.kind() == "identifier"
+                        && value.is_some_and(|v| is_function(v) || scope == 0 && v.kind() == "object");
+                    if named {
+                        self.read.owners.push(self.read.str(name).to_string());
+                    }
                     let given = value.map(|v| self.value(v, scope, want));
+                    if named {
+                        self.read.owners.pop();
+                    }
                     let kind = match value {
                         Some(v) if is_function(v) => Kind::Function,
                         _ if constant && scope == 0 => Kind::Const,
@@ -154,6 +190,13 @@ impl Web<'_> {
                         _ => self.read.unknown(scope, name),
                     };
                     self.pattern(name, scope, value, kind);
+                    if name.kind() == "identifier" && matches!(kind, Kind::Function | Kind::Const) {
+                        let sym = self.read.sym(name);
+                        let all = self.read.facts.by_name.get(&(scope, sym));
+                        if let Some(&def) = all.and_then(|all| all.last()) {
+                            self.read.list(def, part);
+                        }
+                    }
                 }
             }
             "statement_block" | "switch_body" | "class_static_block" => {
@@ -195,7 +238,9 @@ impl Web<'_> {
                 let value = first(node);
                 if let Some(value) = value {
                     let want = self.read.returns.last().and_then(|r| r.1);
+                    let was = std::mem::replace(&mut self.passed, self.inside && !gives_object(value));
                     let given = self.value(value, scope, want);
+                    self.passed = was;
                     if let Some(all) = self.read.returns.last_mut() {
                         all.0.push(given);
                     }
@@ -478,6 +523,8 @@ impl Web<'_> {
         let params = self.params(node, scope, closure);
         let ret = self.returned(node, scope);
         let mut returns = Vec::new();
+        let was = (self.inside, self.passed);
+        (self.inside, self.passed) = (true, true);
         let mut cursor = node.walk();
         let mut marks = node.children(&mut cursor);
         let waits = marks.any(|c| c.kind() == "async");
@@ -502,9 +549,11 @@ impl Web<'_> {
                 self.children(body, scope);
                 returns = self.read.returns.pop().unwrap_or_default().0;
             } else {
+                self.passed = !gives_object(body);
                 returns.push(self.value(body, scope, want));
             }
         }
+        (self.inside, self.passed) = was;
         let mut cursor = node.walk();
         let getter = node.children(&mut cursor).any(|c| c.kind() == "get");
         if own {
@@ -573,11 +622,8 @@ impl Web<'_> {
                 }
             }
             "array_pattern" => {
-                for (at, part) in named(node).into_iter().enumerate() {
-                    let of = Expr::Part {
-                        of: value,
-                        at: at as u32,
-                    };
+                for (at, part) in slots(node) {
+                    let of = Expr::Part { of: value, at };
                     let of = if part.kind() == "rest_pattern" {
                         value
                     } else {
@@ -644,7 +690,12 @@ impl Web<'_> {
                 id
             }
         };
+        let was = std::mem::replace(&mut self.passed, false);
         let def = self.read.facts.types[id as usize].def;
+        if let Some(name) = field(node, "name") {
+            self.read.list(def, node);
+            self.read.owners.push(self.read.str(name).to_string());
+        }
         let inner = self.read.facts.scope(scope, ScopeKind::Class(id));
         let generics = self.generics(node, inner);
         let mut bases = Vec::new();
@@ -686,16 +737,15 @@ impl Web<'_> {
         let given = given.into_iter().map(|(name, own)| (name, vec![own])).collect();
         self.finish(id, generics, members, bases, NONE);
         self.read.facts.types[id as usize].given = given;
+        if field(node, "name").is_some() {
+            self.read.owners.pop();
+        }
+        self.passed = was;
         self.read.facts.ty(TyExpr::Own(def))
     }
 
     fn class_part(&mut self, node: Node, scope: ScopeId, members: &mut Members) {
-        let name = field(node, "name").filter(|n| {
-            if n.kind() == "computed_property_name" {
-                return false;
-            }
-            true
-        });
+        let name = field(node, "name").filter(|n| n.kind() != "computed_property_name");
         for part in named(node) {
             if matches!(part.kind(), "decorator" | "computed_property_name") {
                 self.children(part, scope);
@@ -703,9 +753,18 @@ impl Web<'_> {
         }
         match node.kind() {
             "method_definition" | "method_signature" | "abstract_method_signature" => {
+                let listed = !self.passed && !self.read.owners.is_empty();
+                let depth = self.read.owners.len();
+                self.read
+                    .owners
+                    .extend(name.filter(|_| listed).map(|n| self.read.str(n).to_string()));
                 let (bind, _) = self.function(node, scope, None);
+                self.read.owners.truncate(depth);
                 if let Some(name) = name {
-                    self.read.member(name, Kind::Function, scope, bind, members);
+                    let def = self.read.member(name, Kind::Function, scope, bind, members);
+                    if listed {
+                        self.read.list(def, node);
+                    }
                     if self.read.str(name) == "constructor" {
                         // `constructor(private db: Db)` is a field too.
                         for param in field(node, "parameters").map(named).unwrap_or_default() {
@@ -747,7 +806,10 @@ impl Web<'_> {
                     Kind::Field
                 };
                 if let Some(name) = name {
-                    self.read.member(name, kind, scope, bind, members);
+                    let def = self.read.member(name, kind, scope, bind, members);
+                    if kind == Kind::Function {
+                        self.read.list(def, node);
+                    }
                 }
             }
             "class_static_block" => {
@@ -814,6 +876,8 @@ impl Web<'_> {
     fn interface(&mut self, node: Node, scope: ScopeId) {
         let Some(name) = field(node, "name") else { return };
         let id = self.start(name, Kind::Interface, scope);
+        self.read.list(self.read.facts.types[id as usize].def, node);
+        self.read.owners.push(self.read.str(name).to_string());
         let inner = self.read.facts.scope(scope, ScopeKind::Class(id));
         let generics = self.generics(node, inner);
         let mut bases = Vec::new();
@@ -825,12 +889,14 @@ impl Web<'_> {
             }
         }
         let members = field(node, "body").map(|b| self.members(b, inner)).unwrap_or_default();
+        self.read.owners.pop();
         self.finish(id, generics, members, bases, NONE);
     }
 
     fn alias(&mut self, node: Node, scope: ScopeId) {
         let Some(name) = field(node, "name") else { return };
         let id = self.start(name, Kind::Alias, scope);
+        self.read.list(self.read.facts.types[id as usize].def, node);
         let inner = self.block(scope);
         let generics = self.generics(node, inner);
         let of = match field(node, "value") {
@@ -843,6 +909,7 @@ impl Web<'_> {
     fn enumeration(&mut self, node: Node, scope: ScopeId) {
         let Some(name) = field(node, "name") else { return };
         let id = self.start(name, Kind::Enum, scope);
+        self.read.list(self.read.facts.types[id as usize].def, node);
         let def = self.read.facts.types[id as usize].def;
         let own = self.read.facts.ty(TyExpr::Own(def));
         let inner = self.block(scope);
@@ -1008,7 +1075,9 @@ impl Web<'_> {
                 let ty = self.read.own_type(node, scope, Members::new(), Vec::new());
                 let id = self.read.facts.types.len() - 1;
                 let inner = self.block(scope);
+                let was = std::mem::replace(&mut self.passed, true);
                 let members = self.members(node, inner);
+                self.passed = was;
                 self.read.facts.types[id].members = members;
                 return ty;
             }
@@ -1159,7 +1228,12 @@ impl Web<'_> {
                 }
                 Expr::Index(of)
             }
-            "call_expression" => return self.call(node, scope),
+            "call_expression" => {
+                let was = std::mem::replace(&mut self.passed, self.inside);
+                let call = self.call(node, scope);
+                self.passed = was;
+                return call;
+            }
             "new_expression" => {
                 let Some(constructor) = field(node, "constructor") else {
                     return self.read.unknown(scope, node);
@@ -1294,8 +1368,33 @@ impl Web<'_> {
                     return self.read.unknown(scope, node);
                 };
                 let to = self.expr(left, scope);
+                let depth = self.read.owners.len();
+                let name = field(left, "property").filter(|n| n.kind() == "property_identifier");
+                if let (Some(of), Some(name), false) = (field(left, "object"), name, self.inside)
+                    && matches!(right.kind(), "object" | "arrow_function" | "function_expression")
+                {
+                    // `Row.prototype.draw = function () {}`, `window.app = {}`.
+                    let of = self.read.str(of);
+                    let of = of.strip_suffix(".prototype").unwrap_or(of);
+                    let plain = of.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
+                    if plain
+                        && !matches!(
+                            of,
+                            "this" | "exports" | "module.exports" | "window" | "self" | "globalThis"
+                        )
+                    {
+                        self.read.owners.push(of.to_string());
+                    }
+                    if right.kind() != "object" {
+                        let def = self.read.def(name, Kind::Function, scope, 0, Bind::None);
+                        let def = self.read.facts.hold(def);
+                        self.read.list(def, node);
+                    }
+                    self.read.owners.push(self.read.str(name).to_string());
+                }
                 let value = self.value(right, scope, Some(to));
-                self.assigned(left, value, scope);
+                self.read.owners.truncate(depth);
+                self.assigned(left, right, value, scope);
                 return value;
             }
             "sequence_expression" => {
@@ -1375,7 +1474,7 @@ impl Web<'_> {
     }
 
     /// `this.x = …` in a class gives it an `x`, and `exports.x = …` the file.
-    fn assigned(&mut self, left: Node, value: ExprId, scope: ScopeId) {
+    fn assigned(&mut self, left: Node, right: Node, value: ExprId, scope: ScopeId) {
         if self.read.str(left) == "module.exports" {
             self.read.facts.exports = Some(value);
             return;
@@ -1402,7 +1501,12 @@ impl Web<'_> {
             "exports" | "module.exports" => {
                 let sym = self.read.sym(name);
                 if !self.read.facts.by_name.contains_key(&(0, sym)) {
-                    let def = self.read.def(name, Kind::Const, 0, 0, Bind::Init(value));
+                    let kind = if is_function(right) {
+                        Kind::Function
+                    } else {
+                        Kind::Const
+                    };
+                    let def = self.read.def(name, kind, 0, 0, Bind::Init(value));
                     self.read.facts.define(def);
                 }
             }
@@ -1443,6 +1547,14 @@ impl Web<'_> {
             return self.module(file);
         }
         let mut of = self.expr(function, scope);
+        if function.kind() == "super" {
+            self.read.write(function, Use::Value(of));
+        }
+        if self.read.testing
+            && let Some(call) = self.test(node, function, &list, scope)
+        {
+            return call;
+        }
         if let Some(types) = field(node, "type_arguments") {
             let args = self.all(types, scope);
             // `useState<Row[]>([])`, `useRef<Row>(null)`.
@@ -1478,6 +1590,56 @@ impl Web<'_> {
         call
     }
 
+    /// `test("adds", () => {})` and `describe("sums", () => {})`: a function
+    /// by that name, and what others are in.
+    fn test(&mut self, node: Node, function: Node, args: &[Node], scope: ScopeId) -> Option<ExprId> {
+        // `it.each(rows)("adds %i", …)`, `test.skip(…)`.
+        let mut root = function;
+        while let Some(inner) = field(root, "function").or_else(|| field(root, "object")) {
+            root = inner;
+        }
+        let called = self.read.str(root);
+        let group = matches!(called, "describe" | "suite" | "context");
+        let one = matches!(called, "test" | "it" | "bench" | "specify");
+        let around = matches!(
+            called,
+            "beforeEach" | "afterEach" | "beforeAll" | "afterAll" | "before" | "after"
+        );
+        args.iter().find(|a| is_function(**a))?;
+        let titled = args
+            .first()
+            .filter(|a| matches!(a.kind(), "string" | "template_string"))
+            .copied();
+        let place = match titled {
+            Some(title) if group || one => title,
+            None if around => root,
+            _ => return None,
+        };
+        let title = self.quoted(place).0;
+        if !group {
+            let mut def = self.read.def(place, Kind::Function, scope, 0, Bind::None);
+            def.name = self.read.facts.sym(&title);
+            let def = self.read.facts.hold(def);
+            self.read.list(def, node);
+        }
+        // A group is one owner with those it's in, `parser › numbers`.
+        let was = self.read.owners.clone();
+        if group {
+            let whole = match &was[..] {
+                [outer] => format!("{outer} › {title}"),
+                _ => title,
+            };
+            self.read.owners = vec![whole];
+        } else {
+            self.read.owners.push(title);
+        }
+        for &arg in args {
+            self.expr(arg, scope);
+        }
+        self.read.owners = was;
+        Some(self.read.unknown(scope, node))
+    }
+
     /// `{ id: 1, name }`, a type of its own.
     fn object(&mut self, node: Node, scope: ScopeId, want: Want) -> ExprId {
         let ty = self.read.own_type(node, scope, Members::new(), Vec::new());
@@ -1497,7 +1659,14 @@ impl Web<'_> {
                         .filter(|_| plain)
                         .map(|of| (of, self.member_of(of, key, scope)))
                         .map(|(of, member)| (of, Some(member)));
+                    let runs = plain && is_function(value) && !self.passed;
+                    if runs {
+                        self.read.owners.push(self.read.str(key).to_string());
+                    }
                     let given = self.value(value, inner, want.and_then(|w| w.1));
+                    if runs {
+                        self.read.owners.pop();
+                    }
                     if !plain {
                         if key.kind() == "computed_property_name" {
                             self.children(key, scope);
@@ -1512,6 +1681,9 @@ impl Web<'_> {
                     let def = self.read.def(key, kind, inner, 0, Bind::Init(given));
                     let name = def.name;
                     let own = self.read.facts.hold(def);
+                    if runs {
+                        self.read.list(own, part);
+                    }
                     members.entry(name).or_default().push(own);
                     self.read.write(
                         key,
@@ -1585,12 +1757,14 @@ impl Web<'_> {
                 );
                 want = Some(member);
             }
+            let was = std::mem::replace(&mut self.passed, self.inside);
             for &value in all.iter().skip(1) {
                 match first(value).filter(|_| value.kind() == "jsx_expression") {
                     Some(inner) => self.value(inner, scope, want),
                     None => self.expr(value, scope),
                 };
             }
+            self.passed = was;
         }
     }
 }

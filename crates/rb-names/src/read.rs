@@ -19,6 +19,10 @@ pub struct Reader<'a> {
     depth: u32,
     /// What each function around this returns, and what's wanted of it.
     pub returns: Vec<(Vec<ExprId>, Option<ExprId>)>,
+    /// The functions and types this is in.
+    pub owners: Vec<String>,
+    /// Whether the whole file is tests.
+    pub testing: bool,
 }
 
 pub fn named(node: Node) -> Vec<Node> {
@@ -53,6 +57,8 @@ impl<'a> Reader<'a> {
             facts,
             depth: 0,
             returns: Vec::new(),
+            owners: Vec::new(),
+            testing: false,
         }
     }
 
@@ -125,6 +131,28 @@ impl<'a> Reader<'a> {
         self.facts.ty(TyExpr::Unknown)
     }
 
+    /// Lists a definition in the file's outline. `node` is all of it.
+    pub fn list(&mut self, def: DefId, node: Node) {
+        let word = match node.kind() {
+            "method_signature" | "abstract_method_signature" | "method_elem" => "declaration",
+            _ => "",
+        };
+        self.list_as(def, node, word);
+    }
+
+    /// The same, for what's declared as something its kind doesn't say.
+    pub fn list_as(&mut self, def: DefId, node: Node, word: &'static str) {
+        let end = self.facts.place((node.end_byte() as u32).saturating_sub(1)).0;
+        self.facts.items.push(Item {
+            def,
+            end,
+            owners: self.owners.clone(),
+            of: String::new(),
+            word,
+            test: self.testing,
+        });
+    }
+
     /// A type's place among the file's, for the definition `def`.
     pub fn declare(
         &mut self,
@@ -169,4 +197,23 @@ impl<'a> Reader<'a> {
         self.facts.fns.push(func);
         Bind::Func(self.facts.fns.len() as u32 - 1)
     }
+}
+
+/// Those in brackets, each with how many commas are before it: Rust's `_` isn't
+/// a node of its own, and `(_, row)` has `row` second, as `[, setRow]` does in
+/// JavaScript.
+pub fn slots(node: Node) -> Vec<(u32, Node)> {
+    let mut cursor = node.walk();
+    let (mut at, mut inside) = (0, false);
+    let mut all = Vec::new();
+    for part in node.children(&mut cursor) {
+        match part.kind() {
+            "(" | "[" => inside = true,
+            "," => at += 1,
+            "attribute_item" | "comment" | "line_comment" | "block_comment" => {}
+            _ if inside && part.is_named() => all.push((at, part)),
+            _ => {}
+        }
+    }
+    all
 }

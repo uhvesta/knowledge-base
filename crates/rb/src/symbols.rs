@@ -24,6 +24,10 @@ pub struct Symbol {
     /// A test, as uh marks one. The scan can't tell, so it says no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test: bool,
+    /// What it's in, from the outside in, when it's rb that read it.
+    /// `qualified` then only tells it from the file's others.
+    #[serde(skip)]
+    pub owners: Option<Vec<String>>,
 }
 
 impl Symbol {
@@ -101,9 +105,19 @@ pub fn find(root: &Path, files: &[String], uh: bool) -> Symbols {
 }
 
 impl Symbols {
+    /// Adds another list's definitions and references.
+    pub fn add(&mut self, other: Symbols) {
+        let offset = self.symbols.len();
+        self.symbols.extend(other.symbols);
+        self.refs.extend(other.refs.into_iter().map(|mut r| {
+            r.to.iter_mut().for_each(|t| *t += offset);
+            r
+        }));
+    }
+
     /// Leaves out the definitions `wanted` doesn't want, and past [`MOST`],
     /// with the references to them.
-    fn keep(&mut self, wanted: impl Fn(&Symbol) -> bool) {
+    pub fn keep(&mut self, wanted: impl Fn(&Symbol) -> bool) {
         let mut kept = 0;
         let places: Vec<Option<usize>> = self
             .symbols
@@ -278,6 +292,7 @@ pub fn from_index(index: &uhdiff_nav::Index) -> Symbols {
             line: def.start_line,
             end: def.end_line,
             test: def.is_test,
+            owners: None,
         })
         .collect();
     let kept = symbols.len();
@@ -330,6 +345,11 @@ fn keywords(path: &str) -> &'static [&'static str] {
         "rb" => &["def", "class", "module"],
         _ => &[],
     }
+}
+
+/// Whether a file is in a language that definitions can be found in.
+pub fn reads(path: &str) -> bool {
+    !keywords(path).is_empty()
 }
 
 /// Finds definitions line by line: a keyword above, then a name.
@@ -394,6 +414,7 @@ fn constants_in(path: &str, text: &str) -> Vec<Symbol> {
                     line: i as u32 + 1,
                     end: i as u32 + 1,
                     test: false,
+                    owners: None,
                 })
             })
             .collect()
@@ -510,6 +531,7 @@ pub fn scan_text(path: &str, text: &str) -> Vec<Symbol> {
             line: line_no,
             end: line_no,
             test: false,
+            owners: None,
         });
     }
     found

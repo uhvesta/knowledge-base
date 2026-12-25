@@ -99,3 +99,36 @@ pub fn leads(files: &[(&str, &str)]) {
         }
     }
 }
+
+/// A file's outline: each one's word, what it's in and its name, with a `*`
+/// for a test.
+pub fn outline(files: &[(&str, &str)], path: &str) -> Vec<String> {
+    let all = read(files).index.listed(path);
+    all.into_iter()
+        .map(|l| {
+            let owners = l.owners.join(".");
+            let dot = if owners.is_empty() { "" } else { "." };
+            let test = if l.test { "*" } else { "" };
+            format!(
+                "{test}{} {owners}{dot}{} {}-{}",
+                l.word, l.place.name, l.place.line, l.end
+            )
+        })
+        .collect()
+}
+
+/// Each method that others stand in for: its line and name, and their lines.
+pub fn filled(read: &Read) -> Vec<String> {
+    let mut all: Vec<String> = read
+        .index
+        .fills()
+        .into_iter()
+        .map(|(d, by)| {
+            let at = read.index.place(d);
+            let by: Vec<String> = by.iter().map(|&d| read.index.place(d).line.to_string()).collect();
+            format!("{} {}: {}", at.line, at.name, by.join(" "))
+        })
+        .collect();
+    all.sort();
+    all
+}

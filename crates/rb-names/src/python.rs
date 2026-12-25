@@ -7,7 +7,7 @@ use tree_sitter::{Node, Parser};
 use crate::model::*;
 use crate::read::{Members, Reader, field, fields, first, named};
 
-pub fn read(text: &str) -> Facts {
+pub fn read(path: &str, text: &str) -> Facts {
     let mut parser = Parser::new();
     let mut facts = Facts::new(text);
     if parser.set_language(&tree_sitter_python::LANGUAGE.into()).is_err() {
@@ -19,6 +19,11 @@ pub fn read(text: &str) -> Facts {
             shared: HashSet::new(),
             own: Vec::new(),
         };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        python.read.testing = path.starts_with("tests/")
+            || path.contains("/tests/")
+            || name.starts_with("test_")
+            || name.ends_with("_test.py");
         python.children(tree.root_node(), 0);
     }
     facts
@@ -39,6 +44,8 @@ struct Marks {
     /// It takes the class, or nothing, before its own parameters.
     of_class: bool,
     of_none: bool,
+    /// It only says another way to call it.
+    overload: bool,
 }
 
 impl Python<'_> {
@@ -80,6 +87,7 @@ impl Python<'_> {
                         "property" | "cached_property" | "hybrid_property" | "setter" => marks.getter = true,
                         "classmethod" => marks.of_class = true,
                         "staticmethod" => marks.of_none = true,
+                        "overload" => marks.overload = true,
                         _ => {}
                     }
                 }
@@ -297,8 +305,12 @@ impl Python<'_> {
             getter: marks.getter && in_class,
             ..Func::default()
         });
-        self.read
+        let def = self
+            .read
             .define(name, Kind::Function, scope, name.start_byte() as u32, bind);
+        self.read
+            .list_as(def, node, if marks.overload { "overload" } else { "" });
+        self.read.owners.push(self.read.str(name).to_string());
         let sym = self.read.sym(name);
         self.member_too(scope, sym);
         let own = (in_class && !marks.of_none).then_some(marks.of_class);
@@ -310,6 +322,7 @@ impl Python<'_> {
         if let Some(body) = field(node, "body") {
             self.statement(body, inner);
         }
+        self.read.owners.pop();
         let returns = self.read.returns.pop().unwrap_or_default().0;
         let func = &mut self.read.facts.fns[at];
         func.params = params;
@@ -404,11 +417,14 @@ impl Python<'_> {
             }
         }
         self.read.facts.types[id as usize].bases = bases;
+        self.read.list(def, node);
+        self.read.owners.push(self.read.str(name).to_string());
         let inner = self.read.facts.scope(scope, ScopeKind::Class(id));
         self.own.push(Members::new());
         if let Some(body) = field(node, "body") {
             self.statement(body, inner);
         }
+        self.read.owners.pop();
         self.read.facts.types[id as usize].given = self.own.pop().unwrap_or_default();
     }
 
@@ -432,7 +448,16 @@ impl Python<'_> {
                         _ if constant => Kind::Const,
                         _ => Kind::Variable,
                     };
-                    self.read.define(node, kind, scope, from, bind);
+                    let new = !self.read.facts.by_name.contains_key(&(scope, sym));
+                    let def = self.read.define(node, kind, scope, from, bind);
+                    if constant && new && text != "_" {
+                        let whole = node.parent().filter(|p| p.kind() == "assignment").unwrap_or(node);
+                        self.read.list(def, whole);
+                    } else if scope == 0 && new && text.trim_start_matches('_').starts_with(char::is_uppercase) {
+                        // `Handler = Callable[[str], None]`: a type, by its name.
+                        let whole = node.parent().filter(|p| p.kind() == "assignment").unwrap_or(node);
+                        self.read.list_as(def, whole, "alias");
+                    }
                     self.member_too(scope, sym);
                 }
             }

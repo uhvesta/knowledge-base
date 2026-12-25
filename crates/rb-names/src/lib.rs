@@ -8,6 +8,7 @@
 //! the files. Where it can't tell, it says so rather than pick something with
 //! the same name.
 
+mod fills;
 mod go;
 mod locate;
 pub mod model;
@@ -90,6 +91,26 @@ pub struct Name {
     pub col: u32,
     pub len: u32,
     pub answer: Answer,
+    /// The functions it runs or hands on: itself when it's one, and what
+    /// makes one of it when it's a class that's called.
+    pub runs: Vec<Gd>,
+}
+
+/// A function, type or constant of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub place: Place,
+    /// Its last line, 1-based.
+    pub end: u32,
+    /// What it's in, from the outside in: `["Query"]`. A group of tests in
+    /// others is one, `parser › numbers`.
+    pub owners: Vec<String>,
+    /// In Rust, the trait it's part of an `impl` of.
+    pub of: String,
+    pub test: bool,
+    /// "function", "declaration" for one with nothing in it, as a trait's or
+    /// an interface's, or what a type or constant is declared as.
+    pub word: &'static str,
 }
 
 impl Index {
@@ -180,11 +201,15 @@ impl Index {
             .facts(file)
             .written
             .iter()
-            .map(|w| Name {
-                line: w.line + 1,
-                col: w.col,
-                len: w.len,
-                answer: resolver.answer(file, w),
+            .map(|w| {
+                let answer = resolver.answer(file, w);
+                Name {
+                    line: w.line + 1,
+                    col: w.col,
+                    len: w.len,
+                    runs: resolver.runs(file, w, &answer),
+                    answer,
+                }
             })
             .collect();
         // A name read twice, as a format string in a macro in a macro is,
@@ -192,6 +217,53 @@ impl Index {
         names.sort_by_key(|n| (n.line, n.col, n.answer.guess, n.answer.to.is_empty()));
         names.dedup_by_key(|n| (n.line, n.col));
         names
+    }
+
+    /// What a file defines, for an outline of it.
+    pub fn listed(&self, path: &str) -> Vec<Listed> {
+        let Some(&file) = self.by_path.get(path) else {
+            return Vec::new();
+        };
+        let tests = self.is_for_tests(file);
+        let mut all: Vec<Listed> = self.files[file as usize]
+            .facts
+            .items
+            .iter()
+            .map(|item| {
+                let place = self.place_in(Gd { file, def: item.def });
+                let word = if item.word.is_empty() {
+                    place.kind.as_str()
+                } else {
+                    item.word
+                };
+                Listed {
+                    end: (item.end + 1).max(place.line),
+                    place,
+                    owners: item.owners.clone(),
+                    of: item.of.clone(),
+                    test: item.test || tests,
+                    word,
+                }
+            })
+            .collect();
+        all.sort_by_key(|l| (l.place.line, l.place.col));
+        all.dedup_by_key(|l| (l.place.line, l.place.col));
+        all
+    }
+
+    /// Whether a Rust file is a module only tests have.
+    fn is_for_tests(&self, file: u32) -> bool {
+        let mut at = file;
+        for _ in 0..64 {
+            let Some(up) = self.files[at as usize].declared else {
+                return false;
+            };
+            if self.files[up.file as usize].facts.tests.contains(&up.def) {
+                return true;
+            }
+            at = up.file;
+        }
+        false
     }
 
     /// [`Self::names`] of every file of [`Self::paths`], several at a time.
@@ -221,6 +293,13 @@ impl Index {
                 col: 0,
             };
         }
+        self.place_in(d)
+    }
+
+    /// The same, for a module where it says `mod x;`.
+    fn place_in(&self, d: Gd) -> Place {
+        let file = &self.files[d.file as usize];
+        let def = &file.facts.defs[d.def as usize];
         Place {
             name: file.facts.str(def.name).into(),
             kind: def.kind,
@@ -410,12 +489,14 @@ fn clean(path: &str) -> String {
 fn read_all(sources: &[(String, String)]) -> Vec<Facts> {
     several(sources.len(), |i| {
         let (path, text) = &sources[i];
-        match Lang::of(path) {
+        let mut facts = match Lang::of(path) {
             Some(Lang::Web) => web::read(path, text),
-            Some(Lang::Python) => python::read(text),
-            Some(Lang::Go) => go::read(text),
-            _ => rust::read(text),
-        }
+            Some(Lang::Python) => python::read(path, text),
+            Some(Lang::Go) => go::read(path, text),
+            _ => rust::read(path, text),
+        };
+        facts.settle();
+        facts
     })
 }
 

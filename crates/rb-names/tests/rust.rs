@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{leads, read};
+use common::{filled, leads, outline, read};
 use rb_names::Index;
 
 #[test]
@@ -160,4 +160,149 @@ fn broken_and_deep_code_ends() {
         let index = Index::new(vec![("src/lib.rs".into(), text.into())]);
         index.names("src/lib.rs");
     }
+}
+
+#[test]
+fn an_outline_has_whats_declared() {
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"a\"\n"),
+        (
+            "src/lib.rs",
+            "mod row;
+#[cfg(test)]
+mod check;
+const MOST: usize = 3;
+static ALL: &[Row] = &[
+    Row,
+];
+pub trait Draw { fn draw(&self); fn all(&self) { self.draw() } }
+pub struct Row;
+impl Draw for Row {
+    fn draw(&self) {
+        const PART: usize = 1;
+        fn line() {}
+        line();
+    }
+}
+macro_rules! twice { ($a:expr) => { $a; $a } }
+#[cfg(test)]
+mod tests {
+    fn help() {}
+    #[test]
+    fn draws() { help() }
+}
+",
+        ),
+        ("src/row.rs", "pub fn row() {}\n#[test]\nfn rows() {}\n"),
+        ("src/check.rs", "pub fn check() {}\n"),
+    ];
+    assert_eq!(
+        outline(&files, "src/lib.rs"),
+        [
+            "module row 1-1",
+            "*module check 3-3",
+            "const MOST 4-4",
+            "static ALL 5-7",
+            "interface Draw 8-8",
+            "declaration Draw.draw 8-8",
+            "function Draw.all 8-8",
+            "struct Row 9-9",
+            "function Row.draw 11-15",
+            "function Row.draw.line 13-13",
+            "function twice 17-17",
+            "*function help 20-20",
+            "*function draws 22-22",
+        ]
+    );
+    assert_eq!(
+        outline(&files, "src/row.rs"),
+        ["function row 1-1", "*function rows 3-3"]
+    );
+    assert_eq!(outline(&files, "src/check.rs"), ["*function check 1-1"]);
+}
+
+#[test]
+fn a_call_in_a_macro_counts() {
+    let read = read(&[(
+        "src/lib.rs",
+        "fn ^1size() -> usize { 1 }
+fn go() { println!(\"{}\", $1size()); assert_eq!($1size(), 1); [1].map($1next); }
+fn next(a: usize) -> usize { a }
+",
+    )]);
+    let runs: Vec<usize> = read.name(1).iter().map(|n| n.runs.len()).collect();
+    assert_eq!(runs, [1, 1, 1]);
+}
+
+#[test]
+fn a_list_is_of_what_goes_in_it() {
+    leads(&[(
+        "src/lib.rs",
+        "#[derive(Clone, Default)]
+pub struct Row { pub name: Name }
+#[derive(Clone, Default)]
+pub struct Name;
+impl Name { fn ^1clear(&mut self) {} }
+fn go(rows: Vec<Row>, one: Row) {
+    let mut all = Vec::new();
+    for row in &rows { all.push((1, row, 2)); }
+    for (_, row, _) in &all { row.name.$1clear(); }
+    for part in &all { part.1.name.$1clear(); }
+    let mut by = HashMap::new();
+    by.insert(\"a\", one.clone());
+    by[\"a\"].name.$1clear();
+    one.clone().name.$1clear();
+    Row::default().name.$1clear();
+    std::mem::take(&mut one).name.$1clear();
+}
+",
+    )]);
+}
+
+#[test]
+fn from_is_by_what_its_given() {
+    leads(&[(
+        "src/lib.rs",
+        "struct A; struct B; struct Shape;
+impl From<A> for Shape { fn ^1from(a: A) -> Shape { Shape } }
+impl From<B> for Shape { fn ^2from(b: B) -> Shape { Shape } }
+impl From<Shape> for String { fn ^3from(s: Shape) -> String { String::new() } }
+fn go(a: A, b: B, s: Shape) { Shape::$1from(a); Shape::$2from(b); String::$3from(s); }
+",
+    )]);
+    let read = read(&[(
+        "src/lib.rs",
+        "struct Shape;
+impl From<Shape> for String { fn from(s: Shape) -> String { String::new() } }
+fn go(n: u32) { String::$1from(\"a\"); Some(\"a\").map(String::$1from); }
+",
+    )]);
+    for name in read.name(1) {
+        assert!(name.answer.outside, "{:?}", name.answer);
+    }
+}
+
+#[test]
+fn a_methods_field_isnt_the_method() {
+    leads(&[(
+        "src/lib.rs",
+        "struct Row { slug: String }
+impl Row { fn ^1slug(&self) -> &str { &self.slug } }
+fn go(row: Option<Row>) { row.map(Row::$1slug); }
+",
+    )]);
+}
+
+#[test]
+fn a_traits_method_is_filled_by_its_impls() {
+    let read = read(&[(
+        "src/lib.rs",
+        "trait Draw { fn draw(&self); }
+struct A;
+impl Draw for A { fn draw(&self) {} }
+struct B;
+impl Draw for B { fn draw(&self) {} }
+",
+    )]);
+    assert_eq!(filled(&read), ["1 draw: 3 5"]);
 }

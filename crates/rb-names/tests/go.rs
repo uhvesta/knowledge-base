@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{leads, read};
+use common::{filled, leads, outline, read};
 
 const MODULE: (&str, &str) = ("go.mod", "module example.com/shop\n\ngo 1.22\n");
 
@@ -142,4 +142,53 @@ fn gos_own_library_is_outside() {
     for n in 1..=3 {
         assert!(read.name(n)[0].answer.outside, "${n}");
     }
+}
+
+#[test]
+fn an_outline_has_whats_declared() {
+    let files = [
+        ("go.mod", "module a\n"),
+        (
+            "a.go",
+            "package a
+
+const Most = 3
+
+var count = 0
+
+type Row struct{ name string }
+
+type Shape interface {
+	Area(n int) int
+}
+
+func (r *Row) Area(n int) int {
+	return n
+}
+
+func (c Other) Area() int { return 1 }
+
+type Other struct{}
+
+func Go() {}
+",
+        ),
+        ("a_test.go", "package a\n\nfunc TestGo(t *testing.T) {}\n"),
+    ];
+    assert_eq!(
+        outline(&files, "a.go"),
+        [
+            "const Most 3-3",
+            "struct Row 7-7",
+            "interface Shape 9-11",
+            "declaration Shape.Area 10-10",
+            "function Row.Area 13-15",
+            "function Other.Area 17-17",
+            "struct Other 19-19",
+            "function Go 21-21",
+        ]
+    );
+    assert_eq!(outline(&files, "a_test.go"), ["*function TestGo 3-3"]);
+    // `Other`'s takes nothing, so it isn't a `Shape`.
+    assert_eq!(filled(&read(&files)), ["10 Area: 13"]);
 }

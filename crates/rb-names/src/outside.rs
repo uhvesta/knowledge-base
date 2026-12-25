@@ -29,6 +29,25 @@ pub fn is_pointer(name: &str) -> bool {
     )
 }
 
+/// Whether a type is a list, a set or a map, which code can start empty and
+/// fill later.
+pub fn is_filled(name: &str) -> bool {
+    is_map(name)
+        || matches!(
+            name,
+            "Vec"
+                | "VecDeque"
+                | "HashSet"
+                | "BTreeSet"
+                | "BinaryHeap"
+                | "LinkedList"
+                | "Array"
+                | "Set"
+                | "list"
+                | "set"
+        )
+}
+
 pub fn is_map(name: &str) -> bool {
     matches!(
         name,
@@ -43,6 +62,34 @@ pub fn is_type(name: &str) -> bool {
             name,
             "str" | "bool" | "char" | "usize" | "u8" | "u32" | "u64" | "i32" | "i64" | "f32" | "f64"
         )
+}
+
+/// What a type has from outside without a line of its own, by a `derive` or
+/// by the traits everything has.
+pub fn is_derived(name: &str) -> bool {
+    matches!(
+        name,
+        "clone"
+            | "clone_from"
+            | "to_owned"
+            | "to_string"
+            | "default"
+            | "eq"
+            | "ne"
+            | "cmp"
+            | "partial_cmp"
+            | "hash"
+            | "fmt"
+            | "into"
+            | "try_into"
+            | "from"
+            | "try_from"
+            | "borrow"
+            | "borrow_mut"
+            | "type_id"
+            | "serialize"
+            | "deserialize"
+    )
 }
 
 /// A method most types from outside have: with nothing known of what it's
@@ -171,6 +218,10 @@ pub fn call(at: &Resolver, file: u32, name: &str, of: Option<&Ty>, turbofish: Op
         };
     };
     match name {
+        // A `derive`'s.
+        "default" | "from" if matches!(of, Ty::Def { .. }) => return of.clone(),
+        // `std::mem::take(&mut self.rows)`.
+        "take" | "replace" if matches!(of, Ty::Out { name, .. } if &**name == "mem") => return arg(0),
         "clone" | "to_owned" | "as_ref" | "as_mut" | "borrow" | "borrow_mut" | "by_ref" | "cloned" | "copied"
         | "as_deref" | "as_deref_mut" | "deref" | "deref_mut" | "as_slice" | "as_mut_slice" | "to_vec" | "await" => {
             return match of {

@@ -55,6 +55,8 @@ pub struct FileCalls {
 pub struct Panel {
     pub files: Vec<FileCalls>,
     pub nodes: Vec<Node>,
+    /// Why some of the review's files aren't in it.
+    pub missing: String,
 }
 
 /// Which files the panel covers.
@@ -170,7 +172,7 @@ impl Row {
     /// The word before its name, with the space that follows one that isn't
     /// an owner.
     pub fn word_spaced(&self) -> String {
-        if self.word.is_empty() || self.word.ends_with('.') {
+        if self.word.is_empty() || self.word.ends_with(['.', ' ']) {
             self.word.clone()
         } else {
             format!("{} ", self.word)
@@ -265,7 +267,9 @@ impl Rows<'_> {
         if node.kind != "function" {
             row.word = node.kind.clone();
         } else if !node.owner.is_empty() && node.owner != owner {
-            row.word = format!("{}.", node.owner);
+            // A test goes by its group as it's written, `adding › adds two`.
+            let written = node.test && (node.owner.contains(' ') || node.name.contains(' '));
+            row.word = format!("{}{}", node.owner, if written { " › " } else { "." });
         }
         if node.file != self.home {
             row.away = short(&node.file);
@@ -625,6 +629,7 @@ mod tests {
                 tests: vec![9],
                 count: 2,
             }],
+            missing: String::new(),
         }
     }
 
@@ -639,7 +644,7 @@ mod tests {
                 });
                 if !r.word.is_empty() {
                     text.push_str(&r.word);
-                    if !r.word.ends_with('.') {
+                    if !r.word.ends_with(['.', ' ']) {
                         text.push(' ');
                     }
                 }
@@ -669,6 +674,27 @@ mod tests {
             open: open.iter().map(|k| k.replace('/', "\n").replace('|', "/")).collect(),
             ..View::default()
         }
+    }
+
+    #[test]
+    fn a_test_goes_by_its_group_as_its_written() {
+        let mut test = node("adds two", Some(Edit::Added), &[]);
+        test.test = true;
+        test.owner = "adding › numbers".into();
+        test.file = "src/add.test.ts".into();
+        let panel = Panel {
+            nodes: vec![test],
+            files: vec![FileCalls {
+                path: "src/add.test.ts".into(),
+                tests: vec![0],
+                ..FileCalls::default()
+            }],
+            ..Panel::default()
+        };
+        let mut view = view(&[]);
+        view.tests = Tests::Only;
+        let rows = drawn(&file_rows(&panel, &view));
+        assert_eq!(rows.last().unwrap().trim(), "adding › numbers › adds two +");
     }
 
     #[test]

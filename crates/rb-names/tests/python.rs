@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{leads, read};
+use common::{filled, leads, outline, read};
 
 #[test]
 fn imports_lead_to_the_module_that_has_it() {
@@ -123,4 +123,75 @@ fn code_with_comments_inside_brackets_is_read() {
     )
 ",
     )]);
+}
+
+#[test]
+fn an_outline_has_whats_declared() {
+    let files = [(
+        "a.py",
+        "MOST = 3
+Handler = Callable[[str], None]
+count = 0
+
+class Row(Base):
+    size = 1
+
+    @overload
+    def get(self, a: int) -> int: ...
+    @overload
+    def get(self, a: str) -> str: ...
+    def get(self, a):
+        def inner():
+            pass
+        return inner()
+
+def go():
+    MOST = 4
+",
+    )];
+    assert_eq!(
+        outline(&files, "a.py"),
+        [
+            "const MOST 1-1",
+            "alias Handler 2-2",
+            "class Row 5-15",
+            "function Row.get 12-15",
+            "function Row.get.inner 13-14",
+            "function go 17-18",
+        ]
+    );
+    let tests = outline(&[("tests/test_a.py", "def test_go():\n    pass\n")], "tests/test_a.py");
+    assert_eq!(tests, ["*function test_go 1-2"]);
+}
+
+#[test]
+fn a_list_is_of_what_goes_in_it() {
+    leads(&[(
+        "a.py",
+        "class Row:
+    def ^1draw(self): pass
+
+rows = []
+row = Row()
+rows.append(row)
+rows[0].$1draw()
+for each in rows:
+    each.$1draw()
+",
+    )]);
+}
+
+#[test]
+fn a_class_has_others_stand_in_for_its_methods() {
+    let read = read(&[(
+        "a.py",
+        "class Base:
+    def draw(self): ...
+class A(Base):
+    def draw(self): pass
+class B(A):
+    def draw(self): pass
+",
+    )]);
+    assert_eq!(filled(&read), ["2 draw: 4", "4 draw: 6"]);
 }

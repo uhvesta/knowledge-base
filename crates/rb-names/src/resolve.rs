@@ -67,6 +67,9 @@ pub enum Val {
     Func(Gd, Env),
 }
 
+/// The most calls to look through for what goes in a list.
+const FILLED: usize = 8;
+
 /// Where a name is looked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Space {
@@ -267,6 +270,11 @@ impl<'a> Resolver<'a> {
         {
             return answer;
         }
+        if let Found::Def(d, _) = found
+            && let Some(answer) = self.by_argument(file, expr, d)
+        {
+            return answer;
+        }
         match found {
             Found::Def(d, _) => Answer {
                 to: self.builds(d),
@@ -285,6 +293,115 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+    }
+
+    /// Which `from` of several `Shape::from(row)` means: `impl From<Row> for
+    /// Shape`'s, by what it's given. There can also be ones that aren't here,
+    /// as `String` has.
+    fn by_argument(&self, file: u32, expr: ExprId, d: Gd) -> Option<Answer> {
+        let facts = self.facts(file);
+        let &Expr::Member {
+            of, name, path: true, ..
+        } = facts.exprs.get(expr as usize)?
+        else {
+            return None;
+        };
+        if self.lang(file) != Lang::Rust || self.def(d).kind != Kind::Function {
+            return None;
+        }
+        let Val::Type(ty) = self.eval(file, of, Space::Type) else {
+            return None;
+        };
+        let (impls, ours) = match &ty {
+            Ty::Def { d, .. } => (self.index.impls.get(d)?, true),
+            Ty::Out { name, .. } => (self.index.outside.get(&**name)?, false),
+            _ => return None,
+        };
+        let name = facts.str(name);
+        // Each one's function, and what its trait takes.
+        let mut all: Vec<(Gd, Ty)> = Vec::new();
+        for &(file, at) in impls {
+            let facts = self.facts(file);
+            let this = &facts.impls[at as usize];
+            let Some(own) = facts.known(name).and_then(|n| this.members.get(&n)) else {
+                continue;
+            };
+            let own = Gd { file, def: own[0] };
+            let given = match facts.tys.get(this.of_trait as usize) {
+                Some(TyExpr::Path { args, .. }) if this.of_trait != NONE => args.first(),
+                _ => None,
+            };
+            match given {
+                Some(&given) => all.push((own, self.ty(file, given, &self.none))),
+                None if own == d => return None,
+                None => {}
+            }
+        }
+        if !all.iter().any(|(own, _)| *own == d) {
+            return None;
+        }
+        let given = match facts.called.get(&expr).map(|&c| &facts.exprs[c as usize]) {
+            Some(Expr::Call { args, .. }) => args.first().map_or(Ty::Unknown, |&a| self.type_of(file, a)),
+            _ => Ty::Unknown,
+        };
+        let known = |ty: &Ty| matches!(ty, Ty::Def { .. } | Ty::Out { .. });
+        let same = |ty: &Ty| match (ty, &given) {
+            (Ty::Def { d: a, .. }, Ty::Def { d: b, .. }) => a == b,
+            (Ty::Out { name: a, .. }, Ty::Out { name: b, .. }) => a == b,
+            _ => false,
+        };
+        if known(&given) {
+            if let Some((own, _)) = all.iter().find(|(_, ty)| same(ty)) {
+                return Some(Answer {
+                    to: vec![*own],
+                    ..Answer::default()
+                });
+            }
+            all.retain(|(_, ty)| !known(ty));
+        }
+        if !ours || all.is_empty() {
+            return Some(Answer {
+                outside: true,
+                ..Answer::default()
+            });
+        }
+        (all.len() > 1).then(|| Answer {
+            guess: all.len() <= FEW,
+            to: if all.len() <= FEW {
+                all.into_iter().map(|a| a.0).collect()
+            } else {
+                Vec::new()
+            },
+            ..Answer::default()
+        })
+    }
+
+    /// The functions a name runs or hands on. See [`crate::Name::runs`].
+    pub fn runs(&self, file: u32, written: &Written, answer: &Answer) -> Vec<Gd> {
+        if answer.guess || matches!(written.what, Use::Def(_)) {
+            return Vec::new();
+        }
+        let made = |d: Gd| {
+            let Use::Value(expr) = written.what else { return None };
+            if !self.facts(file).called.contains_key(&expr) {
+                return None;
+            }
+            // Its own, or the one it has from what it extends.
+            let ty = Ty::Def { d, args: Rc::new([]) };
+            let mut made = ["constructor", "__init__"].iter().filter_map(|n| self.member(&ty, n));
+            made.next().map(|(d, _)| d)
+        };
+        answer
+            .to
+            .iter()
+            .filter(|d| d.def != NONE)
+            .filter_map(|&d| match self.def(d).kind {
+                Kind::Function | Kind::Macro => Some(d),
+                Kind::Class => made(d),
+                _ => None,
+            })
+            .map(|d| self.index.stands_for(d))
+            .collect()
     }
 
     /// A Go name can be defined once for each system it's built for, in files
@@ -436,11 +553,16 @@ impl<'a> Resolver<'a> {
                         found => found,
                     },
                     Val::Outside(of, _) => Found::Outside(name.into(), Some(Ty::out(&of, Vec::new()))),
-                    Val::Type(ty) | Val::Of(ty) => match self.member_as(&ty, name, *called && !path) {
-                        Some((d, env)) => Found::Def(d, env),
-                        None if self.is_outside(&ty) => Found::Outside(name.into(), Some(ty)),
-                        None => Found::Unknown,
-                    },
+                    Val::Type(ty) | Val::Of(ty) => {
+                        match self.member_as(&ty, name, *called || *path && self.lang(file) == Lang::Rust) {
+                            Some((d, env)) => Found::Def(d, env),
+                            None if self.is_outside(&ty) => Found::Outside(name.into(), Some(ty)),
+                            None if self.lang(file) == Lang::Rust && outside::is_derived(name) => {
+                                Found::Outside(name.into(), Some(ty))
+                            }
+                            None => Found::Unknown,
+                        }
+                    }
                     Val::Variant(d, ty) => match self.own_member(d, name) {
                         Some(d) => Found::Def(d, self.none.clone()),
                         None => match self.member(&ty, name) {
@@ -451,6 +573,15 @@ impl<'a> Resolver<'a> {
                     Val::Func(..) | Val::Unknown => Found::Unknown,
                 }
             }
+            // `super(…)`: the class this one extends.
+            Expr::Super => match self.type_of(file, expr) {
+                Ty::Bounds(all) => match all.iter().find(|t| matches!(t, Ty::Def { .. })) {
+                    Some(Ty::Def { d, .. }) => Found::Def(*d, self.none.clone()),
+                    _ if !all.is_empty() => Found::Outside("super".into(), Some(Ty::Bounds(all))),
+                    _ => Found::Unknown,
+                },
+                _ => Found::Unknown,
+            },
             _ => Found::Unknown,
         }
     }
@@ -1076,6 +1207,12 @@ impl<'a> Resolver<'a> {
                     Found::Def(d, env) => self.of_def(d, &env),
                     Found::Module(file, scope) => Val::Module(file, scope),
                     Found::Outside(name, of) => {
+                        // `pair.1`.
+                        if let Some(Ty::Tuple(parts)) = &of
+                            && let Ok(at) = name.parse::<usize>()
+                        {
+                            return Val::Of(parts.get(at).cloned().unwrap_or(Ty::Unknown));
+                        }
                         if let Some(Ty::Out { name: map, args }) = &of
                             && &**map == "Record"
                         {
@@ -1247,7 +1384,15 @@ impl<'a> Resolver<'a> {
         match def.bind {
             Bind::None => Val::Unknown,
             Bind::Ann(ty) => Val::Of(self.ty(d.file, ty, env)),
-            Bind::Init(expr) => self.eval(d.file, expr, Space::Value),
+            Bind::Init(expr) => match self.eval(d.file, expr, Space::Value) {
+                Val::Of(Ty::Out { name, args })
+                    if outside::is_filled(&name) && args.iter().all(|t| *t == Ty::Unknown) =>
+                {
+                    let args = self.put_in(d).unwrap_or(args);
+                    Val::Of(Ty::Out { name, args })
+                }
+                val => val,
+            },
             Bind::Func(at) => {
                 let func = &self.facts(d.file).fns[at as usize];
                 if !func.getter {
@@ -1285,6 +1430,32 @@ impl<'a> Resolver<'a> {
                 Val::Type(Ty::Param(d))
             }
         }
+    }
+
+    /// What the code puts in a list that starts empty: `let mut rows =
+    /// Vec::new(); rows.push(row);`.
+    fn put_in(&self, d: Gd) -> Option<Rc<[Ty]>> {
+        let facts = self.facts(d.file);
+        facts
+            .filled
+            .get(&self.def(d).name)?
+            .iter()
+            .take(FILLED)
+            .find_map(|&call| {
+                let Expr::Call { of, args } = &facts.exprs[call as usize] else {
+                    return None;
+                };
+                let Expr::Member { of: list, .. } = facts.exprs[*of as usize] else {
+                    return None;
+                };
+                if !matches!(self.find(d.file, list, Space::Value), Found::Def(to, _) if to == d) {
+                    return None;
+                }
+                // `insert(at, row)` gives a list and a map the same: what matters
+                // is last.
+                let types: Vec<Ty> = args.iter().take(2).map(|&a| self.type_of(d.file, a)).collect();
+                types.last().is_some_and(|t| *t != Ty::Unknown).then(|| types.into())
+            })
     }
 
     fn args_of(&self, d: Gd, env: &Env) -> Rc<[Ty]> {

@@ -3,12 +3,13 @@
 use tree_sitter::{Node, Parser};
 
 use crate::model::*;
+use crate::read::slots;
 
 /// How deep into nested code to read. The rest of a deeper nest, which only
 /// generated code has, is left unread.
 const DEEPEST: u32 = 1_500;
 
-pub fn read(text: &str) -> Facts {
+pub fn read(path: &str, text: &str) -> Facts {
     let mut parser = Parser::new();
     let mut facts = Facts::new(text);
     if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
@@ -24,6 +25,9 @@ pub fn read(text: &str) -> Facts {
         depth: 0,
         modules: Vec::new(),
         returns: Vec::new(),
+        owners: Vec::new(),
+        of: String::new(),
+        testing: path.starts_with("tests/") || path.contains("/tests/"),
     };
     reader.items(tree.root_node(), 0, None);
     facts
@@ -40,6 +44,12 @@ struct Reader<'a> {
     modules: Vec<String>,
     /// What each function around this returns early.
     returns: Vec<Vec<ExprId>>,
+    /// The functions and types this is in.
+    owners: Vec<String>,
+    /// The trait this is part of an `impl` of.
+    of: String,
+    /// Whether what's here is only for tests.
+    testing: bool,
 }
 
 fn named(node: Node) -> Vec<Node> {
@@ -113,6 +123,38 @@ impl<'a> Reader<'a> {
         self.facts.expr(expr, scope, byte)
     }
 
+    /// Lists a definition in the file's outline. `node` is all of it.
+    fn list(&mut self, def: DefId, node: Node) {
+        let end = (node.end_byte() as i64 + self.shift - 1).max(0) as u32;
+        let end = self.facts.place(end).0;
+        self.facts.items.push(Item {
+            def,
+            end,
+            owners: self.owners.clone(),
+            of: self.of.clone(),
+            test: self.testing || self.is_marked(node, |a| a.contains("test") && !a.contains("not(test")),
+            word: match node.kind() {
+                "function_signature_item" => "declaration",
+                "static_item" => "static",
+                "macro_definition" => "function",
+                _ => "",
+            },
+        });
+    }
+
+    /// Whether an attribute right above an item is one of these.
+    fn is_marked(&self, node: Node, is: impl Fn(&str) -> bool) -> bool {
+        let mut before = node.prev_named_sibling();
+        while let Some(at) = before {
+            match at.kind() {
+                "attribute_item" if is(self.str(at)) => return true,
+                "attribute_item" | "line_comment" | "block_comment" => before = at.prev_named_sibling(),
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn items(&mut self, node: Node, scope: ScopeId, mut members: Option<&mut Members>) {
         for item in named(node) {
             self.item(item, scope, members.as_deref_mut());
@@ -151,7 +193,10 @@ impl<'a> Reader<'a> {
                 };
                 let mut all = Members::new();
                 if let Some(body) = node.child_by_field_name("body") {
+                    let name = node.child_by_field_name("name").map(|n| self.str(n).to_string());
+                    self.owners.push(name.unwrap_or_default());
                     self.items(body, inner, Some(&mut all));
+                    self.owners.pop();
                 }
                 let decl = &mut self.facts.types[id as usize];
                 decl.generics = generics;
@@ -175,7 +220,13 @@ impl<'a> Reader<'a> {
                 self.facts.impls[at as usize].of_trait = of_trait.unwrap_or(NONE);
                 let mut all = Members::new();
                 if let Some(body) = node.child_by_field_name("body") {
+                    let target = node.child_by_field_name("type").map(|t| self.bare(t).to_string());
+                    self.owners.push(target.unwrap_or_default());
+                    let of = node.child_by_field_name("trait").map(|t| self.str(t).to_string());
+                    let was = std::mem::replace(&mut self.of, of.unwrap_or_default());
                     self.items(body, inner, Some(&mut all));
+                    self.of = was;
+                    self.owners.pop();
                 }
                 self.facts.impls[at as usize].members = all;
             }
@@ -208,13 +259,12 @@ impl<'a> Reader<'a> {
                 }
                 let bind = ty.map_or(Bind::None, Bind::Ann);
                 if let Some(name) = node.child_by_field_name("name") {
-                    match members {
-                        Some(members) => {
-                            self.member(name, Kind::Const, scope, bind, members);
-                        }
-                        None => {
-                            self.define(name, Kind::Const, scope, 0, bind);
-                        }
+                    let def = match members {
+                        Some(members) => self.member(name, Kind::Const, scope, bind, members),
+                        None => self.define(name, Kind::Const, scope, 0, bind),
+                    };
+                    if self.owners.is_empty() {
+                        self.list(def, node);
                     }
                 }
             }
@@ -227,19 +277,27 @@ impl<'a> Reader<'a> {
                         let inner = self.facts.scope(scope, ScopeKind::Module);
                         self.define(name, Kind::Module, scope, 0, Bind::Scope(inner));
                         self.modules.push(self.str(name).to_string());
+                        let was = self.testing;
+                        self.testing |= self.is_marked(node, |a| a.contains("cfg(") && a.contains("test"));
                         self.items(body, inner, None);
+                        self.testing = was;
                         self.modules.pop();
                     }
                     None => {
                         let id = self.define(name, Kind::Module, scope, 0, Bind::File);
                         let path = self.path_attribute(node);
                         self.facts.files.push((id, self.modules.clone(), path));
+                        self.list(id, node);
+                        if self.testing || self.is_marked(node, |a| a.contains("cfg(") && a.contains("test")) {
+                            self.facts.tests.push(id);
+                        }
                     }
                 }
             }
             "macro_definition" => {
                 if let Some(name) = node.child_by_field_name("name") {
-                    self.define(name, Kind::Macro, scope, 0, Bind::None);
+                    let def = self.define(name, Kind::Macro, scope, 0, Bind::None);
+                    self.list(def, node);
                 }
             }
             "use_declaration" => {
@@ -365,6 +423,9 @@ impl<'a> Reader<'a> {
             depth: 0,
             modules: self.modules.clone(),
             returns: Vec::new(),
+            owners: self.owners.clone(),
+            of: String::new(),
+            testing: self.testing,
         };
         inner.items(tree.root_node(), scope, None);
         if local {
@@ -434,7 +495,21 @@ impl<'a> Reader<'a> {
             self.define(name, kind, scope, 0, Bind::Type(id))
         };
         self.facts.types[id as usize].def = def;
+        if !inside {
+            self.list(def, node);
+        }
         Some(id)
+    }
+
+    /// A type's own name: `Store` of `&store::Store<T>`.
+    fn bare(&self, node: Node) -> &'a str {
+        let inner = node
+            .child_by_field_name("type")
+            .or_else(|| node.child_by_field_name("name"));
+        match inner {
+            Some(inner) => self.bare(inner),
+            None => self.str(node),
+        }
     }
 
     fn enumeration(&mut self, node: Node, scope: ScopeId) {
@@ -589,14 +664,11 @@ impl<'a> Reader<'a> {
             ..Func::default()
         });
         if let Some(name) = node.child_by_field_name("name") {
-            match members {
-                Some(members) => {
-                    self.member(name, Kind::Function, scope, Bind::Func(at), members);
-                }
-                None => {
-                    self.define(name, Kind::Function, scope, 0, Bind::Func(at));
-                }
-            }
+            let def = match members {
+                Some(members) => self.member(name, Kind::Function, scope, Bind::Func(at), members),
+                None => self.define(name, Kind::Function, scope, 0, Bind::Func(at)),
+            };
+            self.list(def, node);
         }
         let (outer, generics) = self.generics(node, scope);
         let inner = self.facts.scope(outer, ScopeKind::Block);
@@ -639,7 +711,10 @@ impl<'a> Reader<'a> {
         if let Some(body) = node.child_by_field_name("body") {
             let depth = std::mem::replace(&mut self.depth, 1);
             self.returns.push(Vec::new());
+            let name = node.child_by_field_name("name").map(|n| self.str(n).to_string());
+            self.owners.push(name.unwrap_or_default());
             self.block(body, inner);
+            self.owners.pop();
             self.returns.pop();
             self.depth = depth;
         }
@@ -1061,8 +1136,8 @@ impl<'a> Reader<'a> {
                 }
             }
             "tuple_pattern" => {
-                for (at, part) in parts(node).into_iter().enumerate() {
-                    let part_of = self.expr(Expr::Part { of, at: at as u32 }, scope, part);
+                for (at, part) in slots(node) {
+                    let part_of = self.expr(Expr::Part { of, at }, scope, part);
                     self.pattern(part, scope, part_of, from, kind);
                 }
             }
@@ -1078,17 +1153,8 @@ impl<'a> Reader<'a> {
                     return;
                 };
                 let path = self.path(ty, scope, Use::Value);
-                let parts = parts(node).into_iter().filter(|n| n.id() != ty.id());
-                for (at, part) in parts.enumerate() {
-                    let part_of = self.expr(
-                        Expr::Payload {
-                            path,
-                            of,
-                            at: at as u32,
-                        },
-                        scope,
-                        part,
-                    );
+                for (at, part) in slots(node) {
+                    let part_of = self.expr(Expr::Payload { path, of, at }, scope, part);
                     self.pattern(part, scope, part_of, from, kind);
                 }
             }
@@ -1547,6 +1613,9 @@ impl<'a> Reader<'a> {
                 depth: self.depth,
                 modules: Vec::new(),
                 returns: vec![Vec::new()],
+                owners: self.owners.clone(),
+                of: String::new(),
+                testing: self.testing,
             };
             if before.ends_with("a(") {
                 let call = body.named_child(0).map(|n| {
@@ -1651,6 +1720,9 @@ impl<'a> Reader<'a> {
             depth: self.depth,
             modules: Vec::new(),
             returns: vec![Vec::new()],
+            owners: self.owners.clone(),
+            of: String::new(),
+            testing: self.testing,
         };
         inner.args(call, scope);
         true
@@ -1690,6 +1762,9 @@ impl<'a> Reader<'a> {
             depth: self.depth,
             modules: Vec::new(),
             returns: vec![Vec::new()],
+            owners: self.owners.clone(),
+            of: String::new(),
+            testing: self.testing,
         };
         let block = inner.facts.scope(scope, ScopeKind::Block);
         let start = tree.root_node();

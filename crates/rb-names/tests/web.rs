@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{leads, read};
+use common::{filled, leads, outline, read};
 
 #[test]
 fn imports_lead_to_the_file_that_has_it() {
@@ -112,4 +112,123 @@ fn what_a_package_gives_is_outside() {
             assert!(name.answer.outside, "${n}: {:?}", name.answer);
         }
     }
+}
+
+#[test]
+fn an_outline_has_functions_wherever_theyre_written() {
+    let files = [(
+        "src/a.ts",
+        "const MOST = 3;
+let count = 0;
+export const add = (a: number) => a;
+export function pick(a: string): string;
+export function pick(a: number): number;
+export function pick(a: any) {
+  const inner = () => { button({ onClick: () => add(1) }); };
+  const own = { get() {} };
+  return { read() {}, write: () => {} };
+}
+class Row extends Base {
+  name = 1;
+  draw = () => {};
+  size() {}
+}
+interface Shape { area(): number }
+type Pair = [number, number];
+export const api = { get() {}, put: () => {} };
+Row.prototype.old = function () {};
+",
+    )];
+    assert_eq!(
+        outline(&files, "src/a.ts"),
+        [
+            "const MOST 1-1",
+            "function add 3-3",
+            "function pick 6-10",
+            "function pick.inner 7-7",
+            "function pick.read 9-9",
+            "function pick.write 9-9",
+            "class Row 11-15",
+            "function Row.draw 13-13",
+            "function Row.size 14-14",
+            "interface Shape 16-16",
+            "declaration Shape.area 16-16",
+            "alias Pair 17-17",
+            "const api 18-18",
+            "function api.get 18-18",
+            "function api.put 18-18",
+            "function Row.old 19-19",
+        ]
+    );
+}
+
+#[test]
+fn tests_go_by_what_theyre_told_to_be_called() {
+    let files = [(
+        "src/a.test.ts",
+        "import { add } from \"./a\";
+function help() {}
+beforeEach(() => { help(); });
+describe(\"adding\", () => {
+  describe(\"numbers\", () => {
+    it(\"adds two\", async () => {
+      add(1);
+    });
+    it.each([1, 2])(\"adds %i\", (n) => {});
+  });
+  test.skip(`isn't slow`, () => {});
+});
+test(\"alone\", () => {});
+",
+    )];
+    assert_eq!(
+        outline(&files, "src/a.test.ts"),
+        [
+            "*function help 2-2",
+            "*function beforeEach 3-3",
+            "*function adding › numbers.adds two 6-8",
+            "*function adding › numbers.adds %i 9-9",
+            "*function adding.isn't slow 11-11",
+            "*function alone 13-13",
+        ]
+    );
+    // Elsewhere, `test(…)` is only a call.
+    assert_eq!(outline(&[("src/a.ts", files[0].1)], "src/a.ts"), ["function help 2-2"]);
+}
+
+#[test]
+fn a_new_one_runs_its_constructor() {
+    let read = read(&[(
+        "a.ts",
+        "class Base { constructor() {} area() {} }
+class Row extends Base { area() {} }
+class Cell extends Base { constructor() { $1super(); } }
+new $2Row(); new $3Cell();
+",
+    )]);
+    let line = |n: u32| -> Vec<u32> {
+        let name = &read.name(n)[0];
+        name.runs.iter().map(|&d| read.index.place(d).line).collect()
+    };
+    assert_eq!((line(1), line(2), line(3)), (vec![1], vec![1], vec![3]));
+    assert_eq!(filled(&read), ["1 area: 2"]);
+}
+
+#[test]
+fn a_list_is_of_what_goes_in_it() {
+    leads(&[(
+        "a.ts",
+        "class Row { ^1draw() {} }
+function useRow(): [string, Row] { return null as any; }
+const rows = [];
+const by = new Map();
+rows.push(new Row());
+by.set(\"a\", new Row());
+rows[0].$1draw();
+for (const row of rows) row.$1draw();
+by.get(\"a\").$1draw();
+const [, row] = useRow();
+row.$1draw();
+",
+    )]);
 }

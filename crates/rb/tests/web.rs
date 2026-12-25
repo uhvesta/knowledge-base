@@ -1292,7 +1292,14 @@ fn code_uh_stops_on_leaves_the_server_running() {
         found["failed"]
     );
     assert!(found["symbols"].as_array().unwrap().iter().any(|s| s["name"] == "two"));
-    let (status, _, body) = server.request("GET", "/api/calls?r=widgets&p=src/lib.rs", None, &[]);
+    // The calls in what rb reads itself don't need it.
+    let calls = server.get("/api/calls?r=widgets&p=src/lib.rs");
+    assert_eq!(calls["files"][0]["items"].as_array().unwrap().len(), 3, "{calls}");
+    world.write(repo.join("src/Row.java"), "class Row { void go() { } }\n");
+    let all = server.get("/api/calls?r=widgets");
+    assert!(all["missing"].as_str().unwrap().contains("uh stopped"), "{all}");
+    assert!(!all["files"].as_array().unwrap().is_empty(), "{all}");
+    let (status, _, body) = server.request("GET", "/api/calls?r=widgets&p=src/Row.java", None, &[]);
     assert!(status >= 400 && String::from_utf8_lossy(&body).contains("uh stopped"));
     assert_eq!(server.get("/api/reviews")["reviews"].as_array().unwrap().len(), 1);
 }
@@ -1357,4 +1364,90 @@ fn names_say_where_they_are_defined_and_used() {
     assert!(before["files"].get("src/names.rs").is_none(), "{before}");
     let was = server.get("/api/names?r=widgets&p=src/lib.rs&side=base");
     assert!(!was["files"]["src/lib.rs"].as_array().unwrap().is_empty(), "{was}");
+}
+
+/// The Calls panel's rows by name, each with what's under it and what it
+/// calls.
+fn drawn(calls: &Value, list: &str) -> Vec<String> {
+    let nodes = calls["nodes"].as_array().unwrap();
+    let node = |i: &Value| &nodes[i.as_u64().unwrap() as usize];
+    let names = |of: &Value, field: &str| -> Vec<String> {
+        let all = of[field].as_array().into_iter().flatten();
+        all.map(|i| node(i)["name"].as_str().unwrap().to_string()).collect()
+    };
+    let mut out = Vec::new();
+    for file in calls["files"].as_array().unwrap() {
+        for i in file[list].as_array().unwrap() {
+            let of = node(i);
+            let mut parts = vec![format!(
+                "{} {}",
+                of["kind"].as_str().unwrap(),
+                of["name"].as_str().unwrap()
+            )];
+            for (word, field) in [("has", "members"), ("calls", "calls"), ("also", "unchanged")] {
+                let names = names(of, field);
+                if !names.is_empty() {
+                    parts.push(format!("{word} {}", names.join(", ")));
+                }
+            }
+            if let Some(edit) = of["edit"].as_str() {
+                parts.push(edit.into());
+            }
+            out.push(parts.join("; "));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_calls_panel_has_what_tests_are_told_to_be_called_and_calls_in_macros() {
+    let world = World::new();
+    let repo = world.review();
+    world.write(
+        repo.join("web/add.ts"),
+        "export const add = (a: number, b: number) => plus(a, b);\nfunction plus(a: number, b: number) { return a + b; }\n",
+    );
+    world.write(
+        repo.join("web/add.test.ts"),
+        "import { add } from './add';\ndescribe('adding', () => {\n  it('adds two', () => {\n    expect(add(1, 1)).toBe(2);\n  });\n});\ntest('alone', () => {});\n",
+    );
+    world.write(
+        repo.join("src/say.rs"),
+        "trait Say { fn say(&self) -> String; }\nstruct Row;\nimpl Say for Row { fn say(&self) -> String { words() } }\nfn words() -> String { String::new() }\npub fn print(all: &[&dyn Say]) { for one in all { println!(\"{}\", one.say()); } }\n",
+    );
+    let server = Server::start(&world);
+    let tests = server.get("/api/calls?r=widgets&p=web/add.test.ts");
+    assert_eq!(
+        drawn(&tests, "tests"),
+        ["describe adding; has adds two", "function alone; added"]
+    );
+    let code = server.get("/api/calls?r=widgets&p=web/add.ts");
+    assert_eq!(drawn(&code, "items"), ["function add; calls plus; added"]);
+    let rust = server.get("/api/calls?r=widgets&p=src/say.rs");
+    assert_eq!(
+        drawn(&rust, "items"),
+        [
+            "trait Say; has say; added",
+            "struct Row; has say; added",
+            "function print; calls say; added",
+        ],
+        "words is under Row's say"
+    );
+    // The trait's method leads to the one that runs.
+    let say = rust["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["owner"] == "Say")
+        .unwrap();
+    assert_eq!(
+        rust["nodes"][say["calls"][0].as_u64().unwrap() as usize]["owner"],
+        "Row"
+    );
+    let all = server.get("/api/calls?r=widgets");
+    assert!(all.get("missing").is_none(), "{all}");
+    assert!(
+        drawn(&all, "tests").contains(&"function adds two; calls add; added".into()),
+        "{all}"
+    );
 }

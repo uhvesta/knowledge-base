@@ -320,7 +320,7 @@ fn body(look: Look, workbench: &Workbench, state: &State, me: &Me) -> AnyElement
         let file = panel.files.first();
         let empty = file.is_none_or(|f| f.items.is_empty() && f.tests.is_empty());
         let text = match (state.calls.scope, state.calls.tests) {
-            _ if empty && state.calls.scope == Scope::File => "uh finds no functions or types in this file.",
+            _ if empty && state.calls.scope == Scope::File => "There are no functions or types in this file.",
             _ if empty => "The review touches no functions.",
             (Scope::File, _) if state.calls.changed_only => "Nothing in this list was changed.",
             (_, Tests::Only) => "No tests here.",
@@ -330,12 +330,14 @@ fn body(look: Look, workbench: &Workbench, state: &State, me: &Me) -> AnyElement
     }
     let at = state.calls.at.clone();
     let count = rows.len();
+    let me_too = me;
     let me = me.clone();
     let statuses: std::collections::HashMap<String, Status> = state
         .detail()
         .map(|d| d.files.iter().map(|f| (f.path.clone(), f.status)).collect())
         .unwrap_or_default();
-    uniform_list("calls-rows", count, move |range, _, _| {
+    let missing = panel.missing.clone();
+    let list = uniform_list("calls-rows", count, move |range, _, _| {
         range
             .map(|i| {
                 let mut row = rows[i].clone();
@@ -366,8 +368,18 @@ fn body(look: Look, workbench: &Workbench, state: &State, me: &Me) -> AnyElement
     })
     .track_scroll(&workbench.calls_scroll)
     .flex_1()
-    .min_h_0()
-    .into_any_element()
+    .min_h_0();
+    if missing.is_empty() {
+        return list.into_any_element();
+    }
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(list)
+        .child(note(look, "calls-missing", missing, None, me_too))
+        .into_any_element()
 }
 
 fn draw(look: Look, i: usize, row: &Row, here: bool, same: bool, me: &Me) -> AnyElement {

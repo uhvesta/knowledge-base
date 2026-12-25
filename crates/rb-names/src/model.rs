@@ -345,6 +345,23 @@ pub struct At {
     pub byte: u32,
 }
 
+/// A definition an outline of the file lists: a function, a type or a
+/// constant.
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub def: DefId,
+    /// Its last line, 0-based.
+    pub end: u32,
+    /// What it's in, from the outside in: `["Query"]`.
+    pub owners: Vec<String>,
+    /// In Rust, the trait it's part of an `impl` of.
+    pub of: String,
+    pub test: bool,
+    /// What it's declared as, where its kind doesn't say: "declaration" for
+    /// a function with nothing in it, as a trait's or an interface's.
+    pub word: &'static str,
+}
+
 /// One file, read.
 #[derive(Debug, Default)]
 pub struct Facts {
@@ -367,6 +384,16 @@ pub struct Facts {
     pub files: Vec<(DefId, Vec<String>, Option<String>)>,
     /// Go's `package`: the files of a folder with the same one share names.
     pub package: Option<Sym>,
+    pub items: Vec<Item>,
+    /// The function that runs for one of the ways it's declared.
+    pub stands_for: HashMap<DefId, DefId>,
+    /// The calls that put something in a variable, by its name:
+    /// `rows.push(row)`. They say what it's a list of when it starts empty.
+    pub filled: HashMap<Sym, Vec<ExprId>>,
+    /// What's called, or made with `new`, and by which expression.
+    pub called: HashMap<ExprId, ExprId>,
+    /// The modules in files of their own that are only for tests.
+    pub tests: Vec<DefId>,
     /// `module.exports = …`: what `require` of the file gives.
     pub exports: Option<ExprId>,
     /// Where each line starts.
@@ -419,6 +446,22 @@ impl Facts {
     }
 
     pub fn expr(&mut self, expr: Expr, scope: ScopeId, byte: u32) -> ExprId {
+        if let Expr::Call { of, .. } | Expr::Make(of) = expr {
+            let call = self.exprs.len() as ExprId;
+            if let Some(&Expr::Member { of: list, name, .. }) = self.exprs.get(of as usize)
+                && let Some(&Expr::Name(list)) = self.exprs.get(list as usize)
+                && matches!(
+                    self.str(name),
+                    "push" | "push_back" | "push_front" | "insert" | "append" | "add" | "set" | "unshift"
+                )
+            {
+                self.filled.entry(list).or_default().push(call);
+            }
+            self.called.insert(of, call);
+            if let Some(&Expr::With { of, .. }) = self.exprs.get(of as usize) {
+                self.called.insert(of, call);
+            }
+        }
         self.exprs.push(expr);
         self.places.push(At { scope, byte });
         self.exprs.len() as ExprId - 1
