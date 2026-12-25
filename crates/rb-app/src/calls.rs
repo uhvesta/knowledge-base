@@ -268,14 +268,54 @@ impl Rows<'_> {
             row.word = node.kind.clone();
         } else if !node.owner.is_empty() && node.owner != owner {
             // A test goes by its group as it's written, `adding › adds two`.
-            let written = node.test && (node.owner.contains(' ') || node.name.contains(' '));
-            row.word = format!("{}{}", node.owner, if written { " › " } else { "." });
+            row.word = format!("{}{}", node.owner, if self.is_written(node) { " › " } else { "." });
         }
         if node.file != self.home {
             row.away = short(&node.file);
         }
         row.edit = node.edit;
         row
+    }
+
+    /// Whether a test's name is a sentence, as `it("adds two")` gives it, and
+    /// so is what it's in.
+    fn is_written(&self, node: &Node) -> bool {
+        let file = node.file.rsplit('.').next().unwrap_or_default();
+        node.test && matches!(file, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts")
+    }
+
+    /// Tests in a list with others' files, each `describe` over its own. A
+    /// group shows what's in it until you close it.
+    fn groups(
+        &mut self,
+        tests: &[usize],
+        depth: usize,
+        above: &str,
+        mut test: impl FnMut(&mut Self, usize, usize, &str, &str),
+    ) {
+        let mut last = String::new();
+        let mut hidden = false;
+        for &i in tests {
+            let node = self.node(i);
+            if node.owner.is_empty() || !self.is_written(node) {
+                last.clear();
+                test(self, i, depth, above, "");
+                continue;
+            }
+            let owner = node.owner.clone();
+            let key = under(above, &owner);
+            if owner != last {
+                hidden = self.is_open(&key);
+                let mut row = Row::new(key.clone(), What::Tests, depth, &owner);
+                row.word = "describe".into();
+                (row.opens, row.open) = (true, !hidden);
+                self.rows.push(row);
+                last.clone_from(&owner);
+            }
+            if !hidden {
+                test(self, i, depth + 1, &key, &owner);
+            }
+        }
     }
 
     /// A function's row and, when it's open, what it calls.
@@ -441,23 +481,27 @@ impl Rows<'_> {
                 self.rows.pop();
             }
         }
-        let tests: Vec<usize> = tests.iter().copied().filter(|&i| self.node(i).edit.is_some()).collect();
+        // A group or a type of the tests' isn't changed itself: what's in it is.
+        let whole = tests
+            .iter()
+            .flat_map(|i| [*i].into_iter().chain(self.node(*i).members.clone()));
+        let tests: Vec<usize> = whole.filter(|&i| self.node(i).edit.is_some()).collect();
         if tests.is_empty() {
             return;
         }
         if file.items.is_empty() || self.view.tests == Tests::Only {
-            for i in tests {
-                self.touched(i, 0, &under(top, "tests"), "", &[]);
-            }
+            self.groups(&tests, 0, &under(top, "tests"), |out, i, depth, above, owner| {
+                out.touched(i, depth, above, owner, &[]);
+            });
             return;
         }
         let key = under(top, "tests");
         let mut row = self.tests(key.clone(), 0, tests.len());
         (row.open, row.way) = (true, true);
         self.rows.push(row);
-        for i in tests {
-            self.touched(i, 1, &key, "", &[]);
-        }
+        self.groups(&tests, 1, &key, |out, i, depth, above, owner| {
+            out.touched(i, depth, above, owner, &[]);
+        });
     }
 }
 
@@ -572,9 +616,9 @@ pub fn review_rows(panel: &Panel, view: &View, closed: &BTreeSet<String>) -> Vec
             }
             depth += 1;
         }
-        for &i in tests {
-            out.function(i, depth, &key, "", &[]);
-        }
+        out.groups(tests, depth, &key, |out, i, depth, above, owner| {
+            out.function(i, depth, above, owner, &[]);
+        });
     }
     out.rows
 }
@@ -677,24 +721,51 @@ mod tests {
     }
 
     #[test]
-    fn a_test_goes_by_its_group_as_its_written() {
-        let mut test = node("adds two", Some(Edit::Added), &[]);
-        test.test = true;
-        test.owner = "adding › numbers".into();
-        test.file = "src/add.test.ts".into();
-        let panel = Panel {
-            nodes: vec![test],
+    fn tests_are_under_the_group_theyre_written_in() {
+        let test = |name: &str, owner: &str, edit| Node {
+            test: true,
+            owner: owner.into(),
+            file: "add.test.ts".into(),
+            ..node(name, edit, &[])
+        };
+        let mut group = test("adding", "", None);
+        group.kind = "describe".into();
+        group.members = vec![0, 1];
+        let nodes = vec![
+            test("adds two", "adding", Some(Edit::Added)),
+            test("adds none", "adding", None),
+            test("alone", "", Some(Edit::Changed)),
+            group,
+        ];
+        let panel = |tests: &[usize]| Panel {
+            nodes: nodes.clone(),
             files: vec![FileCalls {
-                path: "src/add.test.ts".into(),
-                tests: vec![0],
+                path: "add.test.ts".into(),
+                tests: tests.to_vec(),
                 ..FileCalls::default()
             }],
             ..Panel::default()
         };
-        let mut view = view(&[]);
-        view.tests = Tests::Only;
-        let rows = drawn(&file_rows(&panel, &view));
-        assert_eq!(rows.last().unwrap().trim(), "adding › numbers › adds two +");
+        assert_eq!(
+            drawn(&file_rows(&panel(&[3, 2]), &view(&["add.test.ts/tests/adding"]))),
+            ["v describe adding", "  adds two +", "  adds none", "alone ~"]
+        );
+        let mut changed = view(&[]);
+        changed.changed_only = true;
+        assert_eq!(
+            drawn(&file_rows(&panel(&[3, 2]), &changed)),
+            ["v describe adding", "  adds two +", "alone ~"]
+        );
+        // With every file, a group is open until you close it.
+        let all = |open: &[&str]| drawn(&review_rows(&panel(&[0, 2]), &view(open), &BTreeSet::new()));
+        assert_eq!(
+            all(&["all add.test.ts"]),
+            ["v add.test.ts 2", "  v describe adding", "    adds two +", "  alone ~"]
+        );
+        assert_eq!(
+            all(&["all add.test.ts", "all add.test.ts/tests/adding"]),
+            ["v add.test.ts 2", "  > describe adding", "  alone ~"]
+        );
     }
 
     #[test]
