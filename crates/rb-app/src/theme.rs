@@ -36,11 +36,16 @@ pub const DELETED: u32 = 0xF14C4C;
 /// What waits on the reviewer: a self-review to accept or dismiss.
 pub const WAITING: u32 = 0xCCA700;
 pub const LINK: u32 = 0x4daafc;
+/// Code within a sentence, and what is behind it, thinned out.
+pub const CODE: u32 = 0xD7BA7D;
+pub const CODE_BACK: u32 = 0xFFFFFE;
+/// Behind a block of code in a comment.
+pub const CODE_BLOCK: u32 = 0x181817;
 pub const BUBBLE: u32 = 0x2B2B2B;
 pub const BUBBLE_MINE: u32 = 0x0E3A5C;
 
 pub fn color(hex: u32) -> Rgba {
-    gpui_kit::rgb(hex)
+    gpui_kit::rgb(crate::skin::color(hex))
 }
 
 pub fn alpha(hex: u32, a: f32) -> Hsla {

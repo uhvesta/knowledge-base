@@ -427,6 +427,16 @@ pub struct Answer {
     /// This reply resolved the thread, and says why.
     pub resolves: bool,
     pub meta: Option<Meta>,
+    /// Where the change is that it made.
+    pub changed: Option<Changed>,
+}
+
+/// A place in the new version of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Changed {
+    pub path: String,
+    pub line: u32,
 }
 
 /// A comment and its replies: a thread on lines of a file.
@@ -460,6 +470,11 @@ pub struct Comment {
     pub posted: Option<u64>,
     /// An agent's note on what a hunk does and why.
     pub note: bool,
+    /// Written, and not given to anyone yet: an app that sends comments
+    /// itself says so.
+    pub draft: bool,
+    /// Whoever it went to is at work on it.
+    pub awaits: bool,
 }
 
 impl Comment {

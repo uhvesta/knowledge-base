@@ -496,7 +496,7 @@ fn draw(look: Look, i: usize, row: &Row, here: bool, same: bool, me: &Me) -> Any
                     div()
                         .flex_none()
                         .when(!owner, |d| d.mr(px(6.)))
-                        .when(owner, |d| d.font_family(kb_app::theme::mono()))
+                        .when(owner, |d| d.font_family(crate::skin::mono()))
                         .text_size(px(12.))
                         .text_color(ink(look.muted))
                         .child(row.word.clone()),
@@ -509,7 +509,7 @@ fn draw(look: Look, i: usize, row: &Row, here: bool, same: bool, me: &Me) -> Any
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .when(mono, |d| d.font_family(kb_app::theme::mono()))
+                .when(mono, |d| d.font_family(crate::skin::mono()))
                 .text_size(px(if mono { 12. } else { 13. }))
                 .when(row.edit == Some(Edit::Removed), |d| d.line_through())
                 .text_color(ink(name))

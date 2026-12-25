@@ -479,7 +479,7 @@ fn hover_card(state: &State, hover: &Hover) -> impl IntoElement {
                     .gap(px(2.))
                     .child(
                         div()
-                            .font_family(kb_app::theme::mono())
+                            .font_family(crate::skin::mono())
                             .text_size(px(12.))
                             .text_color(color(BRIGHT))
                             .child(line),
@@ -572,7 +572,7 @@ fn peek_card(peek: &Peek, texts: &[String], me: WeakEntity<Workbench>) -> impl I
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .font_family(kb_app::theme::mono())
+                    .font_family(crate::skin::mono())
                     .text_size(px(12.))
                     .text_color(color(TEXT))
                     .child(text),
@@ -592,7 +592,7 @@ fn peek_card(peek: &Peek, texts: &[String], me: WeakEntity<Workbench>) -> impl I
         .border_b_2()
         .border_color(color(ACCENT))
         .bg(color(0x1B2733))
-        .font_family(kb_app::theme::sans())
+        .font_family(crate::skin::sans())
         .text_size(px(12.))
         .child(
             div()
@@ -671,7 +671,7 @@ fn find_bar(
         .border_1()
         .border_color(color(0x454545))
         .shadow_lg()
-        .font_family(kb_app::theme::sans())
+        .font_family(crate::skin::sans())
         .text_size(px(12.5))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
@@ -1193,7 +1193,7 @@ fn code(
         .test_support()
         .flex_1()
         .min_h_0()
-        .font_family(kb_app::theme::mono())
+        .font_family(crate::skin::mono())
         .text_size(px(12.))
         .child(
             Diff::new(&shown.state)
@@ -1396,7 +1396,7 @@ pub(super) fn session_chip(key: String, session: &str, workbench: &WeakEntity<Wo
         .border_color(alpha(hue, 0.5))
         .bg(alpha(hue, 0.14))
         .text_size(px(10.5))
-        .font_family(kb_app::theme::mono())
+        .font_family(crate::skin::mono())
         .text_color(color(BRIGHT))
         .cursor_pointer()
         .hover(|s| s.bg(alpha(hue, 0.26)))
@@ -1421,7 +1421,7 @@ fn card() -> Div {
         .bg(color(WIDGET))
         .border_1()
         .border_color(color(0x3C3C3C))
-        .font_family(kb_app::theme::sans())
+        .font_family(crate::skin::sans())
         .text_size(px(13.))
         .line_height(relative(1.45))
         .text_color(color(TEXT))

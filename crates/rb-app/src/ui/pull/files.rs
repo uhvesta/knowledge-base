@@ -20,6 +20,25 @@ const MARGIN: f32 = 32.;
 const TREE: f32 = 300.;
 const GAP: f32 = 16.;
 
+/// The same in a piece of another app's window, which has less room and
+/// its own bar.
+fn sticky(state: &State) -> f32 {
+    if state.piece { 0. } else { STICKY }
+}
+
+fn margin(state: &State) -> f32 {
+    if state.piece { 16. } else { MARGIN }
+}
+
+fn tree_width(state: &State) -> f32 {
+    if state.piece { 216. } else { TREE }
+}
+
+/// How far in the files start.
+fn indent(state: &State) -> f32 {
+    margin(state) + if state.file_tree { tree_width(state) + GAP } else { 0. }
+}
+
 /// Which jump a page last made: the count, the file and the line.
 pub(crate) type Jump = (u64, String, Option<u32>);
 
@@ -408,9 +427,13 @@ pub(super) fn page(
         }
         None => None,
     };
-    let sticky = head_bottom.is_none_or(|b| b < STICKY);
+    let sticky = !state.piece && head_bottom.is_none_or(|b| b < STICKY);
     whereabouts(workbench, state, detail, &rows, cx);
-    let tree_top = head_bottom.unwrap_or(0.).max(if sticky { STICKY } else { 0. }) + GAP;
+    let tree_top = if state.piece {
+        GAP
+    } else {
+        head_bottom.unwrap_or(0.).max(if sticky { STICKY } else { 0. }) + GAP
+    };
 
     let me = cx.entity().downgrade();
     let draw = {
@@ -441,12 +464,7 @@ pub(super) fn page(
         .when(state.file_tree, |d| {
             d.child(side(workbench, state, detail, tree_top, send, &me))
         })
-        .children(back_pill(
-            state,
-            tree_top,
-            MARGIN + if state.file_tree { TREE + GAP } else { 0. },
-            send,
-        ))
+        .children(back_pill(state, tree_top, indent(state), send))
         .children(uh_card(workbench, state, send))
         .when(sticky, |d| {
             d.child(
@@ -518,7 +536,7 @@ fn refilter(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) {
     let mut was = workbench.files_filter.borrow_mut();
     match &*was {
         Some((k, false)) if *k == key => {
-            workbench.files_list.scroll_by(px(-(STICKY + GAP)));
+            workbench.files_list.scroll_by(px(-(self::sticky(state) + GAP)));
             *was = Some((key, true));
         }
         Some((k, _)) if *k == key => {}
@@ -612,7 +630,7 @@ fn jump(workbench: &Workbench, state: &State, detail: &Detail, rows: &[Row], cx:
             // unless the last move left it where it was, as at the end of
             // the page, where it can't go higher.
             let top = f32::from(b.top() - viewport.top());
-            let off = top - (STICKY + GAP);
+            let off = top - (self::sticky(state) + GAP);
             if off.abs() > 0.5 && workbench.files_pin_top.get() != Some(top) {
                 list.scroll_by(px(off));
                 cx.notify();
@@ -703,7 +721,7 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
     let Some(detail) = state.detail() else {
         return div().into_any_element();
     };
-    let left = MARGIN + if state.file_tree { TREE + GAP } else { 0. };
+    let left = indent(state);
     let at = state.at_file.as_ref().map(|(f, _)| f.as_str());
     let edge = |file: u32| {
         let path = detail.files.get(file as usize).map(|c| c.path.as_str());
@@ -714,7 +732,7 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
     let boxed = |file: u32, last: bool, child: AnyElement| -> AnyElement {
         div()
             .pl(px(left))
-            .pr(px(MARGIN))
+            .pr(px(margin(state)))
             .child(
                 div()
                     .border_l_1()
@@ -727,11 +745,12 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
             .into_any_element()
     };
     match r {
+        Row::Head if state.piece => div().h(px(GAP)).into_any_element(),
         Row::Head => head(state, detail, send, me).into_any_element(),
         Row::File { file, folded } => match detail.files.get(file as usize) {
             Some(change) => div()
                 .pl(px(left))
-                .pr(px(MARGIN))
+                .pr(px(margin(state)))
                 .child(file_header(state, change, folded, edge(file), send))
                 .into_any_element(),
             None => div().into_any_element(),
@@ -836,7 +855,14 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
         Row::Composer { file, last, .. } => {
             let field = workbench.composer.as_ref().map(|f| f.input.clone());
             let inner = match (state.composer.as_ref(), field) {
-                (Some(c), Some(field)) => composer_field(c, &field, send, "Comment").into_any_element(),
+                (Some(c), Some(field)) => composer_field(
+                    state,
+                    c,
+                    &field,
+                    send,
+                    if state.piece { "Add comment" } else { "Comment" },
+                )
+                .into_any_element(),
                 _ => div().h(px(110.)).into_any_element(),
             };
             boxed(
@@ -856,7 +882,7 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
         Row::Gap => div().h(px(GAP)).into_any_element(),
         Row::Empty => div()
             .pl(px(left))
-            .pr(px(MARGIN))
+            .pr(px(margin(state)))
             .child(
                 div()
                     .p(px(32.))
@@ -1034,7 +1060,7 @@ fn back_pill(state: &State, top: f32, left: f32, send: &Send) -> Option<AnyEleme
             .absolute()
             .top(px(top - GAP + 4.))
             .left(px(left))
-            .right(px(MARGIN))
+            .right(px(margin(state)))
             .flex()
             .justify_center()
             .child(
@@ -1049,11 +1075,11 @@ fn back_pill(state: &State, top: f32, left: f32, send: &Send) -> Option<AnyEleme
                     .gap(px(8.))
                     .rounded(px(14.))
                     .bg(ink(ACCENT))
-                    .text_color(ink(0xFFFFFF))
+                    .text_color(ink(ON_COLOR))
                     .text_size(px(13.))
                     .cursor_pointer()
                     .on_click(send(Action::GoBack))
-                    .child(octicon("arrow-left", 0xFFFFFF).size(px(14.)))
+                    .child(octicon("arrow-left", ON_COLOR).size(px(14.)))
                     .child(format!("Back to {}:{}", back.path, back.line))
                     .child(div().text_size(px(11.)).opacity(0.8).child("⌃-")),
             )
@@ -1338,7 +1364,7 @@ fn menu_panel(state: &State, detail: &Detail, menu: Menu, send: &Send, me: &Weak
                             .flex_col()
                             .child(
                                 div()
-                                    .font_family(kb_app::theme::mono())
+                                    .font_family(crate::skin::mono())
                                     .text_size(px(12.))
                                     .text_color(ink(FG_MUTED))
                                     .child(format!("{}:{}", c.path, c.line)),
@@ -1369,7 +1395,7 @@ fn menu_panel(state: &State, detail: &Detail, menu: Menu, send: &Send, me: &Weak
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .font_family(kb_app::theme::mono())
+                            .font_family(crate::skin::mono())
                             .text_size(px(12.))
                             .child(c.path.clone())
                             .into_any_element(),
@@ -1433,7 +1459,7 @@ fn whereabouts(workbench: &Workbench, state: &State, detail: &Detail, rows: &[Ro
     };
     let at = held.or_else(|| {
         let list = &workbench.files_list;
-        let top = list.viewport_bounds().top() + px(STICKY + GAP + 1.);
+        let top = list.viewport_bounds().top() + px(self::sticky(state) + GAP + 1.);
         let first = (list.logical_scroll_top().item_ix..rows.len())
             .find(|ix| list.bounds_for_item(*ix).is_none_or(|b| b.bottom() > top))?;
         // The first row at or after it that belongs to a file.
@@ -1475,10 +1501,10 @@ fn side(
         .id("files-side")
         .occlude()
         .absolute()
-        .left(px(MARGIN))
+        .left(px(margin(state)))
         .top(px(top))
         .bottom(px(GAP))
-        .w(px(TREE))
+        .w(px(tree_width(state)))
         .flex()
         .flex_col()
         .gap(px(8.))
@@ -1538,7 +1564,7 @@ fn tree(workbench: &Workbench, state: &State, detail: &Detail, send: &Send) -> [
         .children(rows.into_iter().map(|r| {
             let change = detail.change(&r.path);
             let selected = at == Some(r.path.as_str());
-            let (icon, color) = change.map_or(("file-directory-open-fill", 0x7D8590), |c| status_icon(c.status));
+            let (icon, color) = change.map_or(("file-directory-open-fill", FOLDER), |c| status_icon(c.status));
             let (count, new) = talk.get(r.path.as_str()).copied().unwrap_or((0, false));
             let seen = change.is_some_and(|c| c.seen);
             div()
@@ -1586,7 +1612,7 @@ fn tree(workbench: &Workbench, state: &State, detail: &Detail, send: &Send) -> [
                         (true, false) => "file-directory-fill",
                         _ => "file",
                     },
-                    if r.folder { 0x7D8590 } else { FG_MUTED },
+                    if r.folder { FOLDER } else { FG_MUTED },
                 ))
                 .child(
                     div()
@@ -1665,7 +1691,7 @@ fn file_header(state: &State, change: &Change, folded: bool, edge: Rgba, send: &
         )
         .child(
             div()
-                .font_family(kb_app::theme::mono())
+                .font_family(crate::skin::mono())
                 .text_size(px(12.))
                 .child(format!("{}", added + removed)),
         )
@@ -1680,7 +1706,7 @@ fn file_header(state: &State, change: &Change, folded: bool, edge: Rgba, send: &
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .font_family(kb_app::theme::mono())
+                .font_family(crate::skin::mono())
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
@@ -1688,7 +1714,11 @@ fn file_header(state: &State, change: &Change, folded: bool, edge: Rgba, send: &
                 .when(change.status == Status::Deleted, |d| {
                     d.line_through().text_color(ink(FG_MUTED))
                 })
-                .on_click(send(Action::OpenInEditor(path.clone())))
+                .on_click(send(if state.piece {
+                    Action::JumpTo(path.clone(), None)
+                } else {
+                    Action::OpenInEditor(path.clone())
+                }))
                 .child(match &change.from {
                     Some(from) => format!("{from} → {path}"),
                     None => path.clone(),
@@ -1739,9 +1769,9 @@ fn file_header(state: &State, change: &Change, folded: bool, edge: Rgba, send: &
                 .gap(px(6.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(ink(if change.seen { 0x1F6FEB } else { BORDER }))
+                .border_color(ink(if change.seen { VIEWED } else { BORDER }))
                 .bg(if change.seen {
-                    tint(0x388BFD, 0.15)
+                    tint(HUNK, 0.15)
                 } else {
                     ink(CONTROL).into()
                 })
@@ -1758,27 +1788,30 @@ fn file_header(state: &State, change: &Change, folded: bool, edge: Rgba, send: &
                         .border_1()
                         .border_color(ink(if change.seen { ACCENT } else { FG_MUTED }))
                         .when(change.seen, |d| {
-                            d.bg(ink(ACCENT)).child(octicon("check", 0xFFFFFF).size(px(12.)))
+                            d.bg(ink(ACCENT)).child(octicon("check", ON_COLOR).size(px(12.)))
                         }),
                 )
                 .child("Viewed"),
         )
-        .child(
-            div()
-                .id(SharedString::from(format!("open-{path}")))
-                .test_support()
-                .role(Role::Button)
-                .aria_label(format!("Open {path} in the editor"))
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|s| s.bg(ink(CONTROL_HOVER)))
-                .on_click(send(Action::OpenInEditor(path.clone())))
-                .child(octicon("file-code", FG_MUTED)),
-        )
+        // There's no editor to open it in, in a piece.
+        .when(!state.piece, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("open-{path}")))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(format!("Open {path} in the editor"))
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ink(CONTROL_HOVER)))
+                    .on_click(send(Action::OpenInEditor(path.clone())))
+                    .child(octicon("file-code", FG_MUTED)),
+            )
+        })
 }
 
 /// One line of a diff, with a + to comment on it when the pointer is
@@ -1809,7 +1842,7 @@ fn diff_row(
         })
     });
     let (row_bg, number_bg) = if picked || landed(state, change, line) {
-        (tint(0xBB8009, 0.15), tint(0xBB8009, 0.4))
+        (tint(PICKED, 0.15), tint(PICKED, 0.4))
     } else {
         (row_bg, number_bg)
     };
@@ -1866,7 +1899,7 @@ fn diff_row(
         .border_color(edge)
         .when(last, |d| d.border_b_1().rounded_b(px(6.)).overflow_hidden())
         .bg(row_bg)
-        .font_family(kb_app::theme::mono())
+        .font_family(crate::skin::mono())
         .text_size(px(12.))
         .line_height(px(20.))
         .whitespace_nowrap()
@@ -1891,7 +1924,7 @@ fn diff_row(
         .children(add);
     // The page's margins sit outside the box, so the row's colour and
     // borders run the box's full width.
-    div().pl(px(left)).pr(px(MARGIN)).child(row).into_any_element()
+    div().pl(px(left)).pr(px(margin(state))).child(row).into_any_element()
 }
 
 /// The + that starts a comment on a line, or with Shift held, on the
@@ -1940,7 +1973,7 @@ fn add_comment(change: &Change, side: Side, n: u32, left: f32, me: &WeakEntity<W
             })
             .ok();
         })
-        .child(octicon("plus", 0xFFFFFF).size(px(14.)))
+        .child(octicon("plus", ON_COLOR).size(px(14.)))
 }
 
 /// Whether a jump landed on this line: its number counts in the file as it is
@@ -1955,9 +1988,9 @@ fn landed(state: &State, change: &Change, line: &DiffLine) -> bool {
 /// A line's colours: its row, its number and the marker before its text.
 fn line_colours(kind: LineKind) -> (Hsla, Hsla, &'static str) {
     match kind {
-        LineKind::Added => (tint(0x2EA043, 0.15), tint(0x3FB950, 0.3), "+ "),
-        LineKind::Removed => (tint(0xF85149, 0.1), tint(0xF85149, 0.3), "- "),
-        LineKind::Hunk => (tint(0x388BFD, 0.1), tint(0x388BFD, 0.15), ""),
+        LineKind::Added => (tint(SUCCESS_BORDER, 0.15), tint(SUCCESS, 0.3), "+ "),
+        LineKind::Removed => (tint(DANGER, 0.1), tint(DANGER, 0.3), "- "),
+        LineKind::Hunk => (tint(HUNK, 0.1), tint(HUNK, 0.15), ""),
         LineKind::Same => (tint(0x000000, 0.0), tint(0x000000, 0.0), "  "),
     }
 }
@@ -2013,7 +2046,7 @@ fn split_row(
             .border_r_1()
             .border_color(edge)
             .when(last, |d| d.border_b_1().rounded_b(px(6.)).overflow_hidden())
-            .font_family(kb_app::theme::mono())
+            .font_family(crate::skin::mono())
             .text_size(px(12.))
             .line_height(px(20.))
     };
@@ -2039,7 +2072,11 @@ fn split_row(
                 .child(div().pl(px(22.)).whitespace_nowrap().text_color(ink(FG_MUTED)).child(
                     crate::ui::select::styled("hunk", l as usize, d.lines[l as usize].text.clone(), []),
                 ));
-        return div().pl(px(left)).pr(px(MARGIN)).child(element).into_any_element();
+        return div()
+            .pl(px(left))
+            .pr(px(margin(state)))
+            .child(element)
+            .into_any_element();
     }
     let half = |at: Option<u32>, right: bool| -> AnyElement {
         let Some(i) = at.map(|i| i as usize) else {
@@ -2066,7 +2103,7 @@ fn split_row(
             })
         });
         let (row_bg, number_bg) = if picked || landed(state, change, line) {
-            (tint(0xBB8009, 0.15), tint(0xBB8009, 0.4))
+            (tint(PICKED, 0.15), tint(PICKED, 0.4))
         } else {
             (row_bg, number_bg)
         };
@@ -2134,7 +2171,11 @@ fn split_row(
     ))
     .child(half(l, false))
     .child(half(r, true));
-    div().pl(px(left)).pr(px(MARGIN)).child(element).into_any_element()
+    div()
+        .pl(px(left))
+        .pr(px(margin(state)))
+        .child(element)
+        .into_any_element()
 }
 
 /// Where a line's names are read: a removed line's in the base, the rest

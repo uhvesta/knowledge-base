@@ -509,7 +509,7 @@ fn trunk_row(trunk: &str, repo: Option<&str>) -> impl IntoElement {
         .child(octicon("git-branch", FG_MUTED))
         .child(
             div()
-                .font_family(kb_app::theme::mono())
+                .font_family(crate::skin::mono())
                 .text_size(px(12.))
                 .child(trunk.to_string()),
         )
@@ -554,7 +554,7 @@ fn layer_row(state: &State, l: &crate::api::LayerRow, here: usize, send: &Send) 
             .child(
                 div()
                     .w(px(20.))
-                    .font_family(kb_app::theme::mono())
+                    .font_family(crate::skin::mono())
                     .text_size(px(12.))
                     .text_color(ink(FG_MUTED))
                     .child(l.position.to_string()),

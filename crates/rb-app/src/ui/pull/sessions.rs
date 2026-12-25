@@ -40,7 +40,7 @@ pub(crate) fn chip(key: impl Into<SharedString>, meta: Option<&Meta>, send: &Sen
             .border_color(tint(color, 0.5))
             .bg(tint(color, 0.12))
             .text_size(px(12.))
-            .font_family(kb_app::theme::mono())
+            .font_family(crate::skin::mono())
             .text_color(ink(FG))
             .cursor_pointer()
             .hover(|s| s.bg(tint(color, 0.24)))
@@ -163,7 +163,7 @@ fn row(i: usize, s: &Session, send: &Send) -> impl IntoElement {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .font_family(kb_app::theme::mono())
+                        .font_family(crate::skin::mono())
                         .text_color(ink(FG_MUTED))
                         .child(s.short.clone()),
                 )
@@ -381,7 +381,7 @@ pub(crate) fn card(state: &State, send: &Send) -> Option<AnyElement> {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .font_family(kb_app::theme::mono())
+                                .font_family(crate::skin::mono())
                                 .text_size(px(12.))
                                 .text_color(ink(if name == "Link" { ACCENT } else { FG }))
                                 .child(value.clone()),

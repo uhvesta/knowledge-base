@@ -352,6 +352,9 @@ pub struct Find {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct State {
+    /// The window is a piece of another app's, which has its own title,
+    /// toolbar and Send.
+    pub piece: bool,
     pub reviews: Option<Result<Reviews, String>>,
     /// The review that's open.
     pub review: Option<String>,

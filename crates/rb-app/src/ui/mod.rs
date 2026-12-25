@@ -21,6 +21,8 @@ mod seti;
 pub mod terminal;
 mod tree;
 
+pub use pull::primer;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -63,8 +65,10 @@ actions!(
 );
 
 const WORKBENCH: &str = "Workbench";
+const PIECE: &str = "ReviewPiece";
 const QUICK_INPUT: &str = "QuickInput";
-const COMPOSER: &str = "Composer";
+/// Not only "Composer", which an app that draws a piece of this may have too.
+const COMPOSER: &str = "ReviewComposer";
 const SWITCHER: &str = "Switcher";
 const CONFIRM: &str = "Confirm";
 const FIND: &str = "Find";
@@ -88,14 +92,24 @@ fn primary(mac: bool, key: &str) -> &'static str {
     )
 }
 
+/// The keys of a [`Workbench::piece`]: what sends and drops a comment.
+/// Everything else stays with the app it's in.
+pub fn piece_keys(mac: bool, cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(primary(mac, "enter"), SendComment, Some(COMPOSER)),
+        KeyBinding::new("escape", Dismiss, Some(COMPOSER)),
+        KeyBinding::new("escape", Dismiss, Some(PIECE)),
+    ]);
+}
+
 /// Sets the editor up after `gpui_kit::init`: the dark theme, the app's
 /// fonts in it, and the keys. `mac` says whether ⌘ or Ctrl is the
 /// command key.
 pub fn init(mac: bool, cx: &mut App) {
     component::Theme::change(component::ThemeMode::Dark, None, cx);
     let theme = component::Theme::global_mut(cx);
-    theme.mono_font_family = kb_app::theme::mono().into();
-    theme.font_family = kb_app::theme::sans().into();
+    theme.mono_font_family = crate::skin::mono().into();
+    theme.font_family = crate::skin::sans().into();
     theme.background = color(EDITOR).into();
     theme.foreground = color(TEXT).into();
     theme.border = color(BORDER).into();
@@ -497,6 +511,38 @@ impl Workbench {
             _tasks: tasks,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Files changed alone, for another app to draw in its own window: the
+    /// file tree, the diffs and the comments on their lines, without the
+    /// page's header, title and toolbar. `editor` asks for the review and
+    /// takes what's written on it, as it does from `rb web`; the app says
+    /// what's changed with [`Workbench::listen`] or `Action::Changed`,
+    /// and does what its own toolbar offers by sending actions.
+    pub fn piece(
+        editor: Editor,
+        review: &str,
+        mac: bool,
+        spawn: kb_app::Spawner,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let start = State {
+            piece: true,
+            uh_extras: false,
+            calls_panel: false,
+            view: View::Files,
+            review: Some(review.into()),
+            ..State::new(mac)
+        };
+        let mut piece = Self::new(editor, start, spawn, window, cx);
+        piece.send(Action::Load, cx);
+        piece
+    }
+
+    /// Whether Escape has something to close here.
+    fn dismisses(state: &State) -> bool {
+        state.session_card.is_some() || state.overlay.is_some() || state.composer.is_some() || state.notice.is_some()
     }
 
     pub fn send(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -926,7 +972,7 @@ impl Workbench {
         };
         div()
             .id("workbench")
-            .key_context(WORKBENCH)
+            .key_context(if state.piece { PIECE } else { WORKBENCH })
             .track_focus(&self.focus)
             // Copying selected text keeps the empty lines of code in it,
             // which the window's own copy drops.
@@ -947,7 +993,13 @@ impl Workbench {
             .on_action(cx.listener(Self::on_action::<SplitRight>(Action::SplitRight)))
             .on_action(cx.listener(Self::on_action::<CloseEditor>(Action::CloseEditor)))
             .on_action(cx.listener(Self::on_action::<NextChange>(Action::NextChange)))
-            .on_action(cx.listener(Self::on_action::<Dismiss>(Action::Dismiss)))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                // In a piece, Escape is the app's once nothing here is open.
+                if this.read(|s| s.piece && !Self::dismisses(s)) {
+                    return cx.propagate();
+                }
+                this.send(Action::Dismiss, cx);
+            }))
             .on_action(cx.listener(|this, _: &Find, window, cx| {
                 this.send(Action::ShowFind, cx);
                 // Again with the bar open: back to its field, as VS Code.
@@ -994,38 +1046,41 @@ impl Workbench {
             // `.` on the GitHub view opens the editor in pull request mode,
             // and `>` does in a new tab, as on GitHub. Only while nothing
             // that takes typing has focus, so `.` still types in a field.
-            .when(state.view != View::Editor && state.review.is_some(), |d| {
-                d.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    let keys = &event.keystroke;
-                    if !this.focus.is_focused(window)
-                        || keys.modifiers.control
-                        || keys.modifiers.platform
-                        || keys.modifiers.alt
-                    {
-                        return;
-                    }
-                    // Shift-J and Shift-K go down and up the review's stack.
-                    if keys.modifiers.shift && matches!(keys.key.as_str(), "j" | "k" | "J" | "K") {
+            .when(
+                !state.piece && state.view != View::Editor && state.review.is_some(),
+                |d| {
+                    d.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        let keys = &event.keystroke;
+                        if !this.focus.is_focused(window)
+                            || keys.modifiers.control
+                            || keys.modifiers.platform
+                            || keys.modifiers.alt
+                        {
+                            return;
+                        }
+                        // Shift-J and Shift-K go down and up the review's stack.
+                        if keys.modifiers.shift && matches!(keys.key.as_str(), "j" | "k" | "J" | "K") {
+                            cx.stop_propagation();
+                            let by = if keys.key.eq_ignore_ascii_case("j") { -1 } else { 1 };
+                            this.send(Action::StackMove(by), cx);
+                            return;
+                        }
+                        let new_tab = match (keys.key.as_str(), keys.key_char.as_deref(), keys.modifiers.shift) {
+                            (_, Some(">"), _) | (">", _, _) | (".", _, true) => true,
+                            (".", _, false) | (_, Some("."), _) => false,
+                            _ => return,
+                        };
                         cx.stop_propagation();
-                        let by = if keys.key.eq_ignore_ascii_case("j") { -1 } else { 1 };
-                        this.send(Action::StackMove(by), cx);
-                        return;
-                    }
-                    let new_tab = match (keys.key.as_str(), keys.key_char.as_deref(), keys.modifiers.shift) {
-                        (_, Some(">"), _) | (">", _, _) | (".", _, true) => true,
-                        (".", _, false) | (_, Some("."), _) => false,
-                        _ => return,
-                    };
-                    cx.stop_propagation();
-                    this.send(Action::OpenPullMode(new_tab), cx);
-                }))
-            })
+                        this.send(Action::OpenPullMode(new_tab), cx);
+                    }))
+                },
+            )
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(color(SHELL))
-            .font_family(kb_app::theme::sans())
+            .font_family(crate::skin::sans())
             .text_size(px(13.))
             .line_height(relative(1.4))
             .text_color(color(TEXT))
@@ -1628,8 +1683,12 @@ fn empty(state: &State) -> impl IntoElement {
         .child(keys("Switch Review", Command::SwitchReview.keys(state.mac)))
 }
 
-/// "3 min ago" from seconds since 1970.
+/// "3 min ago" from seconds since 1970, and nothing for a time nobody
+/// kept.
 pub fn ago(at: u64) -> String {
+    if at == 0 {
+        return String::new();
+    }
     match jiff::Timestamp::from_second(at as i64) {
         Ok(at) => kb_app::format::ago(at, &kb_app::format::now()),
         Err(_) => String::new(),

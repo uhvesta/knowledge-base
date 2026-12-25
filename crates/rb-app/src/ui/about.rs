@@ -136,7 +136,7 @@ pub fn view(state: &State, cx: &mut Context<Workbench>) -> AnyElement {
                                         .p(px(8.))
                                         .rounded(px(4.))
                                         .bg(color(EDITOR))
-                                        .font_family(kb_app::theme::mono())
+                                        .font_family(crate::skin::mono())
                                         .text_size(px(12.))
                                         .max_h(px(360.))
                                         .overflow_hidden()

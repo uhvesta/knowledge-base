@@ -171,14 +171,14 @@ fn summary(state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
                 ))
                 .child(
                     div()
-                        .font_family(kb_app::theme::mono())
+                        .font_family(crate::skin::mono())
                         .text_color(color(LINK))
                         .child(base),
                 )
                 .when_some(branch, |d, branch| {
                     d.child("from").child(
                         div()
-                            .font_family(kb_app::theme::mono())
+                            .font_family(crate::skin::mono())
                             .text_color(color(LINK))
                             .child(branch),
                     )
