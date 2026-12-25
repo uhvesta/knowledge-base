@@ -852,6 +852,16 @@ impl Workbench {
     /// checkout lights up as a link while ⌘ (Ctrl) is down, and its card
     /// shows once the pointer rests.
     pub(crate) fn hovered(&mut self, hover: Option<code::Hover>, cx: &mut Context<Self>) {
+        // Only over a name that leads somewhere.
+        let hover = hover.filter(|h| {
+            self.read(|s| {
+                s.leads(&h.as_word()).unwrap_or_else(|| {
+                    s.symbols
+                        .as_ref()
+                        .is_some_and(|k| !k.0.named_at(&h.word, &h.path).is_empty())
+                })
+            })
+        });
         let same = match (&self.hover, &hover) {
             (Some(a), Some(b)) => a.same_word(b),
             (None, None) => true,

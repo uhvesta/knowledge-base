@@ -684,7 +684,9 @@ fn go_to_definition_opens_the_file_at_the_line() {
         assert_eq!(s.goto.as_ref().map(|g| g.1), Some(14));
     });
     store.send(Action::GoToDefinition(word("src/sync.rs", 7, "Duration")), |s| {
-        let said = s.notice.as_deref().unwrap_or_default();
+        let peek = s.def_peek.as_ref().expect("a card under the line says why");
+        assert!(peek.places.is_empty());
+        let said = rb_app::model::not_found(&peek.word, &s.symbols.as_ref().unwrap().0);
         assert!(
             said.starts_with("No definition found for Duration. uh is off"),
             "{said}"
@@ -771,6 +773,152 @@ fn files_changed_peeks_goes_to_definitions_and_back() {
         assert!(peek.places.is_empty());
     });
     store.send(Action::Dismiss, |s| assert!(s.def_peek.is_none()));
+}
+
+/// What rb web says of the fixture's names, worked out as it does.
+fn read_names(fake: &Fake) {
+    let side = |base: bool| {
+        let index = rb_names::Index::new(fake.files(base));
+        let mut places: Vec<rb_names::Place> = Vec::new();
+        let mut files = serde_json::Map::new();
+        let paths: Vec<String> = index.paths().map(String::from).collect();
+        for path in paths {
+            let rows: Vec<serde_json::Value> = index
+                .names(&path)
+                .into_iter()
+                .map(|n| {
+                    let to: Vec<usize> = n
+                        .answer
+                        .to
+                        .iter()
+                        .map(|&d| {
+                            places.push(index.place(d));
+                            places.len() - 1
+                        })
+                        .collect();
+                    let how = if n.answer.outside { 2 } else { u8::from(n.answer.guess) };
+                    serde_json::json!([n.line, n.col, n.len, how, to])
+                })
+                .collect();
+            files.insert(path, rows.into());
+        }
+        let places: Vec<_> = places
+            .iter()
+            .map(|p| serde_json::json!([p.path, p.line, p.col, p.kind.as_str(), p.name]))
+            .collect();
+        serde_json::json!({ "places": places, "files": files })
+    };
+    let uses = serde_json::json!({ "count": 2, "uses": [
+        { "path": "src/sync.rs", "line": 9, "col": 8, "len": 5, "text": "        retry(3, x)" },
+        { "path": "src/sync.rs", "line": 3, "col": 18, "len": 5, "text": "use crate::retry::retry;" },
+    ] });
+    fake.read_names(side(false), side(true), uses);
+}
+
+/// The review in Files changed, with its names read.
+fn with_names() -> TestStore<Editor> {
+    let fake = Fake::new();
+    read_names(&fake);
+    let mut store = TestStore::new(State::new(true), Editor::new(Api::new(fake)))
+        .with_timeout(std::time::Duration::from_secs(15))
+        .non_exhaustive();
+    store.send(Action::Load, |_| {});
+    store.receive_matching("Loaded", |a| matches!(a, Action::Loaded(Ok(_))), |_| {});
+    store.receive_matching("DetailLoaded", |a| matches!(a, Action::DetailLoaded(_, Ok(_))), |_| {});
+    store.send(Action::JumpTo("src/sync.rs".into(), None), |_| {});
+    names_read(&mut store, Side::Head);
+    names_read(&mut store, Side::Base);
+    store
+}
+
+fn names_read(store: &mut TestStore<Editor>, side: Side) {
+    store.receive_matching(
+        "NamesLoaded",
+        move |a| matches!(a, Action::NamesLoaded((s, None), _, _, Ok(_)) if *s == side),
+        |_| {},
+    );
+}
+
+/// A word as a click finds it: with where it starts.
+fn clicked(side: Side, line: u32, name: &str) -> rb_app::model::Word {
+    let files = Fake::new().files(side == Side::Base);
+    let text = &files.iter().find(|(path, _)| path == "src/sync.rs").unwrap().1;
+    let col = text.lines().nth(line as usize - 1).unwrap().find(name).unwrap();
+    let mut word = word("src/sync.rs", line, name);
+    word.side = side;
+    word.col = Some(col as u32);
+    word
+}
+
+#[test]
+fn a_variable_goes_to_where_its_bound() {
+    let mut store = with_names();
+    // `change` on line 9 is the loop's, on line 8; nothing else has that
+    // name, and by name alone nothing was found.
+    let change = clicked(Side::Head, 9, "change");
+    store.send(Action::GoToDefinition(change), |s| {
+        assert_eq!(s.at_file, Some(("src/sync.rs".into(), Some(8))));
+        assert!(s.symbols.is_none(), "without asking for a list of definitions");
+    });
+    // A parameter, and a parameter of the same name in another function.
+    let to = clicked(Side::Head, 9, "to");
+    store.send(Action::GoToDefinition(to), |s| {
+        assert_eq!(s.at_file.as_ref().unwrap().1, Some(6));
+    });
+    // A removed line's names, as they were.
+    let copy = clicked(Side::Base, 7, "copy");
+    store.send(Action::GoToDefinition(copy), |s| {
+        assert_eq!(s.at_file, Some(("src/sync.rs".into(), Some(16))));
+        assert!(s.at_base);
+    });
+}
+
+#[test]
+fn a_name_from_outside_says_so() {
+    let mut store = with_names();
+    let duration = clicked(Side::Head, 9, "Duration");
+    assert_eq!(store.state().leads(&duration), Some(false), "no link under the pointer");
+    store.send(Action::GoToDefinition(duration), |s| {
+        let peek = s.def_peek.as_ref().unwrap();
+        assert!(peek.places.is_empty());
+        assert_eq!(peek.why, rb_app::names::Why::Outside);
+        assert_eq!(s.at_file.as_ref().and_then(|f| f.1), None, "nothing moved");
+    });
+}
+
+#[test]
+fn a_definition_goes_to_its_uses() {
+    let mut store = with_names();
+    let copy = clicked(Side::Head, 18, "copy");
+    store.send(Action::GoToDefinition(copy.clone()), |s| {
+        assert_eq!(s.def_peek.as_ref().unwrap().uses, Some(None), "on their way");
+    });
+    store.receive_matching("uses", |a| matches!(a, Action::UsesLoaded(..)), |_| {});
+    store.send(Action::GoToUse(1), |s| {
+        assert_eq!(s.at_file, Some(("src/sync.rs".into(), Some(3))));
+        assert!(s.def_peek.is_none());
+        assert_eq!(s.back.last().map(|b| b.line), Some(18));
+    });
+}
+
+#[test]
+fn a_jump_waits_for_the_names() {
+    let mut store = with_names();
+    let copy = clicked(Side::Head, 9, "copy");
+    let review = store.state().review.clone().unwrap();
+    store.send(Action::Changed(review), |s| {
+        assert!(s.names.is_empty() || s.names_version > 0)
+    });
+    store.send(Action::GoToDefinition(copy), |s| {
+        assert!(s.pending_def.is_some());
+        assert!(s.notice.as_deref().unwrap().starts_with("Still finding"));
+    });
+    store.receive_matching(
+        "names",
+        |a| matches!(a, Action::NamesLoaded((Side::Head, _), _, _, Ok(_))),
+        |_| {},
+    );
+    assert_eq!(store.state().at_file, Some(("src/sync.rs".into(), Some(18))));
 }
 
 /// An answer with nothing in it, as rb web might give for `asked`.

@@ -932,6 +932,29 @@ impl Api {
         Box::pin(async move { reply.await.map(Symbols::indexed) })
     }
 
+    /// Where the names of a file are defined, or of every file the review
+    /// changes.
+    pub fn names(&self, review: &str, path: Option<&str>, side: Side) -> Reply<crate::names::Names> {
+        let mut url = format!("/api/names?r={}", encode(review));
+        if let Some(path) = path {
+            url.push_str(&format!("&p={}", encode(path)));
+        }
+        if side == Side::Base {
+            url.push_str("&side=base");
+        }
+        self.get(url)
+    }
+
+    /// The lines that use the definition at a line and column of a file.
+    pub fn uses(&self, review: &str, path: &str, line: u32, col: u32, side: Side) -> Reply<crate::names::Uses> {
+        let side = if side == Side::Base { "&side=base" } else { "" };
+        self.get(format!(
+            "/api/uses?r={}&p={}&line={line}&col={col}{side}",
+            encode(review),
+            encode(path)
+        ))
+    }
+
     /// The Calls panel's data: one file's outline, or with no path, what
     /// the review touched in every file.
     pub fn calls(&self, review: &str, path: Option<&str>) -> Reply<crate::calls::Panel> {

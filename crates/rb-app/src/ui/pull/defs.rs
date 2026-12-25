@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::model::{DefPeek, Place};
+use crate::names::{Uses, Why};
 
 /// Lines shown above the definition, and in all.
 const ABOVE: usize = 3;
@@ -78,6 +79,15 @@ fn card(state: &State, peek: &DefPeek, send: &Send) -> impl IntoElement {
                     .child(text),
             );
     }
+    if let Some(Some(Some(Ok(uses)))) = &peek.uses.as_ref().map(|u| Some(u.as_ref())) {
+        head = head.child(
+            div()
+                .id("def-peek-uses")
+                .test_support()
+                .text_color(ink(FG_MUTED))
+                .child(crate::model::plural(uses.count, "use")),
+        );
+    }
     head = head.child(div().flex_1()).when(place.is_some(), |d| {
         d.child(
             primary("def-peek-go", "Go to definition", None, send(Action::DefPeekGo))
@@ -122,6 +132,30 @@ fn card(state: &State, peek: &DefPeek, send: &Send) -> impl IntoElement {
             }))
     });
     let body: AnyElement = match place {
+        None if peek.uses.is_some() => match &peek.uses {
+            Some(Some(Ok(uses))) if uses.uses.is_empty() => note(
+                "def-peek-none",
+                format!(
+                    "This is where {} is defined, and nothing in the files rb reads uses it.",
+                    peek.word.word
+                ),
+            ),
+            Some(Some(Ok(uses))) => used(uses, &peek.word.path, send).into_any_element(),
+            Some(Some(Err(e))) => note("def-peek-error", e.clone()),
+            _ => note("def-peek-reading", format!("Finding where {} is used…", peek.word.word)),
+        },
+        None if peek.why == Why::Outside => note(
+            "def-peek-none",
+            format!(
+                "{} comes from outside this checkout, from the language's own library or a dependency, so there's no \
+                 definition here to go to.",
+                peek.word.word
+            ),
+        ),
+        None if peek.why != Why::ByName => note(
+            "def-peek-none",
+            format!("rb couldn't work out where {} is defined.", peek.word.word),
+        ),
         None => note(
             "def-peek-none",
             match state.symbols.as_ref().or(state.base_symbols.as_ref()) {
@@ -141,6 +175,16 @@ fn card(state: &State, peek: &DefPeek, send: &Send) -> impl IntoElement {
         .map(|k| k.0.failed.as_str())
         .find(|f| !f.is_empty());
     let guess = match failed {
+        _ if peek.why == Why::Sure => None,
+        _ if peek.why == Why::Guess => Some(format!(
+            "rb couldn't work out what {} is part of here, so {} by name.",
+            peek.word.word,
+            if peek.places.len() == 1 {
+                "this was found"
+            } else {
+                "these were found"
+            }
+        )),
         Some(why) => Some(format!("{why}, so this was found by name.")),
         None => (!state.uh_on())
             .then(|| "uh is off, so this was found by name. Turn uh on in the toolbar to follow names exactly.".into()),
@@ -172,6 +216,101 @@ fn card(state: &State, peek: &DefPeek, send: &Send) -> impl IntoElement {
         .children(choices)
         .child(body)
         .children(guessed)
+}
+
+/// Where a definition is used: each file, and its lines under it, to go to.
+fn used(uses: &Uses, own: &str, send: &Send) -> impl IntoElement {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut file = "";
+    for (i, at) in uses.uses.iter().enumerate() {
+        if at.path != file {
+            file = &at.path;
+            let same = file == own;
+            rows.push(
+                div()
+                    .px(px(12.))
+                    .pt(px(if i == 0 { 2. } else { 8. }))
+                    .pb(px(2.))
+                    .text_color(ink(FG_MUTED))
+                    .child(if same {
+                        format!("{file}, this file")
+                    } else {
+                        file.to_string()
+                    })
+                    .into_any_element(),
+            );
+        }
+        rows.push(use_row(i, at, send));
+    }
+    let more = uses.count.saturating_sub(uses.uses.len());
+    div()
+        .id("def-peek-used")
+        .test_support()
+        .py(px(4.))
+        .max_h(px(320.))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .children(rows)
+        .when(more > 0, |d| {
+            d.child(
+                div()
+                    .px(px(12.))
+                    .pt(px(6.))
+                    .text_color(ink(FG_MUTED))
+                    .child(format!("and {more} more")),
+            )
+        })
+}
+
+fn use_row(i: usize, at: &crate::names::Use, send: &Send) -> AnyElement {
+    let language = super::language(&at.path);
+    let text = at.text.trim_end();
+    let cut = text.len() - text.trim_start().len();
+    let shown = &text[cut..];
+    let start = (at.col as usize).saturating_sub(cut).min(shown.len());
+    let end = (start + at.len as usize).min(shown.len());
+    let paint = kb_app::syntax::highlight(&language, shown)
+        .into_iter()
+        .map(|(range, token)| (range, super::github_paint(token)))
+        .collect();
+    let name = HighlightStyle {
+        background_color: Some(tint(ATTENTION, 0.3).into()),
+        ..Default::default()
+    };
+    let paint = if start < end && shown.is_char_boundary(start) && shown.is_char_boundary(end) {
+        super::files::overlay(paint, start..end, name)
+    } else {
+        paint
+    };
+    div()
+        .id(("def-peek-use", i))
+        .test_support()
+        .flex()
+        .cursor_pointer()
+        .line_height(px(20.))
+        .font_family(kb_app::theme::mono())
+        .whitespace_nowrap()
+        .hover(|d| d.bg(tint(ACCENT, 0.15)))
+        .child(
+            div()
+                .flex_none()
+                .w(px(52.))
+                .pr(px(10.))
+                .text_right()
+                .text_color(ink(FG_MUTED))
+                .child(at.line.to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(ink(FG))
+                .child(StyledText::new(shown.to_string()).with_highlights(paint)),
+        )
+        .on_click(send(Action::GoToUse(i)))
+        .into_any_element()
 }
 
 fn note(id: &'static str, text: String) -> AnyElement {

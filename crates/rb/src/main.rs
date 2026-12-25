@@ -18,6 +18,7 @@ mod github;
 mod install;
 mod lists;
 mod mcp;
+mod names;
 mod remote;
 mod review;
 mod sessions;
@@ -673,6 +674,10 @@ enum Command {
     /// a process of its own.
     #[command(hide = true, name = symbols::apart::COMMAND)]
     UhIndex { folder: PathBuf },
+    /// Where each name in the files listed on its input is defined, as JSON,
+    /// for rb web, which runs this as a process of its own.
+    #[command(hide = true, name = names::COMMAND)]
+    Names,
     /// List rb's settings, or change one: `rb config uh-extras off` takes
     /// what uh adds out of rb web (the Calls panel, peek, go to definition
     /// and the uh button), and `rb config calls-panel off` only the Calls
@@ -738,6 +743,7 @@ fn run(cli: Cli) -> Result<(), Error> {
         }
         Command::Remote { action } => return remote::command(action.as_ref(), cli.json),
         Command::Ssh(args) => return remote::ssh(args, cli.json),
+        Command::Names => return names::run().map_err(|e| Error::new(e.to_string())),
         Command::UhIndex { folder } => {
             return symbols::apart::index(folder).map_err(|e| Error::new(e.to_string()));
         }
@@ -2031,6 +2037,7 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             }
         }
         Command::Mcp
+        | Command::Names
         | Command::UhIndex { .. }
         | Command::Web { .. }
         | Command::Install { .. }

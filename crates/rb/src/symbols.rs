@@ -133,6 +133,8 @@ pub mod apart {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
+    use serde::de::DeserializeOwned;
+
     use super::{Symbols, from_index};
 
     /// The hidden command that is that process: `rb uh-index FOLDER`.
@@ -142,18 +144,24 @@ pub mod apart {
     /// Only what's used is taken.
     const STACK: usize = 128 << 20;
     /// How long it may take. A checkout of a million lines takes seconds.
-    const LONGEST: Duration = Duration::from_secs(120);
+    pub const LONGEST: Duration = Duration::from_secs(120);
+    pub const REPLACED: &str = "rb web needs starting again, since rb was updated";
 
     /// What the process does: prints uh's definitions as JSON.
     pub fn index(root: &Path) -> std::io::Result<()> {
-        // rb web may be gone before it can stop this.
+        end_in_time();
+        let mut out = std::io::stdout().lock();
+        serde_json::to_writer(&mut out, &from_index(&uhdiff_nav::Index::build(root)?))?;
+        out.flush()
+    }
+
+    /// Has this process end itself after a while: rb web may be gone before it
+    /// can stop it.
+    pub fn end_in_time() {
         std::thread::spawn(|| {
             std::thread::sleep(LONGEST * 2);
             std::process::exit(1);
         });
-        let mut out = std::io::stdout().lock();
-        serde_json::to_writer(&mut out, &from_index(&uhdiff_nav::Index::build(root)?))?;
-        out.flush()
     }
 
     /// uh's definitions of the checkout, or why there are none.
@@ -163,14 +171,14 @@ pub mod apart {
             return Ok(from_index(&uhdiff_nav::Index::build(root).map_err(|e| e.to_string())?));
         }
         match program() {
-            Some(rb) => ask(Command::new(rb).arg(COMMAND).arg(root), LONGEST),
-            None => Err("uh needs rb web started again, since rb was updated".into()),
+            Some(rb) => ask("uh", Command::new(rb).arg(COMMAND).arg(root), Vec::new(), LONGEST),
+            None => Err(REPLACED.into()),
         }
     }
 
     /// This rb. An upgrade may have taken its file away since rb web started,
     /// and Linux still runs it then.
-    fn program() -> Option<PathBuf> {
+    pub fn program() -> Option<PathBuf> {
         let running = Path::new("/proc/self/exe");
         if running.exists() {
             return Some(running.into());
@@ -178,15 +186,25 @@ pub mod apart {
         std::env::current_exe().ok().filter(|exe| exe.exists())
     }
 
-    /// Runs it, for at most `longest`.
-    pub fn ask(command: &mut Command, longest: Duration) -> Result<Symbols, String> {
+    /// Runs it with `input`, for at most `longest`, and reads its answer.
+    /// `who` it is starts what's said when there's none.
+    pub fn ask<T: DeserializeOwned>(
+        who: &str,
+        command: &mut Command,
+        input: Vec<u8>,
+        longest: Duration,
+    ) -> Result<T, String> {
         let mut child = command
             .env("RUST_MIN_STACK", STACK.to_string())
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("uh couldn't start: {e}"))?;
+            .map_err(|e| format!("{who} couldn't start: {e}"))?;
+        if let Some(mut to) = child.stdin.take() {
+            // It may stop before it has read it all, which its status says.
+            std::thread::spawn(move || to.write_all(&input));
+        }
         let mut out = child.stdout.take().expect("a pipe");
         // Read as it comes, so a full pipe doesn't hold it up.
         let reader = std::thread::spawn(move || {
@@ -202,17 +220,17 @@ pub mod apart {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(match gone {
-                        Err(e) => format!("uh was lost: {e}"),
-                        _ => format!("uh didn't finish in {} seconds", longest.as_secs()),
+                        Err(e) => format!("{who} was lost: {e}"),
+                        _ => format!("{who} didn't finish in {} seconds", longest.as_secs()),
                     });
                 }
             }
         };
         let all = reader.join().ok().and_then(Result::ok).unwrap_or_default();
         if !status.success() {
-            return Err("uh stopped on code it couldn't read".into());
+            return Err(format!("{who} stopped on code it couldn't read"));
         }
-        serde_json::from_slice(&all).map_err(|e| format!("uh's answer made no sense: {e}"))
+        serde_json::from_slice(&all).map_err(|e| format!("{who}'s answer made no sense: {e}"))
     }
 }
 
@@ -506,7 +524,10 @@ mod tests {
     fn uh_failing_or_taking_too_long_is_an_answer() {
         use std::process::Command;
         use std::time::{Duration, Instant};
-        let ask = |script: &str, longest| apart::ask(Command::new("sh").args(["-c", script]), longest);
+        let ask = |script: &str, longest| {
+            let mut sh = Command::new("sh");
+            apart::ask::<Symbols>("uh", sh.args(["-c", script]), Vec::new(), longest)
+        };
         let minute = Duration::from_secs(60);
         let stopped = ask("kill -ABRT $$", minute).unwrap_err();
         assert!(stopped.contains("uh stopped"), "{stopped}");

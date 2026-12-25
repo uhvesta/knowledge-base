@@ -6473,6 +6473,7 @@ dependencies = [
  "getrandom 0.3.4",
  "host-link",
  "libc",
+ "review-names",
  "review-query",
  "serde",
  "serde_json",
@@ -6493,6 +6494,7 @@ dependencies = [
  "jiff 0.2.46",
  "knowledge-base-app",
  "knowledge-base-core",
+ "review-names",
  "review-query",
  "serde",
  "serde_json",
@@ -6516,6 +6518,15 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "review-names"
+version = "0.2.1"
+dependencies = [
+ "toml_edit 0.25.21+spec-1.1.0",
+ "tree-sitter",
+ "tree-sitter-rust",
 ]
 
 [[package]]

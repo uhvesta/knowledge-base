@@ -30,4 +30,5 @@ gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fas
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Only to stop the clock, so "2 hours ago" reads the same on every run.
 kb-core.workspace = true
+rb-names.workspace = true
 tokio.workspace = true

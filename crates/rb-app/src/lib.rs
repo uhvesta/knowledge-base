@@ -7,6 +7,7 @@ pub mod calls;
 #[doc(hidden)]
 pub mod fixture;
 pub mod model;
+pub mod names;
 pub mod terminal;
 pub mod theme;
 pub mod ui;

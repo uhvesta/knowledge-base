@@ -17,6 +17,7 @@ use gpui_kit::*;
 use super::{FIND, Shown, Workbench, ago, icons, markdown};
 use crate::api::{Change, Comment, Meta, Side, Status, Verdict};
 use crate::model::{Action, Composer, DiffOptions, Peek, State, Tab, Text, Word};
+use crate::names::{At, Said};
 use crate::theme::*;
 
 /// The file as a patch with every line in it, or the file alone when the
@@ -207,6 +208,19 @@ pub struct Hover {
 }
 
 impl Hover {
+    pub(crate) fn as_word(&self) -> Word {
+        Word {
+            path: self.path.clone(),
+            line: self.position.line() as u32,
+            word: self.word.clone(),
+            side: match self.position.side() {
+                DiffSide::Original => Side::Base,
+                DiffSide::Modified => Side::Head,
+            },
+            col: Some(self.span.start as u32),
+        }
+    }
+
     pub fn same_word(&self, other: &Hover) -> bool {
         self.pane == other.pane && self.path == other.path && self.position == other.position && self.span == other.span
     }
@@ -430,21 +444,34 @@ pub fn view(
 /// The card over a name the pointer rests on: where it's defined, its
 /// first line, and how to get there, as VS Code's hover.
 fn hover_card(state: &State, hover: &Hover) -> impl IntoElement {
-    let symbols = state.symbols.as_ref().map(|k| k.0.clone());
     let mut rows: Vec<AnyElement> = Vec::new();
-    if let Some(symbols) = &symbols {
-        // What uh resolved this very use to, or every definition of the name.
-        let places = symbols.definition(&hover.path, hover.position.line() as u32, &hover.word);
-        for &i in places.iter().take(3) {
-            let s = &symbols.symbols[i];
+    // What rb read this very use as, or uh did, or every definition of the
+    // name: each with its kind, file, line and full name.
+    let places: Vec<(String, String, u32, String)> = match state.said_of(&hover.as_word()) {
+        Said::Name(_, places) => places
+            .into_iter()
+            .map(|At(path, line, _, kind, name)| (kind, path, line, name))
+            .collect(),
+        _ => {
+            let symbols = state.symbols.as_ref().map(|k| k.0.clone()).unwrap_or_default();
+            symbols
+                .definition(&hover.path, hover.position.line() as u32, &hover.word)
+                .into_iter()
+                .map(|i| &symbols.symbols[i])
+                .map(|s| (s.kind.clone(), s.file.clone(), s.line, s.qualified.clone()))
+                .collect()
+        }
+    };
+    if !places.is_empty() {
+        for (kind, file, at, name) in places.iter().take(3) {
             let line = state
                 .texts
-                .get(&s.file)
+                .get(file)
                 .and_then(|t| t.head.as_ref()?.as_ref().ok())
-                .and_then(|t| t.lines().nth(s.line.saturating_sub(1) as usize))
+                .and_then(|t| t.lines().nth(at.saturating_sub(1) as usize))
                 .map(|l| l.trim().trim_end_matches('{').trim_end().to_string())
                 .filter(|l| !l.is_empty())
-                .unwrap_or_else(|| s.qualified.clone());
+                .unwrap_or_else(|| name.clone());
             rows.push(
                 div()
                     .flex()
@@ -461,7 +488,7 @@ fn hover_card(state: &State, hover: &Hover) -> impl IntoElement {
                         div()
                             .text_size(px(11.))
                             .text_color(color(MUTED))
-                            .child(format!("{} · {}:{}", s.kind, s.file, s.line)),
+                            .child(format!("{kind} · {file}:{at}")),
                     )
                     .into_any_element(),
             );
@@ -1133,7 +1160,6 @@ fn code(
     let add = cx.entity().downgrade();
     let hovering = cx.entity().downgrade();
     let clicking = cx.entity().downgrade();
-    let symbols = state.symbols.as_ref().map(|k| k.0.clone());
     let mac = state.mac;
     let pointer = link.is_some();
     // Each place's line, as far as its file is read.
@@ -1176,10 +1202,6 @@ fn code(
                 .on_text_hover(move |hit, modifiers, window, cx| {
                     let hover = hit.and_then(|hit| {
                         let (span, word) = word_at(hit.text(), hit.offset())?;
-                        let symbols = symbols.as_ref()?;
-                        if symbols.named_at(word, &hover_path).is_empty() {
-                            return None;
-                        }
                         Some(Hover {
                             pane,
                             path: hover_path.clone(),
@@ -1199,11 +1221,12 @@ fn code(
                         DiffSide::Original => Side::Base,
                         DiffSide::Modified => Side::Head,
                     };
-                    let word = word_at(hit.text(), hit.offset()).map(|(_, w)| Word {
+                    let word = word_at(hit.text(), hit.offset()).map(|(span, w)| Word {
                         path: click_path.clone(),
                         line: hit.position().line() as u32,
                         word: w.to_string(),
                         side,
+                        col: Some(span.start as u32),
                     });
                     let keys = event.modifiers();
                     let link = if mac { keys.platform } else { keys.control };

@@ -9,6 +9,7 @@ use tca::{Effect, Reducer};
 
 use crate::api::{Api, ContextItem, Detail, Reviews, Side, Symbols, Verdict, Write};
 use crate::calls::{Scope, Tests};
+use crate::names::{Asked, At, Named, Names, Said, Slot, Uses, Why};
 
 /// Which of rb web's two looks shows: the editor, or the pull request
 /// view, drawn like GitHub's, with its own pages.
@@ -455,6 +456,10 @@ pub struct State {
     pub pending_def: Option<(Word, bool)>,
     /// The view it was asked in. It's dropped when you've left that.
     pub pending_view: View,
+    /// Where the names in the review's files are defined.
+    pub names: HashMap<Slot, Asked>,
+    /// Goes up when `names` is let go, as [`Self::symbols_version`] does.
+    pub names_version: u64,
     /// Goes up each time what's known of where things are defined is let go,
     /// so an answer asked for before that isn't taken for the new one.
     pub symbols_version: u64,
@@ -564,6 +569,9 @@ pub struct Word {
     /// Base for a removed line: its line counts in the base's file, and its
     /// names mean what they meant before the change.
     pub side: Side,
+    /// Where in the line it starts, in bytes, when that's known: two names
+    /// on a line can be the same word, as in `Shop { name: name }`.
+    pub col: Option<u32>,
 }
 
 /// A definition shown under the line its name is on, as ⌥-click shows it,
@@ -573,6 +581,10 @@ pub struct DefPeek {
     /// The name, and the line it was asked on.
     pub word: Word,
     pub places: Vec<Place>,
+    pub why: Why,
+    /// Where it's used, when it was asked on the definition itself; `None`
+    /// until that's read.
+    pub uses: Option<Option<Result<Uses, String>>>,
     /// Which of the places shows.
     pub at: usize,
     /// The file the shown place is in, once read.
@@ -588,6 +600,8 @@ pub struct Back {
     /// The base's line for a removed one.
     pub side: Side,
 }
+
+const FINDING: &str = "Still finding where things are defined. One moment.";
 
 /// Why a name has no definition: uh reads only the review's checkout, so a
 /// name from a library, such as std's Duration, has none, and with uh off
@@ -652,6 +666,29 @@ pub struct DiffOptions {
 }
 
 impl State {
+    /// What rb's reading of the code says of a word.
+    pub fn said_of(&self, word: &Word) -> Said {
+        let Some(col) = word.col else { return Said::Unread };
+        let changed = self
+            .detail()
+            .is_some_and(|d| d.files.iter().any(|f| f.path == word.path));
+        let slot = (word.side, (!changed).then(|| word.path.clone()));
+        match self.names.get(&slot) {
+            Some(Asked::Waiting) => Said::Waiting,
+            Some(Asked::Here(names)) => names.0.at(&word.path, word.line, col),
+            Some(Asked::Failed(_)) | None => Said::Unread,
+        }
+    }
+
+    /// Whether a go to definition on a word leads anywhere, as far as that's
+    /// known: with `None`, asking is the way to find out.
+    pub fn leads(&self, word: &Word) -> Option<bool> {
+        match self.said_of(word) {
+            Said::Name(_, places) => Some(!places.is_empty()),
+            Said::Waiting | Said::Unread | Said::Blank => None,
+        }
+    }
+
     pub fn new(mac: bool) -> State {
         State {
             panes: vec![Pane::default()],
@@ -1141,6 +1178,12 @@ pub enum Action {
     /// The pull request's changes as a flat list, or as a tree.
     SetPullList(bool),
     /// rb web's answer to where things are defined.
+    /// Which side, and which file or all of the review's; the review and
+    /// [`State::names_version`] when it was asked; the answer.
+    NamesLoaded(Slot, String, u64, Result<Names, String>),
+    UsesLoaded(Word, Result<Uses, String>),
+    /// Goes to a line that uses the definition a peek lists the uses of.
+    GoToUse(usize),
     /// The review, [`State::symbols_version`] when it was asked, the answer.
     SymbolsLoaded(String, u64, Result<Symbols, String>),
     /// A word was clicked in the editor, or the click was elsewhere.
@@ -1585,8 +1628,18 @@ impl Reducer for Editor {
         // The editor asks where things are defined once it shows.
         let symbols = self.load_symbols(state);
         let calls = self.load_calls(state);
-        effect.and(symbols).and(calls)
+        let names = self.load_names(state);
+        effect.and(symbols).and(calls).and(names)
     }
+}
+
+/// What a go to definition finds.
+enum Looked {
+    /// It isn't known yet: the jump waits for this.
+    Wait(Effect<Action>),
+    Found(Why, Vec<Place>),
+    /// It's on the definition itself.
+    Itself,
 }
 
 impl Editor {
@@ -1596,6 +1649,112 @@ impl Editor {
             return Effect::none();
         }
         self.load_symbols_now(state)
+    }
+
+    /// Reads where the names in the review's files are defined as soon as its
+    /// code shows, so a jump needn't wait: all the changed files' at once, and
+    /// any other file's when the editor opens it.
+    fn load_names(&self, state: &mut State) -> Effect<Action> {
+        if !state.uh_extras || !matches!(state.view, View::Files | View::Editor) {
+            return Effect::none();
+        }
+        let (Some(review), Some(detail)) = (state.review.clone(), state.detail()) else {
+            return Effect::none();
+        };
+        let mut wanted: Vec<Slot> = vec![(Side::Head, None), (Side::Base, None)];
+        if state.view == View::Editor
+            && let Some(path) = state.shown_path()
+            && !detail.files.iter().any(|f| f.path == path)
+        {
+            wanted.push((Side::Head, Some(path.to_string())));
+        }
+        wanted.retain(|slot| !state.names.contains_key(slot));
+        let version = state.names_version;
+        Effect::merge(wanted.into_iter().map(|slot| {
+            state.names.insert(slot.clone(), Asked::Waiting);
+            let (api, review) = (self.api.clone(), review.clone());
+            Effect::future(async move {
+                let names = api.names(&review, slot.1.as_deref(), slot.0).await;
+                Action::NamesLoaded(slot, review, version, names)
+            })
+        }))
+    }
+
+    /// Finds what a word is defined by. rb's own reading of the code comes
+    /// first; uh, or a search by name, answers for files it doesn't read.
+    fn look_up(&self, state: &mut State, word: &Word, peek: bool) -> Looked {
+        let said = state.said_of(word);
+        let place = |at: At, detail: Option<&Detail>| Place {
+            // At the base, a file the review doesn't change is the one there
+            // is now.
+            side: match detail.and_then(|d| d.files.iter().find(|f| f.path == at.0)) {
+                Some(f) if word.side == Side::Base && f.status != crate::api::Status::Added => Side::Base,
+                _ => Side::Head,
+            },
+            name: at.4,
+            path: at.0,
+            line: at.1,
+        };
+        match said {
+            Said::Waiting => {
+                state.pending_def = Some((word.clone(), peek));
+                state.pending_view = state.view;
+                return Looked::Wait(Effect::none());
+            }
+            Said::Name(Why::Sure, places) => {
+                let itself = |at: &At| at.0 == word.path && at.1 == word.line && Some(at.2) == word.col;
+                if places.iter().all(itself) {
+                    return Looked::Itself;
+                }
+                let detail = state.detail();
+                return Looked::Found(Why::Sure, places.into_iter().map(|at| place(at, detail)).collect());
+            }
+            Said::Name(Why::Outside, _) => return Looked::Found(Why::Outside, Vec::new()),
+            Said::Name(why, places) => {
+                // uh may know what this didn't work out.
+                let known = if word.side == Side::Base {
+                    &state.base_symbols
+                } else {
+                    &state.symbols
+                };
+                if let Some(Known(symbols)) = known.clone()
+                    && symbols.resolved(&word.path, word.line, &word.word).is_some()
+                {
+                    return Looked::Found(Why::Sure, Self::definitions(state, &symbols, word));
+                }
+                let detail = state.detail();
+                return Looked::Found(why, places.into_iter().map(|at| place(at, detail)).collect());
+            }
+            Said::Unread | Said::Blank => {}
+        }
+        let (symbols, effect) = self.symbols_for(state, word, peek);
+        let Some(symbols) = symbols else {
+            return Looked::Wait(effect);
+        };
+        let resolved = symbols.resolved(&word.path, word.line, &word.word).is_some();
+        let found = Self::definitions(state, &symbols, word);
+        Looked::Found(if resolved { Why::Sure } else { Why::ByName }, found)
+    }
+
+    /// Shows where the definition a word is on is used.
+    fn show_uses(&self, state: &mut State, word: Word) -> Effect<Action> {
+        let (Some(review), Some(col)) = (state.review.clone(), word.col) else {
+            return Effect::none();
+        };
+        state.def_peek = Some(DefPeek {
+            word: word.clone(),
+            places: Vec::new(),
+            why: Why::Sure,
+            uses: Some(None),
+            at: 0,
+            text: None,
+        });
+        let api = self.api.clone();
+        Effect::future(async move {
+            let uses = api.uses(&review, &word.path, word.line, col, word.side).await;
+            Action::UsesLoaded(word, uses)
+        })
+        .cancellable("uses", true)
     }
 
     /// [`Self::load_symbols`] in any view, as a go to definition in Files
@@ -1702,6 +1861,7 @@ impl Editor {
             line,
             word: node.name.clone(),
             side: Side::Head,
+            col: None,
         };
         let place = Place {
             name: node.name.clone(),
@@ -1817,6 +1977,12 @@ impl Editor {
         state.base_symbols_loading = false;
     }
 
+    /// Forgets where names are defined, as the files they're in changed.
+    fn forget_names(state: &mut State) {
+        state.names_version += 1;
+        state.names.clear();
+    }
+
     /// Asks again for what a go to definition is waiting for, after
     /// [`Self::forget_symbols`].
     fn ask_pending(&self, state: &mut State) -> Effect<Action> {
@@ -1845,12 +2011,13 @@ impl Editor {
             // You went on to something else: don't pull the page back.
             state.pending_def = None;
         }
-        let ready = |w: &Word| {
-            if w.side == Side::Base {
-                state.base_symbols.is_some()
-            } else {
-                state.symbols.is_some()
-            }
+        let (head, base) = (state.symbols.is_some(), state.base_symbols.is_some());
+        let ready = |w: &Word| match state.said_of(w) {
+            Said::Waiting => false,
+            Said::Name(..) => true,
+            // Asked again, the jump asks for the definitions itself.
+            Said::Unread | Said::Blank if w.side == Side::Base => base || !state.base_symbols_loading,
+            Said::Unread | Said::Blank => head || !state.symbols_loading,
         };
         match state.pending_def.clone() {
             Some((word, peek)) if ready(&word) => {
@@ -1957,6 +2124,9 @@ impl Editor {
                 });
                 match now {
                     Some(line) => line,
+                    None if Self::kept_line(state, &place.path, place.line).is_some() => {
+                        Self::kept_line(state, &place.path, place.line).unwrap_or(1)
+                    }
                     None => {
                         state.notice = Some(format!(
                             "{} isn't in {} any more; the peek shows it as it was.",
@@ -2635,6 +2805,7 @@ impl Editor {
                 if state.review.as_deref() == Some(name.as_str()) {
                     // Asked again once the review is read again.
                     Self::forget_symbols(state);
+                    Self::forget_names(state);
                     effect = effect.and(self.ask_pending(state));
                     if !state.calls.slots.is_empty() {
                         state.calls.version += 1;
@@ -2660,6 +2831,7 @@ impl Editor {
                 state.open_folders.clear();
                 state.pull_closed.clear();
                 Self::forget_symbols(state);
+                Self::forget_names(state);
                 state.pending_def = None;
                 state.def_peek = None;
                 state.revealed.clear();
@@ -2756,23 +2928,23 @@ impl Editor {
             Action::GoToDefinition(_) | Action::PeekDefinition(_) if !state.uh_extras => Effect::none(),
             Action::GoToDefinition(word) => {
                 state.highlight = Some(word.clone());
-                let (symbols, effect) = self.symbols_for(state, &word, false);
-                let Some(symbols) = symbols else {
-                    state.notice = Some("Still finding where things are defined. One moment.".into());
-                    return effect;
-                };
-                let mut found = Self::definitions(state, &symbols, &word);
-                match found.len() {
-                    0 if state.view == View::Files => self.reduce(state, Action::PeekDefinition(word)),
-                    0 => {
-                        state.notice = Some(not_found(&word, &symbols));
-                        Effect::none()
+                let (why, mut found) = match self.look_up(state, &word, false) {
+                    Looked::Wait(effect) => {
+                        state.notice = Some(FINDING.into());
+                        return effect;
                     }
-                    1 => {
+                    Looked::Itself => return self.show_uses(state, word),
+                    Looked::Found(why, found) => (why, found),
+                };
+                match found.len() {
+                    1 if why != Why::Guess => {
                         let place = found.remove(0);
                         self.go_to_place(state, &word, place)
                     }
-                    _ if state.view == View::Files => self.reduce(state, Action::PeekDefinition(word)),
+                    0 | 1 => self.reduce(state, Action::PeekDefinition(word)),
+                    _ if state.view == View::Files || why == Why::Guess => {
+                        self.reduce(state, Action::PeekDefinition(word))
+                    }
                     n => {
                         state.peek = Some(Peek {
                             path: word.path,
@@ -2787,19 +2959,66 @@ impl Editor {
             Action::PeekDefinition(word) => {
                 state.highlight = Some(word.clone());
                 state.peek = None;
-                let (symbols, effect) = self.symbols_for(state, &word, true);
-                let Some(symbols) = symbols else {
-                    state.notice = Some("Still finding where things are defined. One moment.".into());
-                    return effect;
+                let (why, places) = match self.look_up(state, &word, true) {
+                    Looked::Wait(effect) => {
+                        state.notice = Some(FINDING.into());
+                        return effect;
+                    }
+                    Looked::Itself => return self.show_uses(state, word),
+                    Looked::Found(why, places) => (why, places),
                 };
-                let places = Self::definitions(state, &symbols, &word);
                 state.def_peek = Some(DefPeek {
                     word,
                     places,
+                    why,
+                    uses: None,
                     at: 0,
                     text: None,
                 });
                 self.read_peek(state)
+            }
+            Action::NamesLoaded(slot, name, version, names) => {
+                if state.review.as_deref() != Some(name.as_str()) || version != state.names_version {
+                    return Effect::none();
+                }
+                let asked = match names {
+                    Ok(names) if names.failed.is_empty() => Asked::Here(Named(Arc::new(names))),
+                    Ok(names) => Asked::Failed(names.failed),
+                    Err(e) => Asked::Failed(e),
+                };
+                state.names.insert(slot, asked);
+                self.run_pending(state)
+            }
+            Action::UsesLoaded(word, uses) => {
+                if let Some(peek) = state.def_peek.as_mut()
+                    && peek.word == word
+                    && peek.uses.is_some()
+                {
+                    peek.uses = Some(Some(uses));
+                }
+                Effect::none()
+            }
+            Action::GoToUse(i) => {
+                let Some(peek) = state.def_peek.clone() else {
+                    return Effect::none();
+                };
+                let Some(Some(Ok(uses))) = &peek.uses else {
+                    return Effect::none();
+                };
+                let Some(at) = uses.uses.get(i) else {
+                    return Effect::none();
+                };
+                let changed = state
+                    .detail()
+                    .and_then(|d| d.files.iter().find(|f| f.path == at.path))
+                    .is_some_and(|f| f.status != crate::api::Status::Added);
+                let place = Place {
+                    name: peek.word.word.clone(),
+                    path: at.path.clone(),
+                    line: at.line,
+                    side: if changed { peek.word.side } else { Side::Head },
+                };
+                self.go_to_place(state, &peek.word, place)
             }
             Action::DefPeekText(path, side, text) => {
                 if let Some(peek) = state.def_peek.as_mut()

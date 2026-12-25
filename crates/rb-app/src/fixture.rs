@@ -26,6 +26,10 @@ struct Review {
     calls: Vec<String>,
     /// Every review in the lists, as rb web lists them.
     rows: Vec<Value>,
+    /// What `/api/names` answers for each side, and `/api/uses`. With none,
+    /// no file is read, as for a language rb doesn't know.
+    names: Vec<Value>,
+    uses: Value,
 }
 
 const AT: u64 = 1_765_900_000;
@@ -165,6 +169,8 @@ impl Fake {
                 removed: Vec::new(),
                 next: 10,
                 calls: Vec::new(),
+                names: Vec::new(),
+                uses: json!({}),
                 rows: rows(),
             })),
         }
@@ -173,6 +179,21 @@ impl Fake {
     /// Changes the reviews the lists hold, for a test that needs others.
     pub fn edit_rows(&self, edit: impl FnOnce(&mut Vec<Value>)) {
         edit(&mut self.state.lock().unwrap().rows);
+    }
+
+    /// Has `/api/names` answer with this, for the files as they are and at
+    /// the base, and `/api/uses` with that.
+    pub fn read_names(&self, head: Value, base: Value, uses: Value) {
+        let mut review = self.state.lock().unwrap();
+        review.names = vec![head, base];
+        review.uses = uses;
+    }
+
+    /// The review's files as they are now, or at the base.
+    pub fn files(&self, base: bool) -> Vec<(String, String)> {
+        let review = self.state.lock().unwrap();
+        let files = if base { &review.base } else { &review.head };
+        files.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -328,6 +349,12 @@ impl Fake {
                 }
                 ok(found)
             }
+            ("GET", "/api/names") => ok(review
+                .names
+                .get(usize::from(param("side").as_deref() == Some("base")))
+                .cloned()
+                .unwrap_or_else(|| json!({}))),
+            ("GET", "/api/uses") => ok(review.uses.clone()),
             ("GET", "/api/calls") => ok(calls(&review, param("p").as_deref())),
             ("GET", "/api/prompt") => ok(json!({ "prompt": "Answer each review comment.", "count": 1 })),
             ("POST", "/api/comment") => {

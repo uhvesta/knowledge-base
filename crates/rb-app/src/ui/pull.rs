@@ -33,6 +33,16 @@ pub(crate) struct PullHover {
 }
 
 impl PullHover {
+    pub(crate) fn as_word(&self) -> crate::model::Word {
+        crate::model::Word {
+            path: self.path.clone(),
+            line: self.line,
+            word: self.word.clone(),
+            side: self.side,
+            col: Some(self.span.start as u32),
+        }
+    }
+
     fn same(&self, other: &PullHover) -> bool {
         self.path == other.path && self.side == other.side && self.line == other.line && self.span == other.span
     }
@@ -41,7 +51,7 @@ impl PullHover {
 impl Workbench {
     /// The pointer moved over a name in Files changed, or off it.
     pub(crate) fn pull_hovered(&mut self, hover: Option<PullHover>, cx: &mut Context<Self>) {
-        let hover = hover.filter(|_| self.read(|s| s.uh_extras));
+        let hover = hover.filter(|h| self.read(|s| s.uh_extras && s.leads(&h.as_word()) != Some(false)));
         let same = match (&self.pull_hover, &hover) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => true,

@@ -1043,13 +1043,13 @@ fn back_pill(state: &State, top: f32, left: f32, send: &Send) -> Option<AnyEleme
     )
 }
 
-/// Over a name with ⌘ (Ctrl) or ⌥ down while uh is off: definitions are
-/// only guessed by name, and a press turns uh on.
+/// Over a name with ⌘ (Ctrl) or ⌥ down while uh is off, in a file rb doesn't
+/// read itself: definitions are only guessed by name, and a press turns uh on.
 fn uh_card(workbench: &Workbench, state: &State, send: &Send) -> Option<AnyElement> {
     let hover = workbench
         .pull_hover
         .as_ref()
-        .filter(|_| state.uh_extras && !state.uh_on())?;
+        .filter(|h| state.uh_extras && !state.uh_on() && state.said_of(&h.as_word()) == crate::names::Said::Unread)?;
     Some(
         deferred(
             anchored().position(hover.at + point(px(0.), px(14.))).child(
@@ -2159,11 +2159,12 @@ fn code_line(
         move |event, _, cx| {
             let word = |offset: usize| crate::ui::code::word_at(&text, offset).map(|(span, w)| (span, w.to_string()));
             let at_word = |offset: usize| {
-                word(offset).map(|(_, w)| crate::model::Word {
+                word(offset).map(|(span, w)| crate::model::Word {
                     path: path.clone(),
                     line: n,
                     word: w,
                     side,
+                    col: Some(span.start as u32),
                 })
             };
             match event {
@@ -2212,7 +2213,7 @@ fn code_line(
 
 /// Styles laid over `span`, keeping the ranges in order and apart, as
 /// the text's highlights must be.
-fn overlay(
+pub(super) fn overlay(
     paint: Vec<(Range<usize>, HighlightStyle)>,
     span: Range<usize>,
     style: HighlightStyle,

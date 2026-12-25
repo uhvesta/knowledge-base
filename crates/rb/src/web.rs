@@ -213,6 +213,8 @@ pub fn run(options: Options) -> Result<(), Error> {
         prints: Mutex::new(HashMap::new()),
         snapshots: Mutex::new(HashMap::new()),
         symbols: Mutex::new(HashMap::new()),
+        names: Mutex::new(HashMap::new()),
+        naming: Mutex::new(()),
         calls: Mutex::new(HashMap::new()),
         reading: Mutex::new(()),
         blobs: Mutex::new(Blobs::default()),
@@ -260,6 +262,11 @@ struct Shared {
     /// Each review's definitions and resolved names, from uh or a scan,
     /// and the files they're good for.
     symbols: Mutex<HashMap<String, Keyed<Arc<Found>>>>,
+    /// Where each review's names are defined, and the files it's good for.
+    names: Mutex<HashMap<String, Keyed<Arc<crate::names::Names>>>>,
+    /// Held while names are worked out, so a page's files, asked for one by
+    /// one, share one answer.
+    naming: Mutex<()>,
     /// Each review's call graph, for the Calls panel, and the files it's
     /// good for.
     calls: Mutex<HashMap<String, Keyed<Arc<crate::calls::Graph>>>>,
@@ -930,6 +937,9 @@ fn route(request: &Request, shared: &Shared) -> Result<Response, Error> {
                 } && settings().uh_extras,
                 request.param("side") == Some("base"),
             ),
+            ("GET", "/api/names") if settings().uh_extras => names(shared, request),
+            ("GET", "/api/uses") if settings().uh_extras => uses(shared, request),
+            ("GET", "/api/names" | "/api/uses") => Ok(Response::error(404, "Go to definition is off.")),
             ("GET", "/api/calls") if !settings().calls() => Ok(Response::error(
                 404,
                 "The Calls panel is off. `rb config` on the computer that runs rb web says how to turn it on.",
@@ -1359,6 +1369,100 @@ fn symbols(shared: &Shared, name: &str, uh: bool, base: bool) -> Result<Response
     })
 }
 
+/// Where the names in a review's files are defined, by line and column: in
+/// the file `p`, or in every file it changes. With `side=base`, as they were
+/// at the base.
+fn names(shared: &Shared, request: &Request) -> Result<Response, Error> {
+    let state = shared.store().load()?;
+    let review = &state.reviews[index(&state, param(request, "r")?)?];
+    let base = request.param("side") == Some("base");
+    let (snapshot, names) = named(shared, review, base)?;
+    let paths = match request.param("p") {
+        Some(path) => vec![safe_path(path)?],
+        None => snapshot.changes.iter().map(|c| c.path.clone()).collect(),
+    };
+    Ok(Response::json(&json!(names.of(&paths))))
+}
+
+/// The lines that use the definition at `line` and `col` of the file `p`,
+/// each with its text.
+fn uses(shared: &Shared, request: &Request) -> Result<Response, Error> {
+    let state = shared.store().load()?;
+    let review = &state.reviews[index(&state, param(request, "r")?)?];
+    let base = request.param("side") == Some("base");
+    let number = |name: &str| {
+        param(request, name)?
+            .parse::<u32>()
+            .map_err(|_| Error::new(format!("{name} isn't a number.")))
+    };
+    let path = safe_path(param(request, "p")?)?;
+    let (_, names) = named(shared, review, base)?;
+    let all = names.uses(&path, number("line")?, number("col")?);
+    let mut texts: HashMap<String, Vec<String>> = HashMap::new();
+    let shown: Vec<Value> = all
+        .iter()
+        .take(MOST_USES)
+        .map(|at| {
+            let lines = texts.entry(at.path.clone()).or_insert_with(|| {
+                let now = || std::fs::read(review.path.join(&at.path)).ok();
+                let then = || base_file(shared, review, &at.path).ok().map(|b| b.to_vec());
+                let bytes = if base { then().or_else(now) } else { now() };
+                String::from_utf8_lossy(&bytes.unwrap_or_default())
+                    .lines()
+                    .map(String::from)
+                    .collect()
+            });
+            let text = lines.get(at.line as usize - 1).cloned().unwrap_or_default();
+            json!({ "path": at.path, "line": at.line, "col": at.col, "len": at.len, "text": text })
+        })
+        .collect();
+    Ok(Response::json(&json!({ "count": all.len(), "uses": shown })))
+}
+
+/// The most uses to show of one definition.
+const MOST_USES: usize = 300;
+
+/// A review's names, worked out once for each state of its files.
+fn named(shared: &Shared, review: &Review, base: bool) -> Result<(Snapshot, Arc<crate::names::Names>), Error> {
+    let _naming = lock(&shared.naming);
+    let snapshot = snapshot(shared, review)?;
+    let key = state_of(review, &snapshot);
+    let slot = format!("{}{}", review.name, if base { "\0base" } else { "" });
+    let cached = lock(&shared.names)
+        .get(&slot)
+        .filter(|(k, _)| *k == key)
+        .map(|(_, names)| names.clone());
+    if let Some(names) = cached {
+        return Ok((snapshot, names));
+    }
+    let changed: HashMap<&str, Kind> = snapshot.changes.iter().map(|c| (c.path.as_str(), c.status)).collect();
+    let wanted = |path: &str| crate::names::reads(path) || path == "Cargo.toml" || path.ends_with("/Cargo.toml");
+    let mut sources: Vec<crate::names::Source> = snapshot
+        .tree
+        .iter()
+        .filter(|p| wanted(p))
+        // The files the review deletes aren't there now, and those it changes
+        // were something else at the base.
+        .filter(|p| match changed.get(p.as_str()) {
+            Some(kind) => !base && *kind != Kind::Deleted,
+            None => true,
+        })
+        .map(|p| (p.clone(), review.path.join(p)))
+        .collect();
+    let names = if base {
+        let (dir, written) = base_files(shared, review, &snapshot)?;
+        sources.extend(written.iter().filter(|p| wanted(p)).map(|p| (p.clone(), dir.join(p))));
+        let names = crate::names::ask(&sources);
+        let _ = std::fs::remove_dir_all(&dir);
+        names
+    } else {
+        crate::names::ask(&sources)
+    };
+    let names = Arc::new(names);
+    lock(&shared.names).insert(slot, (key, names.clone()));
+    Ok((snapshot, names))
+}
+
 /// What a checkout's definitions are good for: its files as they are.
 fn state_of(review: &Review, snapshot: &Snapshot) -> String {
     let mut key = format!("{}\0{}", review.path.display(), snapshot.base);
@@ -1452,14 +1556,22 @@ fn calls(shared: &Shared, name: &str, path: Option<&str>) -> Result<Response, Er
     Ok(Response::json(&json!(panel)))
 }
 
-/// The changed files' definitions as they were at the base: those files'
-/// base versions, written to a folder of their own and read there.
+/// The changed files' definitions as they were at the base.
 fn base_symbols(
     shared: &Shared,
     review: &Review,
     snapshot: &Snapshot,
     uh: bool,
 ) -> Result<crate::symbols::Symbols, Error> {
+    let (dir, written) = base_files(shared, review, snapshot)?;
+    let found = crate::symbols::find(&dir, &written, uh);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(found)
+}
+
+/// The changed files' base versions, written to a folder of their own under
+/// the names the diff shows. Whoever asks removes the folder.
+fn base_files(shared: &Shared, review: &Review, snapshot: &Snapshot) -> Result<(PathBuf, Vec<String>), Error> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     std::hash::Hash::hash(&(review.path.display().to_string(), &snapshot.base), &mut h);
     // A folder of its own for each answer, so two at once don't share one.
@@ -1484,9 +1596,7 @@ fn base_symbols(
         written.push(change.path.clone());
     }
     std::fs::create_dir_all(&dir).map_err(|e| Error::new(e.to_string()))?;
-    let found = crate::symbols::find(&dir, &written, uh);
-    let _ = std::fs::remove_dir_all(&dir);
-    Ok(found)
+    Ok((dir, written))
 }
 
 /// The open comments as a prompt for an agent, as `rb pull` prints them.

@@ -362,6 +362,7 @@ fn selecting_and_copying_text() {
         line,
         word: word.into(),
         side: rb_app::api::Side::Head,
+        col: None,
     };
     screen.send(Action::PeekDefinition(name(9, "retry")));
     screen.settle();
