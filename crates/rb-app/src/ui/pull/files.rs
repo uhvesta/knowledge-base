@@ -29,6 +29,11 @@ type Paint = Rc<[(Range<usize>, HighlightStyle)]>;
 pub(crate) struct FileDiff {
     pub lines: Vec<DiffLine>,
     language: String,
+    /// The file as it was and as it is, until their colours are worked out.
+    texts: RefCell<Option<[String; 2]>>,
+    /// Their colours by line. A comment or a string can run over many lines,
+    /// so a line's own text doesn't say how to read it.
+    colours: std::cell::OnceCell<[kb_app::syntax::Lines; 2]>,
     paint: RefCell<Vec<Option<Paint>>>,
     split: std::cell::OnceCell<Vec<Pair>>,
 }
@@ -83,8 +88,19 @@ impl FileDiff {
         let p: Rc<[_]> = if line.kind == LineKind::Hunk || line.text.is_empty() {
             Rc::from(Vec::new())
         } else {
-            kb_app::syntax::highlight(&self.language, &line.text)
-                .into_iter()
+            let [base, head] = self.colours.get_or_init(|| {
+                let texts = self.texts.take().unwrap_or_default();
+                texts.map(|t| kb_app::syntax::by_line(&t, &kb_app::syntax::highlight(&self.language, &t)))
+            });
+            let runs = match (line.new, line.old) {
+                (Some(n), _) => head.get(n as usize - 1),
+                (None, Some(n)) => base.get(n as usize - 1),
+                (None, None) => None,
+            };
+            runs.into_iter()
+                .flatten()
+                .filter(|(range, _)| line.text.get(range.clone()).is_some())
+                .cloned()
                 .map(|(range, token)| (range, github_paint(token)))
                 .collect::<Vec<_>>()
                 .into()
@@ -137,6 +153,8 @@ pub(super) fn diff(state: &State, change: Option<&Change>) -> Option<Rc<FileDiff
             paint: RefCell::new(vec![None; lines.len()]),
             split: std::cell::OnceCell::new(),
             lines,
+            texts: RefCell::new(Some([base.to_string(), head.to_string()])),
+            colours: std::cell::OnceCell::new(),
             language: language(&change.path),
         });
         if diffs.len() > 4000 {

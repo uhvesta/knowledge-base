@@ -687,7 +687,11 @@ fn is_word(c: char) -> bool {
 fn code(text: &str, base: usize, rules: &Rules, out: &mut Vec<(Range<usize>, Token)>) {
     let rust = std::ptr::eq(rules.keywords, RUST);
     let css = std::ptr::eq(rules.keywords, CSS);
+    let script = std::ptr::eq(rules.keywords, JAVASCRIPT);
     let mut i = 0;
+    // The last thing before this that isn't space or a comment: `/` after a
+    // value divides, and starts a pattern elsewhere.
+    let mut before = "";
     let mut line_start = true;
     let push = |out: &mut Vec<(Range<usize>, Token)>, range: Range<usize>, token| {
         if !range.is_empty() {
@@ -731,16 +735,36 @@ fn code(text: &str, base: usize, rules: &Rules, out: &mut Vec<(Range<usize>, Tok
             i = end;
             continue;
         }
+        if rust && let Some(len) = raw_string(rest) {
+            push(out, i..i + len, Token::String);
+            i += len;
+            continue;
+        }
         if rules.quotes.contains(&c) {
-            let end = string_end(text, i, c);
+            let end = string_end(text, i, c, rust);
             push(out, i..end, Token::String);
             i = end;
+            before = "x";
+            continue;
+        }
+        if script
+            && c == '/'
+            && let Some(len) = pattern(rest, before)
+        {
+            push(out, i..i + len, Token::String);
+            i += len;
+            before = "x";
             continue;
         }
         // A Rust lifetime or character.
         if c == '\'' && rust {
             let after = &rest[1..];
-            let close = after.char_indices().nth(1).filter(|(_, ch)| *ch == '\'');
+            let close = if after.starts_with('\\') {
+                // `'\n'`, `'\u{1f600}'`.
+                after.char_indices().skip(2).take(10).find(|(_, ch)| *ch == '\'')
+            } else {
+                after.char_indices().nth(1).filter(|(_, ch)| *ch == '\'')
+            };
             if let Some((n, _)) = close {
                 push(out, i..i + 1 + n + 1, Token::String);
                 i += 1 + n + 1;
@@ -759,6 +783,7 @@ fn code(text: &str, base: usize, rules: &Rules, out: &mut Vec<(Range<usize>, Tok
             let len = rest[..len].find("..").unwrap_or(len);
             push(out, i..i + len.max(1), Token::Number);
             i += len.max(1);
+            before = "x";
             continue;
         }
         if rules.dollar_names && c == '$' {
@@ -807,6 +832,7 @@ fn code(text: &str, base: usize, rules: &Rules, out: &mut Vec<(Range<usize>, Tok
                 push(out, i..i + len, token);
             }
             i += len;
+            before = word;
             continue;
         }
         // TOML's [table] headings.
@@ -817,13 +843,58 @@ fn code(text: &str, base: usize, rules: &Rules, out: &mut Vec<(Range<usize>, Tok
             continue;
         }
         i += c.len_utf8();
+        before = &rest[..c.len_utf8()];
     }
 }
 
+/// How long a pattern such as `/[a-z]+/g` is, when `text` starts with one
+/// and not with a division, by what's `before` it.
+fn pattern(text: &str, before: &str) -> Option<usize> {
+    // `</div>` closes a tag.
+    if before == "<" {
+        return None;
+    }
+    let after_value = before.ends_with(|c: char| is_word(c) || matches!(c, ')' | ']' | '}'));
+    if after_value
+        && !matches!(
+            before,
+            "return" | "typeof" | "case" | "in" | "of" | "do" | "else" | "void"
+        )
+    {
+        return None;
+    }
+    let (mut escaped, mut class) = (false, false);
+    for (n, c) in text.char_indices().skip(1) {
+        match c {
+            '\n' => return None,
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => class = true,
+            ']' => class = false,
+            '/' if !class => {
+                let flags = text[n + 1..].find(|c: char| !c.is_ascii_alphabetic());
+                return Some(flags.map_or(text.len(), |f| n + 1 + f));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// How long a string such as `r#"a "b""#` is, when `text` starts with one.
+fn raw_string(text: &str) -> Option<usize> {
+    let marked = text.strip_prefix("br").or_else(|| text.strip_prefix('r'))?;
+    let hashes = marked.len() - marked.trim_start_matches('#').len();
+    let inside = marked[hashes..].strip_prefix('"')?;
+    let close = format!("\"{}", &marked[..hashes]);
+    let open = text.len() - inside.len();
+    Some(inside.find(&close).map_or(text.len(), |n| open + n + close.len()))
+}
+
 /// Where a string opened by `quote` at `start` ends: after its closing
-/// quote, or at the end of its line when it isn't closed there (only a
-/// backtick string runs on).
-fn string_end(text: &str, start: usize, quote: char) -> usize {
+/// quote, or at the end of its line when it isn't closed there and strings
+/// don't run on, as a backtick's does and Rust's do.
+fn string_end(text: &str, start: usize, quote: char, runs_on: bool) -> usize {
     let mut escaped = false;
     for (n, c) in text[start + quote.len_utf8()..].char_indices() {
         let at = start + quote.len_utf8() + n;
@@ -833,7 +904,7 @@ fn string_end(text: &str, start: usize, quote: char) -> usize {
             escaped = true;
         } else if c == quote {
             return at + c.len_utf8();
-        } else if c == '\n' && quote != '`' {
+        } else if c == '\n' && quote != '`' && !runs_on {
             return at;
         }
     }
@@ -1119,6 +1190,27 @@ mod tests {
             .into_iter()
             .map(|(range, token)| (text[range].to_string(), token))
             .collect()
+    }
+
+    #[test]
+    fn a_quote_in_a_pattern_or_a_raw_string_doesnt_open_a_string() {
+        let got = runs("ts", "const a = b.replace(/[`/']+/g, '') / c / d;\nlet e = 1;\n");
+        assert!(got.contains(&("/[`/']+/g".into(), Token::String)), "{got:?}");
+        assert!(got.contains(&("let".into(), Token::Keyword)), "{got:?}");
+        assert!(!got.contains(&("/ c /".into(), Token::String)), "{got:?}");
+        let got = runs("tsx", "<b>a</b> <i>b</i>");
+        assert!(!got.iter().any(|(_, t)| *t == Token::String), "{got:?}");
+        let got = runs(
+            "rs",
+            "let a = r#\"{\"b\": 1}\"#;\nlet c = '\\'';\nlet d = '\"';\nlet e = \"f\n  g\";\nlet h = 1;\n",
+        );
+        let strings: Vec<&str> = got
+            .iter()
+            .filter(|(_, t)| *t == Token::String)
+            .map(|(s, _)| s.as_str())
+            .collect();
+        assert_eq!(strings, ["r#\"{\"b\": 1}\"#", "'\\''", "'\"'", "\"f\n  g\""]);
+        assert_eq!(got.iter().filter(|(s, _)| s == "let").count(), 5);
     }
 
     #[test]
