@@ -1639,7 +1639,7 @@ impl Reducer for Editor {
 /// What a go to definition finds.
 enum Looked {
     /// It isn't known yet: the jump waits for this.
-    Wait(Effect<Action>),
+    Wait(Box<Effect<Action>>),
     Found(Why, Vec<Place>),
     /// It's on the definition itself.
     Itself,
@@ -1702,7 +1702,7 @@ impl Editor {
             Said::Waiting => {
                 state.pending_def = Some((word.clone(), peek));
                 state.pending_view = state.view;
-                return Looked::Wait(Effect::none());
+                return Looked::Wait(Box::new(Effect::none()));
             }
             Said::Name(Why::Sure, places) => {
                 let itself = |at: &At| at.0 == word.path && at.1 == word.line && Some(at.2) == word.col;
@@ -1732,7 +1732,7 @@ impl Editor {
         }
         let (symbols, effect) = self.symbols_for(state, word, peek);
         let Some(symbols) = symbols else {
-            return Looked::Wait(effect);
+            return Looked::Wait(Box::new(effect));
         };
         let resolved = symbols.resolved(&word.path, word.line, &word.word).is_some();
         let found = Self::definitions(state, &symbols, word);
@@ -2938,7 +2938,7 @@ impl Editor {
                 let (why, mut found) = match self.look_up(state, &word, false) {
                     Looked::Wait(effect) => {
                         state.notice = Some(FINDING.into());
-                        return effect;
+                        return *effect;
                     }
                     Looked::Itself => return self.show_uses(state, word),
                     Looked::Found(why, found) => (why, found),
@@ -2969,7 +2969,7 @@ impl Editor {
                 let (why, places) = match self.look_up(state, &word, true) {
                     Looked::Wait(effect) => {
                         state.notice = Some(FINDING.into());
-                        return effect;
+                        return *effect;
                     }
                     Looked::Itself => return self.show_uses(state, word),
                     Looked::Found(why, places) => (why, places),

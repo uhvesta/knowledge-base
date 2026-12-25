@@ -275,7 +275,7 @@ fn use_row(i: usize, at: &crate::names::Use, send: &Send) -> AnyElement {
         .map(|(range, token)| (range, super::github_paint(token)))
         .collect();
     let name = HighlightStyle {
-        background_color: Some(tint(ATTENTION, 0.3).into()),
+        background_color: Some(tint(ATTENTION, 0.3)),
         ..Default::default()
     };
     let paint = if start < end && shown.is_char_boundary(start) && shown.is_char_boundary(end) {
