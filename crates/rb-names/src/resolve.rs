@@ -112,11 +112,23 @@ pub struct Answer {
 
 const DEEPEST: u32 = 48;
 const FEW: usize = 6;
+/// The steps one name may take. Code that goes round in circles, as two
+/// aliases of each other do, takes a few ways at each depth, so depth alone
+/// doesn't end it soon. The most a name of rb's or uh's own code takes is
+/// about 200.
+const STEPS: u32 = 5_000;
+/// The steps every name of a file may take together, before each gets few.
+const FILE_STEPS: u32 = 4_000_000;
+const FEW_STEPS: u32 = 500;
 
 pub struct Resolver<'a> {
     pub index: &'a Index,
     vals: RefCell<HashMap<(u32, ExprId, bool), Val>>,
     depth: Cell<u32>,
+    /// What's left of [`STEPS`] for the name being worked out, and of
+    /// [`FILE_STEPS`].
+    steps: Cell<u32>,
+    file_steps: Cell<u32>,
     none: Env,
     /// Globs being looked through, so two modules that share everything with
     /// each other don't go round.
@@ -129,6 +141,8 @@ impl<'a> Resolver<'a> {
             index,
             vals: RefCell::default(),
             depth: Cell::new(0),
+            steps: Cell::new(STEPS),
+            file_steps: Cell::new(FILE_STEPS),
             none: Rc::new(Vec::new()),
             globs: RefCell::default(),
         }
@@ -143,9 +157,10 @@ impl<'a> Resolver<'a> {
     }
 
     fn deeper<T>(&self, none: T, go: impl FnOnce() -> T) -> T {
-        if self.depth.get() >= DEEPEST {
+        if self.depth.get() >= DEEPEST || self.steps.get() == 0 {
             return none;
         }
+        self.steps.set(self.steps.get() - 1);
         self.depth.set(self.depth.get() + 1);
         let out = go();
         self.depth.set(self.depth.get() - 1);
@@ -154,6 +169,15 @@ impl<'a> Resolver<'a> {
 
     /// What a written name is defined by.
     pub fn answer(&self, file: u32, written: &Written) -> Answer {
+        let left = self.file_steps.get();
+        let may = if left == 0 { FEW_STEPS } else { STEPS };
+        self.steps.set(may);
+        let answer = self.answer_in(file, written);
+        self.file_steps.set(left.saturating_sub(may - self.steps.get()));
+        answer
+    }
+
+    fn answer_in(&self, file: u32, written: &Written) -> Answer {
         let one = |d: Gd| Answer {
             to: vec![d],
             ..Answer::default()
@@ -224,10 +248,16 @@ impl<'a> Resolver<'a> {
 
     /// The few members with this name, when the type it's of isn't known.
     fn guess(&self, name: &str, field: bool) -> Answer {
+        let all = self.index.members.get(name).map(Vec::as_slice).unwrap_or_default();
+        if all.is_empty() {
+            return Answer {
+                outside: true,
+                ..Answer::default()
+            };
+        }
         if !field && outside::is_common(name) {
             return Answer::default();
         }
-        let all = self.index.members.get(name).map(Vec::as_slice).unwrap_or_default();
         let to: Vec<Gd> = all
             .iter()
             .copied()
@@ -633,7 +663,7 @@ impl<'a> Resolver<'a> {
     pub fn impl_target(&self, file: u32, this: &Impl) -> Ty {
         let facts = self.facts(file);
         let ty = match facts.tys.get(this.target as usize) {
-            Some(&TyExpr::Any(ref parts)) if parts.len() == 1 => parts[0],
+            Some(TyExpr::Any(parts)) if parts.len() == 1 => parts[0],
             _ => this.target,
         };
         if let Some(TyExpr::Path { path, .. }) = facts.tys.get(ty as usize)
@@ -771,7 +801,12 @@ impl<'a> Resolver<'a> {
             return Val::Unknown;
         }
         let val = self.eval_with(file, expr, space, &self.none);
-        self.vals.borrow_mut().insert(key, val.clone());
+        if self.steps.get() == 0 {
+            // It was cut short, and another name may get further.
+            self.vals.borrow_mut().remove(&key);
+        } else {
+            self.vals.borrow_mut().insert(key, val.clone());
+        }
         val
     }
 

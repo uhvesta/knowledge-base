@@ -859,6 +859,10 @@ fn a_variable_goes_to_where_its_bound() {
     store.send(Action::GoToDefinition(change), |s| {
         assert_eq!(s.at_file, Some(("src/sync.rs".into(), Some(8))));
         assert!(s.symbols.is_none(), "without asking for a list of definitions");
+        assert_eq!(s.landed, Some(("src/sync.rs".into(), Side::Head, 8)), "and marks it");
+    });
+    store.send(Action::HighlightWord(None), |s| {
+        assert!(s.landed.is_none(), "until you go on")
     });
     // A parameter, and a parameter of the same name in another function.
     let to = clicked(Side::Head, 9, "to");

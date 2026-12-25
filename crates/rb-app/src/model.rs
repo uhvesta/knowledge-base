@@ -456,6 +456,9 @@ pub struct State {
     pub pending_def: Option<(Word, bool)>,
     /// The view it was asked in. It's dropped when you've left that.
     pub pending_view: View,
+    /// The line a go to definition or Back landed on in Files changed, marked
+    /// until you go on: its file, side and number.
+    pub landed: Option<(String, Side, u32)>,
     /// Where the names in the review's files are defined.
     pub names: HashMap<Slot, Asked>,
     /// Goes up when `names` is let go, as [`Self::symbols_version`] does.
@@ -2084,8 +2087,9 @@ impl Editor {
         if let Some(now) = now {
             Self::reveal(state, &path, now, now + below);
         }
-        let effect = self.reduce(state, Action::JumpTo(path, Some(line)));
+        let effect = self.reduce(state, Action::JumpTo(path.clone(), Some(line)));
         state.at_base = side == Side::Base;
+        state.landed = Some((path, side, line));
         effect
     }
 
@@ -2598,6 +2602,7 @@ impl Editor {
                 self.reduce(state, Action::OpenReview(name))
             }
             Action::JumpTo(path, line) => {
+                state.landed = None;
                 state.menu = None;
                 state.jumps += 1;
                 state.view = View::Files;
@@ -2834,6 +2839,7 @@ impl Editor {
                 Self::forget_names(state);
                 state.pending_def = None;
                 state.def_peek = None;
+                state.landed = None;
                 state.revealed.clear();
                 state.back.clear();
                 state.calls.slots.clear();
@@ -2922,6 +2928,7 @@ impl Editor {
                 }
             }
             Action::HighlightWord(word) => {
+                state.landed = None;
                 state.highlight = word;
                 Effect::none()
             }

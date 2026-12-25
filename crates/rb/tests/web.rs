@@ -1320,3 +1320,41 @@ fn definitions_come_from_the_reviews_own_files() {
     files.sort_unstable();
     assert_eq!(files, ["src/gone.rs", "src/lib.rs"], "nothing git ignores");
 }
+
+/// Every name in a file says where it's defined, and a definition says where
+/// it's used, on both sides of a change.
+#[test]
+fn names_say_where_they_are_defined_and_used() {
+    let world = World::new();
+    let repo = world.review();
+    world.write(
+        repo.join("src/names.rs"),
+        "pub struct Row {\n    pub id: u32,\n}\n\npub fn first(rows: &[Row]) -> u32 {\n    rows[0].id\n}\n",
+    );
+    let server = Server::start(&world);
+    let got = server.get("/api/names?r=widgets&p=src/names.rs");
+    let rows = got["files"]["src/names.rs"].as_array().unwrap();
+    let places = got["places"].as_array().unwrap();
+    let at = |line: u64, col: u64| {
+        let row = rows
+            .iter()
+            .find(|r| r[0] == line && r[1] == col)
+            .unwrap_or_else(|| panic!("no name at {line}:{col} in {got}"));
+        assert_eq!(row[3], 0, "known for certain");
+        let place = &places[row[4][0].as_u64().unwrap() as usize];
+        (
+            place[0].as_str().unwrap().to_string(),
+            place[1].as_u64().unwrap(),
+            place[4].as_str().unwrap().to_string(),
+        )
+    };
+    assert_eq!(at(6, 4), ("src/names.rs".into(), 5, "rows".into()));
+    assert_eq!(at(6, 12), ("src/names.rs".into(), 2, "id".into()));
+    let used = server.get("/api/uses?r=widgets&p=src/names.rs&line=2&col=8");
+    assert_eq!(used["uses"].as_array().unwrap().len(), 1, "{used}");
+    // The file as it was, for the lines a change removes: this one is new.
+    let before = server.get("/api/names?r=widgets&p=src/names.rs&side=base");
+    assert!(before["files"].get("src/names.rs").is_none(), "{before}");
+    let was = server.get("/api/names?r=widgets&p=src/lib.rs&side=base");
+    assert!(!was["files"]["src/lib.rs"].as_array().unwrap().is_empty(), "{was}");
+}

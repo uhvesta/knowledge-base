@@ -1790,7 +1790,7 @@ fn diff_row(
             c.reply_to.is_none() && c.path == change.path && c.side == side && (c.from..=c.line).contains(&n)
         })
     });
-    let (row_bg, number_bg) = if picked {
+    let (row_bg, number_bg) = if picked || landed(state, change, line) {
         (tint(0xBB8009, 0.15), tint(0xBB8009, 0.4))
     } else {
         (row_bg, number_bg)
@@ -1925,6 +1925,15 @@ fn add_comment(change: &Change, side: Side, n: u32, left: f32, me: &WeakEntity<W
         .child(octicon("plus", 0xFFFFFF).size(px(14.)))
 }
 
+/// Whether a jump landed on this line: its number counts in the file as it is
+/// now, or for a removed line's names, at the base.
+fn landed(state: &State, change: &Change, line: &DiffLine) -> bool {
+    state.landed.as_ref().is_some_and(|(path, side, n)| {
+        let own = if *side == Side::Base { line.old } else { line.new };
+        *path == change.path && own == Some(*n) && line.kind != LineKind::Hunk
+    })
+}
+
 /// A line's colours: its row, its number and the marker before its text.
 fn line_colours(kind: LineKind) -> (Hsla, Hsla, &'static str) {
     match kind {
@@ -2038,7 +2047,7 @@ fn split_row(
                 c.reply_to.is_none() && c.path == change.path && c.side == side && (c.from..=c.line).contains(&n)
             })
         });
-        let (row_bg, number_bg) = if picked {
+        let (row_bg, number_bg) = if picked || landed(state, change, line) {
             (tint(0xBB8009, 0.15), tint(0xBB8009, 0.4))
         } else {
             (row_bg, number_bg)
