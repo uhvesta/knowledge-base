@@ -1158,6 +1158,31 @@ fn the_calls_panel_shows_a_files_calls_and_goes_to_them() {
         assert_eq!(s.at_file, Some(("src/sync.rs".into(), Some(9))))
     });
 
+    // From the editor, however many jumps on, back to the very line.
+    let left = |line| rb_app::model::Back {
+        view: View::Files,
+        path: "src/sync.rs".into(),
+        line,
+        side: Side::Head,
+    };
+    let mut state = store.state().clone();
+    state.view = View::Editor;
+    state.back = vec![
+        left(9),
+        rb_app::model::Back {
+            view: View::Editor,
+            ..left(3)
+        },
+    ];
+    let mut away = TestStore::new(state, Editor::new(Api::new(fake.clone())))
+        .with_timeout(std::time::Duration::from_secs(5))
+        .non_exhaustive();
+    away.send(Action::BackToFiles, |s| {
+        assert_eq!(s.view, View::Files);
+        assert_eq!(s.at_file, Some(("src/sync.rs".into(), Some(9))));
+        assert!(s.back.is_empty());
+    });
+
     // All files: the changed ones, and a call into another file.
     store.send(Action::CallsScope(Scope::Review), |_| {});
     calls_read(&mut store);

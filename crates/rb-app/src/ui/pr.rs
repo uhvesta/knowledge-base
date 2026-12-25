@@ -549,9 +549,7 @@ fn footer(state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
                         .text_size(px(12.))
                         .cursor_pointer()
                         .hover(|s| s.bg(color(0x026EC1)))
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowView(View::Files), cx)),
-                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::BackToFiles, cx)))
                         .child(icons::glyph("git-pull-request", BRIGHT).size(px(13.)))
                         .child("Back to the GitHub view"),
                 )

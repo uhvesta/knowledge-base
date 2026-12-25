@@ -1232,6 +1232,8 @@ pub enum Action {
     CloseDefPeek,
     /// Back to where the last go to definition left from, as ⌃-.
     GoBack,
+    /// To Files changed, where a go to definition left it if one did.
+    BackToFiles,
     /// The definitions as they were at the base, for removed lines.
     BaseSymbolsLoaded(String, u64, Result<Symbols, String>),
     /// Say something in the status bar.
@@ -3058,6 +3060,15 @@ impl Editor {
             Action::CloseDefPeek => {
                 state.def_peek = None;
                 Effect::none()
+            }
+            Action::BackToFiles => {
+                while let Some(back) = state.back.last() {
+                    if back.view == View::Files {
+                        return self.reduce(state, Action::GoBack);
+                    }
+                    state.back.pop();
+                }
+                self.reduce(state, Action::ShowView(View::Files))
             }
             Action::GoBack => {
                 let Some(back) = state.back.pop() else {
