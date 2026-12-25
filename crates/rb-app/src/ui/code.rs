@@ -312,7 +312,8 @@ pub fn sync(workbench: &mut Workbench, cx: &mut Context<Workbench>) {
                     let text = state.texts.get(path)?;
                     let change = state.detail().and_then(|d| d.change(path));
                     let key = format!(
-                        "{}|{}|{}|{}",
+                        "{}|{}|{}|{}|{}",
+                        crate::skin::changes(),
                         options.hide_whitespace,
                         text.hash,
                         text.head.as_ref().map_or(0, |t| t.as_ref().map_or(1, |s| s.len() + 2)),
@@ -333,6 +334,7 @@ pub fn sync(workbench: &mut Workbench, cx: &mut Context<Workbench>) {
     });
     let keep: Vec<(usize, String)> = wanted.iter().map(|(at, _, _)| at.clone()).collect();
     workbench.diffs.retain(|at, _| keep.contains(at));
+    let skin = crate::skin::worn();
     // Split or unified, and the whole file or its changes, as the toolbar
     // says, kept where each was scrolled.
     let mode = if options.split {
@@ -362,10 +364,14 @@ pub fn sync(workbench: &mut Workbench, cx: &mut Context<Workbench>) {
                 state
             }
             None => cx.new(|cx| {
+                // It colours code beside the window's thread.
+                let skin = skin.clone();
                 DiffState::new([file], cx)
                     .with_mode(mode)
                     .with_context_lines(context)
-                    .with_syntax_highlighter(highlights)
+                    .with_syntax_highlighter(move |language, text| {
+                        crate::skin::within(&skin, || highlights(language, text))
+                    })
             }),
         };
         workbench.diffs.insert(at, Shown { key, state });
@@ -392,7 +398,7 @@ pub fn view(
         change,
         state.diff,
         shown.map(|s| s.state.clone()),
-        state.panes.len() > 1,
+        state.panes.len() > 1 || workbench.is_narrow(state),
         cx,
     );
     // The find bar sits over the focused editor, as VS Code's.
@@ -912,7 +918,7 @@ fn breadcrumbs(
                     .border_1()
                     .border_color(color(if seen { ACCENT } else { 0x3C3C3C }))
                     .bg(color(if seen { ACCENT } else { 0x313131 }))
-                    .text_color(color(if seen { BRIGHT } else { TEXT }))
+                    .text_color(color(if seen { ON_ACCENT } else { TEXT }))
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.9))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -939,9 +945,9 @@ fn tick(on: bool) -> impl IntoElement {
         .justify_center()
         .rounded(px(3.))
         .border_1()
-        .border_color(color(if on { BRIGHT } else { 0x6B6B6B }))
+        .border_color(color(if on { ON_ACCENT } else { 0x6B6B6B }))
         .when(on, |d| d.bg(color(ACCENT)))
-        .when(on, |d| d.child(icons::glyph("check", BRIGHT).size(px(12.))))
+        .when(on, |d| d.child(icons::glyph("check", ON_ACCENT).size(px(12.))))
 }
 
 /// Two buttons as one, the one that's on filled. Icons alone when
@@ -960,7 +966,7 @@ where
         .p(px(2.))
         .gap(px(2.))
         .rounded(px(5.))
-        .bg(color(0x2B2B2B))
+        .bg(color(SEGMENTS))
         .border_1()
         .border_color(color(0x3C3C3C))
         .children(parts.into_iter().zip(clicks).map(|((id, label, icon, on), click)| {
@@ -978,7 +984,7 @@ where
                 .rounded(px(3.))
                 .text_size(px(12.))
                 .text_color(color(if on { BRIGHT } else { MUTED }))
-                .when(on, |d| d.bg(color(0x454545)))
+                .when(on, |d| d.bg(color(SEGMENT_ON)))
                 .cursor_pointer()
                 .hover(|s| s.text_color(color(TEXT)))
                 .on_click(click)
@@ -1169,6 +1175,12 @@ fn code(
     let clicking = cx.entity().downgrade();
     let mac = state.mac;
     let pointer = link.is_some();
+    // Under a new comment, which waits for the app's own Send in a piece, and under a reply.
+    let hints = match (mac, state.piece) {
+        (_, false) => ["Markdown · ⌘Enter to send"; 2],
+        (true, true) => ["Markdown · ⌘Enter adds it", "Markdown · ⌘Enter sends it"],
+        (false, true) => ["Markdown · Ctrl+Enter adds it", "Markdown · Ctrl+Enter sends it"],
+    };
     // Each place's line, as far as its file is read.
     let peek = peek.map(|p| {
         let texts: Vec<String> = p
@@ -1264,14 +1276,17 @@ fn code(
                     }
                     if id == "composer" {
                         return match (&*composer, &field) {
-                            (Some(c), Some(field)) => composer_card(c, field, None, me.clone()).into_any_element(),
+                            (Some(c), Some(field)) => {
+                                composer_card(c, field, None, hints[0], me.clone()).into_any_element()
+                            }
                             _ => div().into_any_element(),
                         };
                     }
                     match threads.get(&id) {
                         Some(comment) => {
                             let replying = composer.as_ref().as_ref().filter(|c| c.reply_to == Some(comment.id));
-                            thread(comment, replying.map(|c| (c, field.clone())), me.clone()).into_any_element()
+                            thread(comment, replying.map(|c| (c, field.clone())), hints[1], me.clone())
+                                .into_any_element()
                         }
                         None => div().into_any_element(),
                     }
@@ -1313,8 +1328,7 @@ fn message_bubble(
     resolves: bool,
     workbench: &WeakEntity<Workbench>,
 ) -> impl IntoElement {
-    let agent = meta.is_some_and(|m| m.id().is_some())
-        || !author.contains('@') && (author.to_lowercase().contains("claude") || author.ends_with("agent"));
+    let agent = meta.is_some_and(|m| m.id().is_some()) || super::pull::is_agent(author);
     let chip = meta
         .and_then(|m| m.id())
         .map(|session| session_chip(format!("chip-{id}"), session, workbench));
@@ -1430,6 +1444,7 @@ fn card() -> Div {
 fn thread(
     comment: &Comment,
     replying: Option<(&Composer, Option<Entity<gpui_kit::component::input::TextareaState>>)>,
+    hint: &'static str,
     workbench: WeakEntity<Workbench>,
 ) -> impl IntoElement {
     let id = comment.id;
@@ -1522,7 +1537,9 @@ fn thread(
             )
         }))
         .map(|d| match replying {
-            Some((composer, Some(field))) => d.child(composer_card(composer, &field, Some(id), workbench.clone())),
+            Some((composer, Some(field))) => {
+                d.child(composer_card(composer, &field, Some(id), hint, workbench.clone()))
+            }
             _ if comment.suggested && comment.verdict.is_none() => d.child(
                 div()
                     .flex()
@@ -1578,6 +1595,7 @@ fn composer_card(
     composer: &Composer,
     field: &Entity<gpui_kit::component::input::TextareaState>,
     reply_to: Option<u64>,
+    hint: &'static str,
     workbench: WeakEntity<Workbench>,
 ) -> impl IntoElement {
     let send = {
@@ -1623,13 +1641,7 @@ fn composer_card(
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(11.5))
-                        .text_color(color(MUTED))
-                        .child("Markdown · ⌘Enter to send"),
-                )
+                .child(div().flex_1().text_size(px(11.5)).text_color(color(MUTED)).child(hint))
                 .child(button("composer-cancel".to_string(), "Cancel", cancel))
                 .child(primary_button(
                     "composer-send".to_string(),
@@ -1690,7 +1702,7 @@ fn primary_button(
         .items_center()
         .rounded(px(3.))
         .bg(color(ACCENT))
-        .text_color(color(BRIGHT))
+        .text_color(color(ON_ACCENT))
         .text_size(px(12.))
         .cursor_pointer()
         .hover(|s| s.bg(color(0x026EC1)))

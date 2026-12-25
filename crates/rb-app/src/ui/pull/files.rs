@@ -20,18 +20,13 @@ const MARGIN: f32 = 32.;
 const TREE: f32 = 300.;
 const GAP: f32 = 16.;
 
-/// The same in a piece of another app's window, which has less room and
-/// its own bar.
-fn sticky(state: &State) -> f32 {
-    if state.piece { 0. } else { STICKY }
-}
-
+/// The same in a piece of another app's window, which has less room.
 fn margin(state: &State) -> f32 {
-    if state.piece { 16. } else { MARGIN }
+    if state.piece { 24. } else { MARGIN }
 }
 
 fn tree_width(state: &State) -> f32 {
-    if state.piece { 216. } else { TREE }
+    if state.piece { 232. } else { TREE }
 }
 
 /// How far in the files start.
@@ -154,7 +149,8 @@ pub(super) fn diff(state: &State, change: Option<&Change>) -> Option<Rc<FileDiff
     };
     let also = state.revealed.get(&change.path).map(Vec::as_slice).unwrap_or_default();
     let key = format!(
-        "{}:{:?}:{}:{}:{also:?}",
+        "{}:{}:{:?}:{}:{}:{also:?}",
+        crate::skin::changes(),
         text.hash,
         change.status,
         head.len(),
@@ -427,13 +423,9 @@ pub(super) fn page(
         }
         None => None,
     };
-    let sticky = !state.piece && head_bottom.is_none_or(|b| b < STICKY);
+    let sticky = head_bottom.is_none_or(|b| b < STICKY);
     whereabouts(workbench, state, detail, &rows, cx);
-    let tree_top = if state.piece {
-        GAP
-    } else {
-        head_bottom.unwrap_or(0.).max(if sticky { STICKY } else { 0. }) + GAP
-    };
+    let tree_top = head_bottom.unwrap_or(0.).max(if sticky { STICKY } else { 0. }) + GAP;
 
     let me = cx.entity().downgrade();
     let draw = {
@@ -455,6 +447,7 @@ pub(super) fn page(
     };
     let (viewed, total) = (detail.files.iter().filter(|c| c.seen).count(), detail.files.len());
     let title = row.title.clone().unwrap_or_else(|| row.name.clone());
+    let number = number_of(row);
     div()
         .id("files-page")
         .test_support()
@@ -477,7 +470,7 @@ pub(super) fn page(
                     .left_0()
                     .right_0()
                     .h(px(STICKY))
-                    .px(px(MARGIN))
+                    .px(px(margin(state)))
                     .flex()
                     .items_center()
                     .gap(px(12.))
@@ -496,9 +489,9 @@ pub(super) fn page(
                             .child(crate::ui::select::styled(
                                 "title",
                                 0,
-                                format!("{title} #{}", row.number),
+                                format!("{title}{number}"),
                                 [(
-                                    title.len()..title.len() + format!(" #{}", row.number).len(),
+                                    title.len()..title.len() + number.len(),
                                     HighlightStyle {
                                         color: Some(ink(FG_MUTED).into()),
                                         font_weight: Some(FontWeight::NORMAL),
@@ -516,12 +509,7 @@ pub(super) fn page(
                         if manage::can_post(row) {
                             d.child(manage::finish_button("sticky-finish-review", row, send))
                         } else {
-                            d.child(primary(
-                                "sticky-copy-for-agent",
-                                "Copy for agent",
-                                None,
-                                send(Action::Run(Command::CopyPrompt)),
-                            ))
+                            d.children(give_button("sticky-copy-for-agent", state, row, send))
                         }
                     }),
             )
@@ -536,7 +524,7 @@ fn refilter(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) {
     let mut was = workbench.files_filter.borrow_mut();
     match &*was {
         Some((k, false)) if *k == key => {
-            workbench.files_list.scroll_by(px(-(self::sticky(state) + GAP)));
+            workbench.files_list.scroll_by(px(-(STICKY + GAP)));
             *was = Some((key, true));
         }
         Some((k, _)) if *k == key => {}
@@ -630,7 +618,7 @@ fn jump(workbench: &Workbench, state: &State, detail: &Detail, rows: &[Row], cx:
             // unless the last move left it where it was, as at the end of
             // the page, where it can't go higher.
             let top = f32::from(b.top() - viewport.top());
-            let off = top - (self::sticky(state) + GAP);
+            let off = top - (STICKY + GAP);
             if off.abs() > 0.5 && workbench.files_pin_top.get() != Some(top) {
                 list.scroll_by(px(off));
                 cx.notify();
@@ -745,7 +733,6 @@ fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &Weak
             .into_any_element()
     };
     match r {
-        Row::Head if state.piece => div().h(px(GAP)).into_any_element(),
         Row::Head => head(state, detail, send, me).into_any_element(),
         Row::File { file, folded } => match detail.files.get(file as usize) {
             Some(change) => div()
@@ -910,12 +897,12 @@ fn head(state: &State, detail: &Detail, send: &Send, me: &WeakEntity<Workbench>)
         .w_full()
         .flex()
         .flex_col()
-        .child(header(state, row, send, me))
+        .when(!state.piece, |d| d.child(header(state, row, send, me)))
         .when_some(row, |d, row| {
             d.child(
                 div()
-                    .px(px(MARGIN))
-                    .pt(px(24.))
+                    .px(px(margin(state)))
+                    .pt(px(if state.piece { 18. } else { 24. }))
                     .flex()
                     .flex_col()
                     .child(pull_head(state, detail, row, send))
@@ -941,24 +928,25 @@ fn head(state: &State, detail: &Detail, send: &Send, me: &WeakEntity<Workbench>)
                             .child(viewed_count(viewed, total))
                             .map(|d| {
                                 if manage::can_post(row) {
-                                    d.child(button(
-                                        "copy-for-agent",
-                                        "Copy for agent",
-                                        None,
-                                        send(Action::Run(Command::CopyPrompt)),
-                                    ))
+                                    d.map(|d| {
+                                        if state.piece {
+                                            d.children(give_button("copy-for-agent", state, row, send))
+                                        } else {
+                                            d.child(button(
+                                                "copy-for-agent",
+                                                "Copy for agent",
+                                                None,
+                                                send(Action::Run(Command::CopyPrompt)),
+                                            ))
+                                        }
+                                    })
                                     .child(manage::finish_button(
                                         "finish-review",
                                         row,
                                         send,
                                     ))
                                 } else {
-                                    d.child(primary(
-                                        "copy-for-agent",
-                                        "Copy for agent",
-                                        None,
-                                        send(Action::Run(Command::CopyPrompt)),
-                                    ))
+                                    d.children(give_button("copy-for-agent", state, row, send))
                                 }
                             }),
                     ),
@@ -1459,7 +1447,7 @@ fn whereabouts(workbench: &Workbench, state: &State, detail: &Detail, rows: &[Ro
     };
     let at = held.or_else(|| {
         let list = &workbench.files_list;
-        let top = list.viewport_bounds().top() + px(self::sticky(state) + GAP + 1.);
+        let top = list.viewport_bounds().top() + px(STICKY + GAP + 1.);
         let first = (list.logical_scroll_top().item_ix..rows.len())
             .find(|ix| list.bounds_for_item(*ix).is_none_or(|b| b.bottom() > top))?;
         // The first row at or after it that belongs to a file.
@@ -1714,11 +1702,7 @@ fn file_header(state: &State, change: &Change, folded: bool, edge: Rgba, send: &
                 .when(change.status == Status::Deleted, |d| {
                     d.line_through().text_color(ink(FG_MUTED))
                 })
-                .on_click(send(if state.piece {
-                    Action::JumpTo(path.clone(), None)
-                } else {
-                    Action::OpenInEditor(path.clone())
-                }))
+                .on_click(send(Action::OpenInEditor(path.clone())))
                 .child(match &change.from {
                     Some(from) => format!("{from} → {path}"),
                     None => path.clone(),
@@ -1793,25 +1777,22 @@ fn file_header(state: &State, change: &Change, folded: bool, edge: Rgba, send: &
                 )
                 .child("Viewed"),
         )
-        // There's no editor to open it in, in a piece.
-        .when(!state.piece, |d| {
-            d.child(
-                div()
-                    .id(SharedString::from(format!("open-{path}")))
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(format!("Open {path} in the editor"))
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ink(CONTROL_HOVER)))
-                    .on_click(send(Action::OpenInEditor(path.clone())))
-                    .child(octicon("file-code", FG_MUTED)),
-            )
-        })
+        .child(
+            div()
+                .id(SharedString::from(format!("open-{path}")))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(format!("Open {path} in the editor"))
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(ink(CONTROL_HOVER)))
+                .on_click(send(Action::OpenInEditor(path.clone())))
+                .child(octicon("file-code", FG_MUTED)),
+        )
 }
 
 /// One line of a diff, with a + to comment on it when the pointer is

@@ -190,7 +190,9 @@ pub fn view(workbench: &Workbench, state: &State, cx: &mut Context<Workbench>) -
         .size_full()
         .overflow_y_scroll()
         .track_scroll(&workbench.pull_scroll)
-        .child(header(state, row.as_ref(), &send, &cx.entity().downgrade()))
+        .when(!state.piece, |d| {
+            d.child(header(state, row.as_ref(), &send, &cx.entity().downgrade()))
+        })
         .child(body)
         .into_any_element();
     frame(workbench, page, state, &send)
@@ -541,6 +543,17 @@ fn primary(
     styled_button(id, text, icon, on_click, true)
 }
 
+/// Gives the agent the comments that wait, in a piece, where the app does
+/// that; and what rb web has instead.
+fn give_button(id: &'static str, state: &State, row: &ReviewRow, send: &Send) -> Option<Button> {
+    let text: SharedString = match (state.piece, row.pending) {
+        (false, _) => "Copy for agent".into(),
+        (true, 0) => return None,
+        (true, n) => format!("Send {}", crate::model::plural(n, "comment")).into(),
+    };
+    Some(primary(id, text, None, send(Action::Run(Command::CopyPrompt))))
+}
+
 fn author_of(row: &ReviewRow) -> String {
     row.opened_by.clone().unwrap_or_else(|| "you".into())
 }
@@ -558,8 +571,8 @@ fn pull(
         .w_full()
         .max_w(px(1280.))
         .mx_auto()
-        .px(px(32.))
-        .pt(px(24.))
+        .px(px(if state.piece { 24. } else { 32. }))
+        .pt(px(if state.piece { 18. } else { 24. }))
         .pb(px(48.))
         .flex()
         .flex_col()
@@ -571,6 +584,21 @@ fn pull(
         .into_any_element()
 }
 
+/// Its number after its title. One that nobody gave a number has none, and
+/// neither has one whose title ends with it.
+fn number_of(row: &ReviewRow) -> String {
+    match row.number {
+        0 => String::new(),
+        n if row.title.as_ref().is_some_and(|t| t.ends_with(&format!("#{n}"))) => String::new(),
+        n => format!(" #{n}"),
+    }
+}
+
+/// Changes that an app shows and that nobody asks to merge.
+fn plain(state: &State, row: &ReviewRow) -> bool {
+    state.piece && row.base.is_empty()
+}
+
 /// The pull request's title, its state and its tabs.
 fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Div {
     let title = row.title.clone().unwrap_or_else(|| row.name.clone());
@@ -579,6 +607,8 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
     let threads = detail.comments.len() + detail.context.len();
     let branch = row.branch.clone().unwrap_or_else(|| "HEAD".into());
     let files = state.view == View::Files;
+    let number = number_of(row);
+    let plain = plain(state, row);
     div()
         .flex()
         .flex_col()
@@ -593,14 +623,19 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                         .test_support()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(32.))
-                        .line_height(px(42.))
+                        .map(|d| {
+                            if state.piece {
+                                d.text_size(px(26.)).line_height(px(34.))
+                            } else {
+                                d.text_size(px(32.)).line_height(px(42.))
+                            }
+                        })
                         .child(crate::ui::select::styled(
                             "title",
                             0,
-                            format!("{title} #{}", row.number),
+                            format!("{title}{number}"),
                             [(
-                                title.len()..title.len() + format!(" #{}", row.number).len(),
+                                title.len()..title.len() + number.len(),
                                 HighlightStyle {
                                     color: Some(ink(FG_MUTED).into()),
                                     font_weight: Some(FontWeight::LIGHT),
@@ -611,15 +646,17 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                 )
                 .child(
                     div()
-                        .pt(px(6.))
+                        .pt(px(if state.piece { 1. } else { 6. }))
                         .flex()
                         .gap(px(8.))
-                        .child(button(
-                            "copy-link",
-                            "Copy link",
-                            Some("link"),
-                            send(Action::Run(Command::CopyLink)),
-                        ))
+                        .when(!state.piece || row.link.is_some(), |d| {
+                            d.child(button(
+                                "copy-link",
+                                "Copy link",
+                                Some("link"),
+                                send(Action::Run(Command::CopyLink)),
+                            ))
+                        })
                         .child(primary(
                             "code-button",
                             "Code",
@@ -628,7 +665,7 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                         )),
                 ),
         )
-        .child(
+        .children((!plain).then(|| {
             div()
                 .mt(px(8.))
                 .pb(px(16.))
@@ -645,7 +682,10 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                 )
                 .child(div().text_color(ink(FG_MUTED)).child(sel(
                     "merge",
-                    format!("wants to merge {} into", crate::model::plural(commits.max(1), "commit")),
+                    format!(
+                        "wants to merge {}",
+                        row.merges(if state.piece { commits } else { commits.max(1) })
+                    ),
                 )))
                 .child(branch_name(&row.base))
                 .child(div().text_color(ink(FG_MUTED)).child(sel("from", "from")))
@@ -660,8 +700,9 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                         .take(4)
                         .enumerate()
                         .filter_map(|(i, s)| sessions::chip(format!("head-chip-{i}"), Some(&s.meta), send)),
-                ),
-        )
+                )
+        }))
+        .when(plain, |d| d.gap(px(8.)))
         .child(
             div()
                 .flex()
@@ -669,6 +710,7 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                 .gap(px(8.))
                 .border_b_1()
                 .border_color(ink(BORDER))
+                .when(state.piece, |d| d.overflow_x_hidden())
                 .child(pull_tab(
                     "tab-conversation",
                     "Conversation",
@@ -677,14 +719,16 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                     state.view == View::Conversation,
                     send(Action::ShowView(View::Conversation)),
                 ))
-                .child(pull_tab(
-                    "tab-commits",
-                    "Commits",
-                    "git-commit",
-                    commits,
-                    state.view == View::Commits,
-                    send(Action::ShowView(View::Commits)),
-                ))
+                .when(!plain || commits > 0, |d| {
+                    d.child(pull_tab(
+                        "tab-commits",
+                        "Commits",
+                        "git-commit",
+                        commits,
+                        state.view == View::Commits,
+                        send(Action::ShowView(View::Commits)),
+                    ))
+                })
                 .child(pull_tab(
                     "tab-files",
                     "Files changed",
@@ -932,17 +976,21 @@ fn conversation(
             .w(px(2.))
             .bg(ink(BORDER_MUTED)),
     );
-    timeline = timeline.child(comment_box(
-        "description",
-        &opener,
-        row.opened_at.max(description.map_or(0, |d| d.at)),
-        "opened this pull request",
-        description
-            .map(|d| d.text().to_string())
-            .filter(|t| !t.trim().is_empty()),
-        true,
-        sessions::chip("chip-opened", row.opened_meta.as_ref(), send),
-    ));
+    let said = !plain(state, row) || description.is_some();
+    timeline = timeline.children(said.then(|| {
+        comment_box(
+            "description",
+            &opener,
+            row.opened_at.max(description.map_or(0, |d| d.at)),
+            "opened this pull request",
+            description
+                .map(|d| d.text().to_string())
+                .filter(|t| !t.trim().is_empty()),
+            true,
+            sessions::chip("chip-opened", row.opened_meta.as_ref(), send),
+            state.piece,
+        )
+    }));
     for (_, item) in &items {
         timeline = match item {
             Item::Note(note) => timeline.child(comment_box(
@@ -956,6 +1004,7 @@ fn conversation(
                 }),
                 note.author == opener,
                 None,
+                state.piece,
             )),
             Item::Commits => timeline.child(commits_item(detail, &opener, filter, send)),
             Item::Thread(comment) => timeline.child(thread_item(
@@ -983,13 +1032,16 @@ fn conversation(
         .mt(px(24.))
         .flex()
         .gap(px(24.))
-        .child(main)
+        // Beside the conversation where there's room, and under it otherwise.
+        .when(state.piece, |d| d.flex_wrap())
+        .child(main.when(state.piece, |d| d.flex_basis(px(540.))))
         .child(sidebar(workbench, state, detail, row, send))
         .into_any_element()
 }
 
 /// A comment in the timeline: avatar, a box with a caret, its header and
 /// its markdown.
+#[allow(clippy::too_many_arguments)]
 fn comment_box(
     id: impl Into<SharedString>,
     author: &str,
@@ -998,6 +1050,7 @@ fn comment_box(
     body: Option<String>,
     by_opener: bool,
     chip: Option<AnyElement>,
+    piece: bool,
 ) -> impl IntoElement {
     let agent = is_agent(author);
     div()
@@ -1032,7 +1085,8 @@ fn comment_box(
                             .child(div().flex_1())
                             .when(agent, |d| d.child(role("agent")))
                             .when(by_opener, |d| d.child(role("Author")))
-                            .child(octicon("kebab-horizontal", FG_MUTED)),
+                            // These do nothing yet, which an app shows no button for.
+                            .when(!piece, |d| d.child(octicon("kebab-horizontal", FG_MUTED))),
                     )
                     .child(
                         div()
@@ -1052,17 +1106,19 @@ fn comment_box(
                                     .child("No description provided.")
                                     .into_any_element(),
                             })
-                            .child(
-                                div()
-                                    .size(px(28.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(ink(BORDER))
-                                    .child(octicon("smiley", FG_MUTED)),
-                            ),
+                            .when(!piece, |d| {
+                                d.child(
+                                    div()
+                                        .size(px(28.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(ink(BORDER))
+                                        .child(octicon("smiley", FG_MUTED)),
+                                )
+                            }),
                     ),
             ),
         )
@@ -1138,9 +1194,10 @@ fn commits_item(detail: &Detail, opener: &str, filter: Option<&str>, send: &Send
         }))
 }
 
-fn is_agent(author: &str) -> bool {
+pub(super) fn is_agent(author: &str) -> bool {
     let lower = author.to_lowercase();
-    !author.contains('@') && (lower.contains("claude") || lower.ends_with("agent") || lower == "codex")
+    !author.contains('@')
+        && (lower.contains("claude") || lower.ends_with("agent") || lower == "codex" || lower == "cheaphand")
 }
 
 /// A thread in the timeline: who reviewed, and the thread on its lines.
@@ -1154,7 +1211,11 @@ fn thread_item(
 ) -> impl IntoElement {
     let id = comment.id;
     let suggested = comment.suggested && comment.verdict.is_none();
-    let verb = if comment.suggested {
+    // On the whole change, which an app may keep as a comment.
+    let whole = comment.path.is_empty();
+    let verb = if whole {
+        "commented"
+    } else if comment.suggested {
         "reviewed their own change"
     } else {
         "reviewed"
@@ -1172,7 +1233,7 @@ fn thread_item(
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(badge("eye", FG_MUTED, CONTROL))
+                .child(badge(if whole { "comment" } else { "eye" }, FG_MUTED, CONTROL))
                 .child(markdown::avatar(&comment.author, 20.))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(comment.author.clone()))
                 .child(
@@ -1186,7 +1247,7 @@ fn thread_item(
         .child(
             div()
                 .pl(px(40.))
-                .child(thread_box(state, detail, comment, composer, field, send, true)),
+                .child(thread_box(state, detail, comment, composer, field, send, !whole)),
         )
 }
 
@@ -1470,7 +1531,7 @@ fn thread_box(
                             })
                             .child(div().flex_1())
                             // The conversation's own header says so there.
-                            .when(comment.resolved && !with_lines, |d| {
+                            .when(comment.resolved && !with_lines && !comment.path.is_empty(), |d| {
                                 d.child(
                                     div()
                                         .id(SharedString::from(format!("resolved-{id}")))
@@ -1649,7 +1710,7 @@ fn merge_box(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> im
                         "Someone answered since you last did. Reply, or Ack to mark them read.".into()
                     },
                 ))
-                .child(check(
+                .children((!state.piece).then(|| check(
                     "check-self-review",
                     waiting == 0,
                     if waiting == 0 {
@@ -1661,14 +1722,35 @@ fn merge_box(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> im
                         )
                     },
                     "Accept the ones the agent should act on; rb pull gives it only those.".into(),
-                ))
+                )))
                 .child(check(
                     "check-viewed",
                     viewed == total,
                     format!("{viewed} of {} viewed", crate::model::plural(total, "file")),
-                    "Viewed is Mark as Seen: the editor stops colouring the file.".into(),
+                    if state.piece {
+                        "Tick a file off in Files changed once you've read it.".into()
+                    } else {
+                        "Viewed is Mark as Seen: the editor stops colouring the file.".into()
+                    },
                 ))
-                .child(
+                .when(state.piece, |d| {
+                    d.child(
+                        div()
+                            .px(px(16.))
+                            .py(px(16.))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .bg(ink(BG_MUTED))
+                            .children(give_button("give-comments", state, row, send))
+                            .child(div().min_w_0().text_color(ink(FG_MUTED)).child(match (row.pending, open) {
+                                (0, 0) => "Comment on any line in Files changed. The agent sees nothing until you send it.".to_string(),
+                                (0, n) => crate::model::plural(n, "open thread"),
+                                _ => "The agent answers each one here.".to_string(),
+                            })),
+                    )
+                })
+                .when(!state.piece, |d| d.child(
                     div()
                         .px(px(16.))
                         .py(px(16.))
@@ -1720,7 +1802,7 @@ fn merge_box(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> im
                                 )
                                 .child(format!("· {}", crate::model::plural(open, "open thread"))),
                         ),
-                ),
+                )),
         )
 }
 
@@ -1844,16 +1926,18 @@ fn pull_composer(
                                     .child(octicon("markdown", FG_MUTED))
                                     .child("Markdown is supported"),
                             )
-                            .child(
-                                button(
-                                    "remove-review",
-                                    "Remove review",
-                                    Some("trash"),
-                                    send(Action::Run(Command::RemoveReview)),
+                            .when(!state.piece, |d| {
+                                d.child(
+                                    button(
+                                        "remove-review",
+                                        "Remove review",
+                                        Some("trash"),
+                                        send(Action::Run(Command::RemoveReview)),
+                                    )
+                                    .text_color(ink(DANGER)),
                                 )
-                                .text_color(ink(DANGER)),
-                            )
-                            .children(manage::foot_buttons(row, send))
+                                .children(manage::foot_buttons(row, send))
+                            })
                             .child(primary(
                                 "comment-button",
                                 "Comment",
@@ -1897,7 +1981,8 @@ fn sidebar(workbench: &Workbench, state: &State, detail: &Detail, row: &ReviewRo
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink(FG_MUTED))
                     .child(div().flex_1().child(title))
-                    .child(octicon("gear", FG_MUTED)),
+                    // There's nothing to set, in a piece.
+                    .when(!state.piece, |d| d.child(octicon("gear", FG_MUTED))),
             )
             .child(body)
     };
@@ -1964,22 +2049,26 @@ fn sidebar(workbench: &Workbench, state: &State, detail: &Detail, row: &ReviewRo
                 .child(octicon("git-branch", FG_MUTED))
                 .child(sel("branch", row.branch.clone().unwrap_or_else(|| "HEAD".into()))),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_color(ink(FG_MUTED))
-                .child(octicon("file-directory-fill", FG_MUTED))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(row.path.clone()),
-                ),
-        );
+        .when(!state.piece || !row.path.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(ink(FG_MUTED))
+                    .child(octicon("file-directory-fill", FG_MUTED))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(row.path.clone()),
+                    ),
+            )
+        });
+    // One that an app shows may have none.
+    let linked = !state.piece || row.link.is_some();
     let link = row
         .link
         .clone()
@@ -2022,11 +2111,15 @@ fn sidebar(workbench: &Workbench, state: &State, detail: &Detail, row: &ReviewRo
         .flex()
         .flex_col()
         .child(section("Reviewers", reviewers.into_any_element()))
-        .children(manage::sidebar_sections(workbench, state, row, send))
-        .child(section("Sessions", sessions::sidebar_box(detail, send)))
-        .child(section("Labels", labels.into_any_element()))
-        .child(section("Development", development.into_any_element()))
-        .child(section("Link", link.into_any_element()))
+        .when(!state.piece, |d| {
+            d.children(manage::sidebar_sections(workbench, state, row, send))
+                .child(section("Sessions", sessions::sidebar_box(detail, send)))
+                .child(section("Labels", labels.into_any_element()))
+        })
+        .when(!plain(state, row), |d| {
+            d.child(section("Development", development.into_any_element()))
+        })
+        .when(linked, |d| d.child(section("Link", link.into_any_element())))
         .child(
             div()
                 .py(px(16.))

@@ -296,6 +296,20 @@ impl Command {
         Command::ToggleUh,
     ];
 
+    /// Whether it means anything in a piece of another app's window.
+    pub fn in_piece(self) -> bool {
+        !matches!(
+            self,
+            Command::SwitchReview
+                | Command::ToggleTerminal
+                | Command::CopyPrompt
+                | Command::CopySelfReview
+                | Command::CopyLink
+                | Command::RemoveReview
+                | Command::ShowPullRequests
+        )
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Command::OpenFile => "Go to File…",
@@ -352,8 +366,9 @@ pub struct Find {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct State {
-    /// The window is a piece of another app's, which has its own title,
-    /// toolbar and Send.
+    /// The window is a piece of another app's: one review, with both looks,
+    /// and without rb web's own bars, lists and terminal. The app sends the
+    /// comments to the agent itself, when asked to.
     pub piece: bool,
     pub reviews: Option<Result<Reviews, String>>,
     /// The review that's open.
@@ -906,6 +921,7 @@ impl State {
                 let mut hits: Vec<(i64, Command)> = Command::ALL
                     .iter()
                     .filter(|c| self.uh_extras || **c != Command::ToggleUh)
+                    .filter(|c| !self.piece || c.in_piece())
                     .filter_map(|c| score(query, c.label()).map(|s| (s, *c)))
                     .collect();
                 hits.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
@@ -1581,6 +1597,7 @@ impl Editor {
                 None => Effect::none(),
             },
             Command::MarkAllSeen => self.reduce(state, Action::MarkSeen(Vec::new(), false)),
+            Command::CopyPrompt if state.piece => self.write(state, Write::Give),
             Command::CopyPrompt => {
                 let Some(review) = state.review.clone() else {
                     return Effect::none();
@@ -2206,7 +2223,13 @@ impl Editor {
                     state.view = view;
                     return self.reduce(state, Action::OpenFile(file));
                 }
-                if view == View::Files && state.view != View::Files {
+                // From the conversation a piece starts at the top, or where it was left.
+                let from = if state.piece {
+                    state.view == View::Editor
+                } else {
+                    state.view != View::Files
+                };
+                if view == View::Files && from {
                     state.at_file = state.shown_path().map(|p| (p.to_string(), None));
                 }
                 if view != View::Files {
@@ -2520,6 +2543,7 @@ impl Editor {
                 };
                 self.write_saying(state, write, String::new())
             }
+            Action::Finish(Some(_)) if state.piece => self.write(state, Write::Finish),
             Action::Finish(event) => {
                 state.finish = event.map(|event| Finish {
                     event,
@@ -2624,6 +2648,7 @@ impl Editor {
                 self.reduce(state, Action::OpenFile(path))
             }
             Action::OpenPullMode(new_tab) => {
+                let new_tab = new_tab && !state.piece;
                 state.overlay = None;
                 state.menu = None;
                 let number = state
@@ -3466,6 +3491,7 @@ impl Editor {
                 composer.sending = true;
                 let write = match composer.reply_to {
                     Some(id) => Write::Reply { id, body },
+                    None if composer.path.is_empty() && state.piece => Write::Remark { body },
                     // On the whole pull request: a note in its conversation.
                     None if composer.path.is_empty() => Write::AddContext {
                         kind: "note".into(),

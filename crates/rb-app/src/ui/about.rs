@@ -59,11 +59,11 @@ pub fn view(state: &State, cx: &mut Context<Workbench>) -> AnyElement {
                         .child(div().text_color(color(MUTED)).child(facts.join(" · "))),
                 )
                 .when(items.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .text_color(color(MUTED))
-                            .child("Nothing is attached yet. `rb context add` attaches a note, link or file."),
-                    )
+                    d.child(div().text_color(color(MUTED)).child(if state.piece {
+                        "It has no description."
+                    } else {
+                        "Nothing is attached yet. `rb context add` attaches a note, link or file."
+                    }))
                 })
                 .children(items.into_iter().map(|item| {
                     let id = item.id;

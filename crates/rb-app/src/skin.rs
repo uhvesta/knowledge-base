@@ -2,8 +2,9 @@
 //! unless an app that draws a piece of it inside its own window gives
 //! others.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Another app's colours, each for one of ours ([`crate::theme`] and
 /// [`crate::ui::primer`] name them), and its fonts. What it leaves out
@@ -16,12 +17,36 @@ pub struct Skin {
 }
 
 thread_local! {
-    static SKIN: RefCell<Skin> = RefCell::new(Skin::default());
+    static SKIN: RefCell<Arc<Skin>> = RefCell::default();
+    static CHANGES: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Draws in these from the next frame on.
 pub fn wear(skin: Skin) {
+    if *worn() != skin {
+        CHANGES.set(CHANGES.get() + 1);
+        put_on(Arc::new(skin));
+    }
+}
+
+fn put_on(skin: Arc<Skin>) {
     SKIN.with(|s| *s.borrow_mut() = skin);
+}
+
+/// The skin of this thread, for work of it that another one does.
+pub(crate) fn worn() -> Arc<Skin> {
+    SKIN.with(|s| s.borrow().clone())
+}
+
+/// How often the skin has changed, for what is kept in its colours.
+pub(crate) fn changes() -> u64 {
+    CHANGES.get()
+}
+
+/// Does `work` in `skin`, on whichever thread.
+pub(crate) fn within<T>(skin: &Arc<Skin>, work: impl FnOnce() -> T) -> T {
+    put_on(skin.clone());
+    work()
 }
 
 /// What `color`, one of ours, is drawn in.

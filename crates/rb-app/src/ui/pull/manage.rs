@@ -12,6 +12,9 @@ use rb_query::Status;
 /// GitHub's state mark: Open, Closed or Archived.
 pub(crate) fn state_badge(row: &ReviewRow) -> impl IntoElement {
     let (text, icon, bg) = match row.status() {
+        // What GitHub says of a pull request, from an app that knows it.
+        _ if row.status == "merged" => ("Merged", "git-merge", DONE),
+        _ if row.status == "draft" => ("Draft", "git-pull-request-draft", NEUTRAL_MUTED),
         Status::Open => ("Open", "git-pull-request", SUCCESS_EMPHASIS),
         Status::Closed => ("Closed", "git-pull-request-closed", 0xDA3633),
         Status::Archived => ("Archived", "archive", NEUTRAL_MUTED),
@@ -27,9 +30,9 @@ pub(crate) fn state_badge(row: &ReviewRow) -> impl IntoElement {
         .gap(px(4.))
         .rounded_full()
         .bg(ink(bg))
-        .text_color(ink(0xFFFFFF))
+        .text_color(ink(ON_COLOR))
         .font_weight(FontWeight::MEDIUM)
-        .child(octicon(icon, 0xFFFFFF))
+        .child(octicon(icon, ON_COLOR))
         .child(text)
 }
 

@@ -8,7 +8,7 @@ pub const SIDEBAR: u32 = 0x181818;
 pub const TITLEBAR: u32 = 0x181818;
 pub const STATUSBAR: u32 = 0x181818;
 /// The strip the tabs sit in, and the panel's title.
-pub const TABS: u32 = 0x2B2B2B;
+pub const TABS: u32 = 0x2B2B2C;
 pub const TAB_ACTIVE: u32 = 0x1F1F1F;
 pub const BORDER: u32 = 0x2B2B2B;
 /// Behind the cards: the title bar, the status bar and the gaps.
@@ -21,6 +21,9 @@ pub const ICON: u32 = 0xCCCCCC;
 pub const ICON_DIM: u32 = 0x868686;
 pub const TEXT: u32 = 0xCCCCCC;
 pub const BRIGHT: u32 = 0xFFFFFF;
+/// On something filled with [`ACCENT`] or a badge's colour. A shade off white,
+/// so that a skin can tell it from [`BRIGHT`].
+pub const ON_ACCENT: u32 = 0xFFFFFC;
 pub const MUTED: u32 = 0x9D9D9D;
 pub const FAINT: u32 = 0x6E7681;
 pub const ACCENT: u32 = 0x0078D4;
@@ -30,6 +33,9 @@ pub const SELECTED: u32 = 0x04395E;
 pub const SELECTED_DIM: u32 = 0x37373D;
 pub const INPUT: u32 = 0x313131;
 pub const WIDGET: u32 = 0x202020;
+/// Two buttons as one, and the one of them that's on.
+pub const SEGMENTS: u32 = 0x2B2B2E;
+pub const SEGMENT_ON: u32 = 0x454546;
 pub const ADDED: u32 = 0x73C991;
 pub const MODIFIED: u32 = 0xE2C08D;
 pub const DELETED: u32 = 0xF14C4C;
@@ -41,7 +47,7 @@ pub const CODE: u32 = 0xD7BA7D;
 pub const CODE_BACK: u32 = 0xFFFFFE;
 /// Behind a block of code in a comment.
 pub const CODE_BLOCK: u32 = 0x181817;
-pub const BUBBLE: u32 = 0x2B2B2B;
+pub const BUBBLE: u32 = 0x2B2B2D;
 pub const BUBBLE_MINE: u32 = 0x0E3A5C;
 
 pub fn color(hex: u32) -> Rgba {

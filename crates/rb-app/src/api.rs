@@ -322,6 +322,15 @@ impl ReviewRow {
         self.kind == "external" || (self.kind.is_empty() && self.pr.is_some() && !self.local)
     }
 
+    /// How many commits it brings, and into what: "3 commits into". One
+    /// whose changes aren't committed has none.
+    pub fn merges(&self, commits: usize) -> String {
+        match commits {
+            0 => "changes into".to_string(),
+            n => format!("{} into", crate::model::plural(n, "commit")),
+        }
+    }
+
     pub fn status(&self) -> rb_query::Status {
         rb_query::Status::from_word(&self.status).unwrap_or_default()
     }
@@ -674,6 +683,16 @@ pub enum Write {
     Close {
         reopen: bool,
     },
+    /// Gives the agent the comments that wait. Only an app that sends them
+    /// itself has this.
+    Give,
+    /// On the whole change, for an app that keeps such a comment as any
+    /// other: with no file and no line.
+    Remark {
+        body: String,
+    },
+    /// Finishes the review in the app's own way.
+    Finish,
     /// Posts its pending comments to GitHub, with a summary and a verdict.
     Post {
         body: String,
@@ -728,6 +747,9 @@ impl Write {
             Write::Tag { add, remove } => ("/api/tag", json!({ "review": review, "add": add, "remove": remove })),
             Write::Kind(kind) => ("/api/kind", json!({ "review": review, "kind": kind })),
             Write::Archive { undo } => ("/api/archive", json!({ "review": review, "undo": undo })),
+            Write::Give => ("/api/give", json!({ "review": review })),
+            Write::Remark { body } => ("/api/remark", json!({ "review": review, "body": body })),
+            Write::Finish => ("/api/finish", json!({ "review": review })),
             Write::Close { reopen } => ("/api/close", json!({ "review": review, "reopen": reopen })),
             Write::Post { body, event } => ("/api/post", json!({ "review": review, "body": body, "event": event })),
             Write::Stack { action } => ("/api/stack", json!({ "review": review, "action": action })),

@@ -92,13 +92,27 @@ fn primary(mac: bool, key: &str) -> &'static str {
     )
 }
 
-/// The keys of a [`Workbench::piece`]: what sends and drops a comment.
+/// The keys of a [`Workbench::piece`]: what sends and drops a comment, and
+/// what the editor's own do in it.
 /// Everything else stays with the app it's in.
 pub fn piece_keys(mac: bool, cx: &mut App) {
+    let p = |key: &str| primary(mac, key);
     cx.bind_keys([
         KeyBinding::new(primary(mac, "enter"), SendComment, Some(COMPOSER)),
         KeyBinding::new("escape", Dismiss, Some(COMPOSER)),
         KeyBinding::new("escape", Dismiss, Some(PIECE)),
+        KeyBinding::new(p("f"), Find, Some(PIECE)),
+        KeyBinding::new(p("p"), ShowFiles, Some(PIECE)),
+        KeyBinding::new(p("shift-o"), ShowFiles, Some(PIECE)),
+        KeyBinding::new(p("\\"), SplitRight, Some(PIECE)),
+        KeyBinding::new("alt-f5", NextChange, Some(PIECE)),
+        KeyBinding::new("escape", Dismiss, Some(QUICK_INPUT)),
+        KeyBinding::new("up", SelectUp, Some(QUICK_INPUT)),
+        KeyBinding::new("down", SelectDown, Some(QUICK_INPUT)),
+        KeyBinding::new("enter", Choose, Some(QUICK_INPUT)),
+        KeyBinding::new("escape", Dismiss, Some(FIND)),
+        KeyBinding::new("enter", FindNext, Some(FIND)),
+        KeyBinding::new("shift-enter", FindPrevious, Some(FIND)),
     ]);
 }
 
@@ -276,6 +290,8 @@ pub struct Workbench {
     files_scrolled: std::rc::Rc<std::cell::Cell<bool>>,
     /// Where the jump's row was last frame, from the top of the page.
     files_pin_top: std::cell::Cell<Option<f32>>,
+    /// How wide this is, where it's a piece of another app's window.
+    width: std::cell::Cell<f32>,
     /// Files changed's filter field.
     file_filter: Entity<InputState>,
     /// The lists' search bar.
@@ -491,6 +507,7 @@ impl Workbench {
             files_jump: Default::default(),
             files_scrolled,
             files_pin_top: Default::default(),
+            width: Default::default(),
             file_filter,
             pulls_search,
             tag_input,
@@ -522,6 +539,7 @@ impl Workbench {
     pub fn piece(
         editor: Editor,
         review: &str,
+        view: View,
         mac: bool,
         spawn: kb_app::Spawner,
         window: &mut Window,
@@ -531,7 +549,7 @@ impl Workbench {
             piece: true,
             uh_extras: false,
             calls_panel: false,
-            view: View::Files,
+            view,
             review: Some(review.into()),
             ..State::new(mac)
         };
@@ -546,7 +564,12 @@ impl Workbench {
     }
 
     pub fn send(&mut self, action: Action, cx: &mut Context<Self>) {
+        // The code comes first where a piece has no room for the files beside it.
+        let alone = matches!(action, Action::OpenPullMode(_) | Action::OpenInEditor(_)) && self.width.get() < 640.;
         self.store.send(action);
+        if alone && self.read(|s| s.piece && s.sidebar) {
+            self.store.send(Action::ToggleSidebar);
+        }
         cx.notify();
     }
 
@@ -1046,35 +1069,32 @@ impl Workbench {
             // `.` on the GitHub view opens the editor in pull request mode,
             // and `>` does in a new tab, as on GitHub. Only while nothing
             // that takes typing has focus, so `.` still types in a field.
-            .when(
-                !state.piece && state.view != View::Editor && state.review.is_some(),
-                |d| {
-                    d.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        let keys = &event.keystroke;
-                        if !this.focus.is_focused(window)
-                            || keys.modifiers.control
-                            || keys.modifiers.platform
-                            || keys.modifiers.alt
-                        {
-                            return;
-                        }
-                        // Shift-J and Shift-K go down and up the review's stack.
-                        if keys.modifiers.shift && matches!(keys.key.as_str(), "j" | "k" | "J" | "K") {
-                            cx.stop_propagation();
-                            let by = if keys.key.eq_ignore_ascii_case("j") { -1 } else { 1 };
-                            this.send(Action::StackMove(by), cx);
-                            return;
-                        }
-                        let new_tab = match (keys.key.as_str(), keys.key_char.as_deref(), keys.modifiers.shift) {
-                            (_, Some(">"), _) | (">", _, _) | (".", _, true) => true,
-                            (".", _, false) | (_, Some("."), _) => false,
-                            _ => return,
-                        };
+            .when(state.view != View::Editor && state.review.is_some(), |d| {
+                d.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    let keys = &event.keystroke;
+                    if !this.focus.is_focused(window)
+                        || keys.modifiers.control
+                        || keys.modifiers.platform
+                        || keys.modifiers.alt
+                    {
+                        return;
+                    }
+                    // Shift-J and Shift-K go down and up the review's stack.
+                    if keys.modifiers.shift && matches!(keys.key.as_str(), "j" | "k" | "J" | "K") {
                         cx.stop_propagation();
-                        this.send(Action::OpenPullMode(new_tab), cx);
-                    }))
-                },
-            )
+                        let by = if keys.key.eq_ignore_ascii_case("j") { -1 } else { 1 };
+                        this.send(Action::StackMove(by), cx);
+                        return;
+                    }
+                    let new_tab = match (keys.key.as_str(), keys.key_char.as_deref(), keys.modifiers.shift) {
+                        (_, Some(">"), _) | (">", _, _) | (".", _, true) => true,
+                        (".", _, false) | (_, Some("."), _) => false,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    this.send(Action::OpenPullMode(new_tab), cx);
+                }))
+            })
             .relative()
             .size_full()
             .flex()
@@ -1085,11 +1105,38 @@ impl Workbench {
             .line_height(relative(1.4))
             .text_color(color(TEXT))
             .children(page)
+            .when(state.piece, |d| d.child(self.measure(cx)))
             .when(state.view == View::Editor, |d| {
                 d.children(pull::session_card(state, cx))
             })
             .when(state.overlay.is_some(), |d| d.child(overlay::view(self, state, cx)))
             .into_any_element()
+    }
+
+    /// Notes how wide a piece is, which its app decides.
+    fn measure(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity().downgrade();
+        gpui_kit::canvas(
+            move |bounds, _, cx| {
+                let width = f32::from(bounds.size.width);
+                let changed = |this: &mut Self, cx: &mut Context<Self>| {
+                    if this.width.replace(width) != width {
+                        cx.notify();
+                    }
+                };
+                me.update(cx, changed).ok();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// Whether the editors of a piece have too little room for the words on
+    /// their bars.
+    fn is_narrow(&self, state: &State) -> bool {
+        let bars = 46. + if state.sidebar { SIDEBAR_WIDTH } else { 0. };
+        state.piece && self.width.get() - bars < 800.
     }
 
     /// The editor: the title bar, the folders, the editors and the status
@@ -1110,7 +1157,12 @@ impl Workbench {
                     .map(|(i, pane)| self.pane(state, i, count, pane, window, cx)),
             );
         vec![
-            self.titlebar(state, cx).into_any_element(),
+            if state.piece {
+                // The app has its own bar over it.
+                div().flex_none().h(px(4.)).into_any_element()
+            } else {
+                self.titlebar(state, cx).into_any_element()
+            },
             // Each part a card, as VS Code's Modern layout: the activity
             // bar and the explorer, the editors, and the terminal.
             div()
@@ -1262,10 +1314,12 @@ impl Workbench {
             .items_center()
             .gap(px(7.))
             .pt(px(3.))
-            .child(
-                item("activity-menu", "Show All Commands", "menu", false)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowCommands, cx))),
-            )
+            .when(!state.piece, |d| {
+                d.child(
+                    item("activity-menu", "Show All Commands", "menu", false)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::ShowCommands, cx))),
+                )
+            })
             .child(
                 item(
                     "activity-explorer",
@@ -1366,8 +1420,11 @@ impl Workbench {
                         crate::model::plural(comments, "open comment")
                     },
                 )
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Run(Command::CopyPrompt), cx))),
+                .when(!state.piece, |d| {
+                    d.cursor_pointer().on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Run(Command::CopyPrompt), cx)),
+                    )
+                }),
             )
             .when(state.view == View::Editor && state.uh_extras, |d| {
                 let on = state.uh_on();

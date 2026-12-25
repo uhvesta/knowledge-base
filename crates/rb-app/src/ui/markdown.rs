@@ -130,7 +130,7 @@ fn runs(spans: &[Span]) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)
 
 /// A first letter on a coloured circle, for whoever wrote a message.
 pub fn avatar(name: &str, size: f32) -> Div {
-    let hues = [0x3794FF, 0xB180D7, 0x89D185, 0xE5A84B, 0xF14C4C, 0x4EC9B0];
+    let hues = [0x3794FF, 0xB180D7, 0x89D185, 0xE5A84B, 0xF14C4D, 0x4EC9B1];
     let hash = name
         .bytes()
         .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));

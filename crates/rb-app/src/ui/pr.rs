@@ -117,6 +117,8 @@ fn summary(state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
     let base = row.map(|r| r.base.clone()).unwrap_or_default();
     let sessions: Vec<String> = detail.map_or_else(Vec::new, |d| d.sessions.iter().map(|s| s.id.clone()).collect());
     let me = cx.entity().downgrade();
+    // Changes that an app shows and that nobody asks to merge.
+    let plain = state.piece && base.is_empty();
     div()
         .flex_none()
         .px(px(14.))
@@ -129,7 +131,7 @@ fn summary(state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(
+                .children((!plain).then(|| {
                     div()
                         .flex_none()
                         .flex()
@@ -138,12 +140,17 @@ fn summary(state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
                         .px(px(8.))
                         .rounded_full()
                         .bg(color(0x238636))
-                        .text_color(color(BRIGHT))
+                        .text_color(color(ON_ACCENT))
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(icons::glyph("git-pull-request", BRIGHT).size(px(12.)))
-                        .child("Open"),
-                )
+                        .child(icons::glyph("git-pull-request", ON_ACCENT).size(px(12.)))
+                        .child(match row.filter(|_| state.piece).map(|r| r.status.as_str()) {
+                            Some("merged") => "Merged",
+                            Some("closed") => "Closed",
+                            Some("draft") => "Draft",
+                            _ => "Open",
+                        })
+                }))
                 .child(
                     div()
                         .id("pull-title")
@@ -158,17 +165,17 @@ fn summary(state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
                         .child(title),
                 ),
         )
-        .child(
+        .children((!plain).then(|| {
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(4.))
                 .text_size(px(11.))
                 .text_color(color(MUTED))
-                .child(format!(
-                    "{commits} {} into",
-                    if commits == 1 { "commit" } else { "commits" }
-                ))
+                .child(match row {
+                    Some(row) if state.piece => row.merges(commits),
+                    _ => format!("{commits} {} into", if commits == 1 { "commit" } else { "commits" }),
+                })
                 .child(
                     div()
                         .font_family(crate::skin::mono())
@@ -182,8 +189,8 @@ fn summary(state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
                             .text_color(color(LINK))
                             .child(branch),
                     )
-                }),
-        )
+                })
+        }))
         .when(!sessions.is_empty(), |d| {
             d.child(
                 div().flex().flex_wrap().gap(px(6.)).pt(px(2.)).children(
@@ -482,12 +489,22 @@ fn viewed_box(path: &str, seen: bool, me: WeakEntity<Workbench>) -> impl IntoEle
             let action = Action::MarkSeen(vec![path.clone()], seen);
             me.update(cx, |this, cx| this.send(action, cx)).ok();
         })
-        .when(seen, |d| d.child(icons::glyph("check", BRIGHT).size(px(12.))))
+        .when(seen, |d| d.child(icons::glyph("check", ON_ACCENT).size(px(12.))))
 }
 
 /// The two ways out at the bottom: back to the pull request as GitHub
 /// shows it, and the comments copied as a prompt for the agent.
 fn footer(state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
+    let waits = state
+        .review
+        .as_deref()
+        .and_then(|n| state.review_row(n))
+        .map_or(0, |r| r.pending);
+    let give = match (state.piece, waits) {
+        (false, _) => Some("Copy for agent".to_string()),
+        (true, 0) => None,
+        (true, n) => Some(format!("Send {}", crate::model::plural(n, "comment"))),
+    };
     let commits = state.detail().map_or(0, |d| d.commits.len());
     div()
         .flex_none()
@@ -545,20 +562,20 @@ fn footer(state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
                         .gap(px(6.))
                         .rounded(px(3.))
                         .bg(color(ACCENT))
-                        .text_color(color(BRIGHT))
+                        .text_color(color(ON_ACCENT))
                         .text_size(px(12.))
                         .cursor_pointer()
                         .hover(|s| s.bg(color(0x026EC1)))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::BackToFiles, cx)))
-                        .child(icons::glyph("git-pull-request", BRIGHT).size(px(13.)))
+                        .child(icons::glyph("git-pull-request", ON_ACCENT).size(px(13.)))
                         .child("Back to the GitHub view"),
                 )
-                .child(
+                .children(give.map(|give| {
                     div()
                         .id("pull-copy")
                         .test_support()
                         .role(Role::Button)
-                        .aria_label("Copy for agent")
+                        .aria_label(give.clone())
                         .h(px(26.))
                         .px(px(10.))
                         .flex()
@@ -574,8 +591,8 @@ fn footer(state: &State, cx: &mut Context<Workbench>) -> impl IntoElement {
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.send(Action::Run(Command::CopyPrompt), cx)),
                         )
-                        .child("Copy for agent"),
-                ),
+                        .child(give)
+                })),
         )
 }
 
