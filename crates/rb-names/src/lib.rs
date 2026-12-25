@@ -8,10 +8,16 @@
 //! the files. Where it can't tell, it says so rather than pick something with
 //! the same name.
 
+mod go;
+mod locate;
 pub mod model;
+mod others;
 mod outside;
+mod python;
+mod read;
 mod resolve;
 mod rust;
+mod web;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -27,11 +33,18 @@ const LARGEST: usize = 2 << 20;
 
 /// Whether files of this name are read.
 pub fn reads(path: &str) -> bool {
-    path.ends_with(".rs")
+    Lang::of(path).is_some()
+}
+
+/// Whether a file is worth giving to [`Index::new`]: one that's read, or one
+/// that says where the files of a language are, as `Cargo.toml` does.
+pub fn wants(path: &str) -> bool {
+    reads(path) || locate::is_manifest(path)
 }
 
 struct File {
     path: String,
+    lang: Lang,
     facts: Facts,
     /// The crate's first file.
     root: u32,
@@ -55,6 +68,7 @@ pub struct Index {
     outside: HashMap<String, Vec<(u32, u32)>>,
     /// Those of every type.
     blanket: Vec<(u32, u32)>,
+    places: locate::Places,
 }
 
 /// A definition, as a page shows it.
@@ -85,7 +99,7 @@ impl Index {
         let mut manifests: Vec<(String, String)> = Vec::new();
         let mut sources: Vec<(String, String)> = Vec::new();
         for (path, text) in files {
-            if path == "Cargo.toml" || path.ends_with("/Cargo.toml") {
+            if locate::is_manifest(&path) {
                 manifests.push((path, text));
             } else if reads(&path) && text.len() <= LARGEST {
                 sources.push((path, text));
@@ -98,6 +112,7 @@ impl Index {
             .zip(read)
             .enumerate()
             .map(|(i, ((path, _), facts))| File {
+                lang: Lang::of(&path).unwrap_or(Lang::Rust),
                 path,
                 facts,
                 root: i as u32,
@@ -110,7 +125,9 @@ impl Index {
             .enumerate()
             .map(|(i, f)| (f.path.clone(), i as u32))
             .collect();
+        let places = locate::Places::new(&manifests, files.iter().map(|f| f.path.as_str()));
         let mut index = Index {
+            places,
             files,
             by_path,
             crates: HashMap::new(),
@@ -124,6 +141,29 @@ impl Index {
         index.packages(&manifests);
         index.gather();
         index
+    }
+
+    /// The file an import in `file` means.
+    fn locate(&self, file: u32, spec: &str) -> Option<u32> {
+        let from = &self.files[file as usize].path;
+        self.places.find(&self.by_path, from, spec)
+    }
+
+    /// The other files that share this one's names, as a Go package's do.
+    fn beside(&self, file: u32) -> impl Iterator<Item = u32> {
+        let this = &self.files[file as usize];
+        let all = (this.lang == Lang::Go)
+            .then(|| self.places.folders.get(locate::folder(&this.path)))
+            .flatten();
+        let package = |f: u32| {
+            let facts = &self.files[f as usize].facts;
+            facts.package.map(|p| facts.str(p))
+        };
+        let own = package(file);
+        all.into_iter()
+            .flatten()
+            .copied()
+            .filter(move |&f| f != file && package(f) == own)
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &str> {
@@ -255,7 +295,7 @@ impl Index {
     fn packages(&mut self, manifests: &[(String, String)]) {
         let mut libraries: HashMap<String, u32> = HashMap::new();
         let mut renames: Vec<(String, String)> = Vec::new();
-        for (path, text) in manifests {
+        for (path, text) in manifests.iter().filter(|(p, _)| p.ends_with("Cargo.toml")) {
             let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
                 continue;
             };
@@ -300,7 +340,11 @@ impl Index {
                     macros.entry(facts.str(d.name).into()).or_default().push(gd(def as u32));
                 }
             }
-            let of_types = facts.types.iter().filter(|t| t.of == NONE).map(|t| &t.members);
+            let of_types = facts
+                .types
+                .iter()
+                .filter(|t| t.of == NONE)
+                .flat_map(|t| [&t.members, &t.given]);
             let of_impls = facts.impls.iter().filter(|i| i.of_trait == NONE).map(|i| &i.members);
             for (&name, defs) in of_types.chain(of_impls).flatten() {
                 for &def in defs {
@@ -364,7 +408,15 @@ fn clean(path: &str) -> String {
 
 /// Reads every file, several at a time.
 fn read_all(sources: &[(String, String)]) -> Vec<Facts> {
-    several(sources.len(), |i| rust::read(&sources[i].1))
+    several(sources.len(), |i| {
+        let (path, text) = &sources[i];
+        match Lang::of(path) {
+            Some(Lang::Web) => web::read(path, text),
+            Some(Lang::Python) => python::read(text),
+            Some(Lang::Go) => go::read(text),
+            _ => rust::read(text),
+        }
+    })
 }
 
 /// Does something for each number up to `count`, on several threads with room

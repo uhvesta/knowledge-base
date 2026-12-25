@@ -30,7 +30,10 @@ pub fn is_pointer(name: &str) -> bool {
 }
 
 pub fn is_map(name: &str) -> bool {
-    matches!(name, "HashMap" | "BTreeMap" | "IndexMap" | "FxHashMap" | "Map")
+    matches!(
+        name,
+        "HashMap" | "BTreeMap" | "IndexMap" | "FxHashMap" | "Map" | "Record"
+    )
 }
 
 /// A type's name, which starts with a capital, or a built-in one.

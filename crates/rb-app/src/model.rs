@@ -456,7 +456,7 @@ pub struct State {
     pub pending_def: Option<(Word, bool)>,
     /// The view it was asked in. It's dropped when you've left that.
     pub pending_view: View,
-    /// The line a go to definition or Back landed on in Files changed, marked
+    /// The line a go to definition or Back landed on, marked
     /// until you go on: its file, side and number.
     pub landed: Option<(String, Side, u32)>,
     /// Where the names in the review's files are defined.
@@ -1890,6 +1890,7 @@ impl Editor {
         state.at_base = false;
         state.jumps += 1;
         state.goto = Some((path.clone(), line, state.jumps));
+        state.landed = Some((path.clone(), Side::Head, line));
         self.open(state, Tab::File(path))
     }
 

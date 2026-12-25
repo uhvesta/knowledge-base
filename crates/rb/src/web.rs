@@ -1436,7 +1436,7 @@ fn named(shared: &Shared, review: &Review, base: bool) -> Result<(Snapshot, Arc<
         return Ok((snapshot, names));
     }
     let changed: HashMap<&str, Kind> = snapshot.changes.iter().map(|c| (c.path.as_str(), c.status)).collect();
-    let wanted = |path: &str| crate::names::reads(path) || path == "Cargo.toml" || path.ends_with("/Cargo.toml");
+    let wanted = |path: &str| crate::names::wants(path);
     let mut sources: Vec<crate::names::Source> = snapshot
         .tree
         .iter()

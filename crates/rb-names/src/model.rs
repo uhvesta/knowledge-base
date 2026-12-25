@@ -14,6 +14,30 @@ pub type TypeId = u32;
 
 pub const NONE: u32 = u32::MAX;
 
+/// A language, with the ones that share files' names and imports as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Lang {
+    Rust,
+    /// TypeScript and JavaScript.
+    Web,
+    Python,
+    Go,
+}
+
+impl Lang {
+    pub fn of(path: &str) -> Option<Lang> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let (_, ext) = name.rsplit_once('.')?;
+        match ext {
+            "rs" => Some(Lang::Rust),
+            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => Some(Lang::Web),
+            "py" | "pyi" => Some(Lang::Python),
+            "go" => Some(Lang::Go),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Function,
@@ -103,9 +127,13 @@ pub struct Func {
     /// Without `self`.
     pub params: Vec<TyId>,
     pub ret: TyId,
+    /// The parameters themselves, where a call can give one by name.
+    pub names: Vec<DefId>,
     pub generics: Vec<Sym>,
     /// Python and TypeScript often leave a return type out: what it returns.
     pub returns: Vec<ExprId>,
+    /// `get x()`, `@property`: read without a call.
+    pub getter: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +141,9 @@ pub struct TypeDecl {
     pub def: DefId,
     pub generics: Vec<Sym>,
     pub members: HashMap<Sym, Vec<DefId>>,
+    /// Fields only ever given a value: `this.x = 1`, `self.x = 1`. One it
+    /// extends may declare them.
+    pub given: HashMap<Sym, Vec<DefId>>,
     /// What it extends or, for a trait, asks for.
     pub bases: Vec<TyId>,
     /// `type A = B`, and Go's `type A B`.
@@ -175,6 +206,12 @@ pub enum Expr {
     /// `Self`, and `self`.
     SelfType,
     SelfValue,
+    /// `super`: what the class around it extends.
+    Super,
+    /// The module an import names, as it's written: `./sync`, `a.b`.
+    File(Sym),
+    /// `await x`: what a promise is of.
+    Await(ExprId),
     Call {
         of: ExprId,
         args: Vec<ExprId>,
@@ -214,6 +251,11 @@ pub enum Expr {
         of: ExprId,
         at: u32,
     },
+    /// What a function takes as its parameter `at`.
+    Taken {
+        of: ExprId,
+        at: u32,
+    },
     /// What a pattern takes out of `of`: `Some(x)`, `Shape::Square(side)`.
     Payload {
         path: ExprId,
@@ -230,6 +272,12 @@ pub enum Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TyExpr {
     Unknown,
+    /// One with no name of its own: `{ id: string }`.
+    Own(DefId),
+    /// One of the language's own, by the name the resolver knows it by.
+    Named(Sym, Vec<TyId>),
+    /// Of a value: `typeof api`.
+    Of(ExprId),
     Path {
         path: ExprId,
         args: Vec<TyId>,
@@ -269,6 +317,18 @@ pub enum Use {
         path: ExprId,
         name: Sym,
     },
+    /// `find(name=1)`: a parameter of what's called, or a class's field.
+    Argument {
+        of: ExprId,
+        name: Sym,
+    },
+    /// The same of a value, `{ name }` or `{ name: 1 }`: what `path` has by
+    /// that name, or else the definition it is itself.
+    Key {
+        path: ExprId,
+        name: Sym,
+        own: DefId,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -305,6 +365,10 @@ pub struct Facts {
     pub written: Vec<Written>,
     /// `mod x;`, and the names of the inline modules it's in.
     pub files: Vec<(DefId, Vec<String>, Option<String>)>,
+    /// Go's `package`: the files of a folder with the same one share names.
+    pub package: Option<Sym>,
+    /// `module.exports = …`: what `require` of the file gives.
+    pub exports: Option<ExprId>,
     /// Where each line starts.
     pub lines: Vec<u32>,
 }

@@ -6524,9 +6524,13 @@ dependencies = [
 name = "review-names"
 version = "0.2.1"
 dependencies = [
+ "serde_json",
  "toml_edit 0.25.21+spec-1.1.0",
  "tree-sitter",
+ "tree-sitter-go",
+ "tree-sitter-python",
  "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]

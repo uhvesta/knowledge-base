@@ -300,6 +300,9 @@ pub struct Workbench {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The lines shown above one a go to definition went to.
+const ABOVE: u32 = 6;
+
 impl Workbench {
     pub fn new(
         editor: Editor,
@@ -844,8 +847,12 @@ impl Workbench {
             return;
         };
         self.went = jump;
-        let position = DiffLinePosition::new(path, side, line as usize);
-        shown.state.update(cx, |s, cx| s.scroll_to_line(position, cx));
+        let at = |line: u32| DiffLinePosition::new(path.clone(), side, line as usize);
+        shown.state.update(cx, |s, cx| {
+            s.scroll_to_line(at(line), cx);
+            // With what's above it in sight, as an editor shows it.
+            s.scroll_to_line(at(line.saturating_sub(ABOVE).max(1)), cx);
+        });
     }
 
     /// The pointer moved over the editor's text: a name defined in the

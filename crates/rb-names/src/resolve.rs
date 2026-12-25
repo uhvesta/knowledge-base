@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::model::*;
-use crate::{Index, outside};
+use crate::{Index, others, outside};
 
 /// A definition, by its file and its place there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -188,6 +188,47 @@ impl<'a> Resolver<'a> {
             Use::Type(expr) => (expr, Space::Type),
             Use::Macro(expr) => (expr, Space::Macro),
             Use::Either(expr) => (expr, Space::Any),
+            Use::Argument { of, name } => {
+                let name = self.facts(file).str(name);
+                let of_func = |d: Gd| {
+                    let Bind::Func(at) = self.def(d).bind else { return None };
+                    let facts = self.facts(d.file);
+                    let mut names = facts.fns[at as usize].names.iter();
+                    let def = *names.find(|&&n| facts.str(facts.defs[n as usize].name) == name)?;
+                    Some(Gd { file: d.file, def })
+                };
+                let known = match self.eval(file, of, Space::Value) {
+                    Val::Func(d, _) => of_func(d),
+                    Val::Type(ty) => {
+                        let made = self.member(&ty, "__init__").and_then(|(d, _)| of_func(d));
+                        made.or_else(|| self.member(&ty, name).map(|(d, _)| d))
+                    }
+                    Val::Outside(..) => {
+                        return Answer {
+                            outside: true,
+                            ..Answer::default()
+                        };
+                    }
+                    _ => None,
+                };
+                return known.map_or_else(Answer::default, one);
+            }
+            Use::Key { path, name, own } => {
+                let of = self.type_of(file, path);
+                let name = self.facts(file).str(name);
+                if let Some(answer) = self.among(&of, name) {
+                    return answer;
+                }
+                return match self.member(&of, name) {
+                    Some((d, _)) => one(d),
+                    None if own != NONE => one(Gd { file, def: own }),
+                    None if self.is_outside(&of) => Answer {
+                        outside: true,
+                        ..Answer::default()
+                    },
+                    None => Answer::default(),
+                };
+            }
             Use::Field { path, name } => {
                 let name = self.facts(file).str(name);
                 let of = match self.eval(file, path, Space::Type) {
@@ -203,7 +244,7 @@ impl<'a> Resolver<'a> {
                 };
                 return match of {
                     Some((d, _)) => one(d),
-                    None => self.guess(name, true),
+                    None => self.guess(file, name, true),
                 };
             }
         };
@@ -219,8 +260,18 @@ impl<'a> Resolver<'a> {
                 found = again;
             }
         }
+        if matches!(found, Found::Def(..))
+            && let Expr::Member { of, name, .. } = self.facts(file).exprs[expr as usize]
+            && let Val::Of(of) = self.eval(file, of, Space::Value)
+            && let Some(answer) = self.among(&of, self.facts(file).str(name))
+        {
+            return answer;
+        }
         match found {
-            Found::Def(d, _) => one(d),
+            Found::Def(d, _) => Answer {
+                to: self.builds(d),
+                ..Answer::default()
+            },
             Found::Module(file, scope) => one(self.module_def(file, scope).unwrap_or(Gd { file, def: NONE })),
             Found::Outside(..) => Answer {
                 outside: true,
@@ -229,11 +280,30 @@ impl<'a> Resolver<'a> {
             Found::Unknown => {
                 let facts = self.facts(file);
                 match &facts.exprs[expr as usize] {
-                    Expr::Member { name, path: false, .. } => self.guess(facts.str(*name), false),
+                    Expr::Member { name, path: false, .. } => self.guess(file, facts.str(*name), false),
                     _ => Answer::default(),
                 }
             }
         }
+    }
+
+    /// A Go name can be defined once for each system it's built for, in files
+    /// of their own: `open_unix.go`, `open_windows.go`.
+    fn builds(&self, d: Gd) -> Vec<Gd> {
+        let def = self.def(d);
+        let mut all = vec![d];
+        if self.lang(d.file) == Lang::Go && def.scope == 0 && self.facts(d.file).by_name.contains_key(&(0, def.name)) {
+            let name = self.facts(d.file).str(def.name);
+            for file in self.index.beside(d.file) {
+                let Some(sym) = self.facts(file).known(name) else {
+                    continue;
+                };
+                if let Found::Def(other, _) = self.own(file, sym, Space::Any) {
+                    all.push(other);
+                }
+            }
+        }
+        all
     }
 
     /// The `mod x` a module is declared by.
@@ -247,20 +317,28 @@ impl<'a> Resolver<'a> {
     }
 
     /// The few members with this name, when the type it's of isn't known.
-    fn guess(&self, name: &str, field: bool) -> Answer {
-        let all = self.index.members.get(name).map(Vec::as_slice).unwrap_or_default();
+    fn guess(&self, file: u32, name: &str, field: bool) -> Answer {
+        let lang = self.lang(file);
+        let mut all = self.index.members.get(name).cloned().unwrap_or_default();
+        all.retain(|d| self.lang(d.file) == lang);
+        if lang != Lang::Rust && !all.is_empty() {
+            // `{ left, right }` isn't a type anyone would look for.
+            all.retain(|&d| !self.is_loose(d));
+            if all.is_empty() {
+                return Answer::default();
+            }
+        }
         if all.is_empty() {
             return Answer {
                 outside: true,
                 ..Answer::default()
             };
         }
-        if !field && outside::is_common(name) {
+        if !field && (outside::is_common(name) || lang != Lang::Rust && others::is_common(name)) {
             return Answer::default();
         }
         let to: Vec<Gd> = all
-            .iter()
-            .copied()
+            .into_iter()
             .filter(|&d| !field || self.def(d).kind == Kind::Field)
             .collect();
         let few = (1..=FEW).contains(&to.len());
@@ -268,6 +346,40 @@ impl<'a> Resolver<'a> {
             to: if few { to } else { Vec::new() },
             guess: few,
             outside: false,
+        }
+    }
+
+    /// A member of a union: each part has its own, `check.message` of
+    /// `Min | Max`.
+    fn among(&self, ty: &Ty, name: &str) -> Option<Answer> {
+        let Ty::Bounds(all) = ty else { return None };
+        let mut to: Vec<Gd> = Vec::new();
+        for part in all.iter() {
+            if let Some((d, _)) = self.member(part, name)
+                && !to.contains(&d)
+            {
+                to.push(d);
+            }
+        }
+        (to.len() > 1).then(|| Answer {
+            to,
+            ..Answer::default()
+        })
+    }
+
+    fn is_nameless(&self, d: Gd) -> bool {
+        self.facts(d.file).str(self.def(d).name).is_empty()
+    }
+
+    /// Whether a member is only a value's own: `{ left: 1 }`.
+    fn is_loose(&self, d: Gd) -> bool {
+        let facts = self.facts(d.file);
+        match facts.scopes[self.def(d).scope as usize].kind {
+            ScopeKind::Class(id) => self.is_nameless(Gd {
+                file: d.file,
+                def: facts.types[id as usize].def,
+            }),
+            _ => false,
         }
     }
 
@@ -298,11 +410,31 @@ impl<'a> Resolver<'a> {
                 Found::Module(module.0, module.1)
             }
             Expr::With { of, .. } => self.find(file, *of, space),
+            Expr::File(spec) => match self.index.locate(file, facts.str(*spec)) {
+                // `module.exports = Cursor`: the class, not its file.
+                Some(file) => match self.facts(file).exports.map(|e| self.find(file, e, Space::Value)) {
+                    Some(Found::Def(d, env)) if matches!(self.def(d).kind, Kind::Class | Kind::Function) => {
+                        Found::Def(d, env)
+                    }
+                    Some(_) => match self.facts(file).exports.map(|e| self.type_of(file, e)) {
+                        // `module.exports = class Cursor {}`.
+                        Some(Ty::Def { d, .. }) if self.def(d).kind == Kind::Class && !self.is_nameless(d) => {
+                            Found::Def(d, self.none.clone())
+                        }
+                        _ => Found::Module(file, 0),
+                    },
+                    None => Found::Module(file, 0),
+                },
+                None => Found::Outside(facts.str(*spec).into(), None),
+            },
             Expr::Member { of, name, path, called } => {
                 let base = self.eval(file, *of, if *path { Space::Type } else { Space::Value });
                 let name = facts.str(*name);
                 match base {
-                    Val::Module(file, scope) => self.in_module((file, scope), name, space),
+                    Val::Module(of, scope) => match self.in_module((of, scope), name, space) {
+                        Found::Unknown => self.beyond(of, name),
+                        found => found,
+                    },
                     Val::Outside(of, _) => Found::Outside(name.into(), Some(Ty::out(&of, Vec::new()))),
                     Val::Type(ty) | Val::Of(ty) => match self.member_as(&ty, name, *called && !path) {
                         Some((d, env)) => Found::Def(d, env),
@@ -321,6 +453,36 @@ impl<'a> Resolver<'a> {
             }
             _ => Found::Unknown,
         }
+    }
+
+    fn lang(&self, file: u32) -> Lang {
+        self.index.files[file as usize].lang
+    }
+
+    /// What a module has that isn't a name in it: a Python package its
+    /// modules, and a JavaScript file, itself for who asks for its default.
+    fn beyond(&self, module: u32, name: &str) -> Found {
+        let found = match self.lang(module) {
+            Lang::Python => {
+                let path = &self.index.files[module as usize].path;
+                (path.ends_with("/__init__.py") || path.ends_with("/__init__.pyi"))
+                    .then(|| self.index.locate(module, &format!(".{name}")))
+                    .flatten()
+            }
+            Lang::Web if name == "default" => Some(module),
+            Lang::Web => {
+                // `module.exports = { name() {} }`.
+                let Some(exports) = self.facts(module).exports else {
+                    return Found::Unknown;
+                };
+                return match self.member(&self.type_of(module, exports), name) {
+                    Some((d, env)) => Found::Def(d, env),
+                    None => Found::Unknown,
+                };
+            }
+            _ => None,
+        };
+        found.map_or(Found::Unknown, |file| Found::Module(file, 0))
     }
 
     /// Whether what a type doesn't have here, it may have outside.
@@ -357,7 +519,7 @@ impl<'a> Resolver<'a> {
         let mut scope = at.scope;
         loop {
             let this = &facts.scopes[scope as usize];
-            let shut = matches!(this.kind, ScopeKind::Class(_)) && scope != at.scope;
+            let shut = matches!(this.kind, ScopeKind::Class(_)) && scope != at.scope && self.lang(file) == Lang::Python;
             if !shut {
                 match self.in_scope(file, scope, name, space, at.byte) {
                     Found::Unknown => {}
@@ -368,6 +530,27 @@ impl<'a> Resolver<'a> {
                 break;
             }
             scope = this.parent;
+        }
+        if self.lang(file) != Lang::Rust {
+            for other in self.index.beside(file) {
+                if let Some(sym) = self.facts(other).known(text)
+                    && let found @ (Found::Def(..) | Found::Module(..)) = self.own(other, sym, space)
+                {
+                    return found;
+                }
+            }
+            if self.lang(file) == Lang::Go {
+                // A package isn't always called what its folder is.
+                for import in &facts.imports {
+                    if let Found::Module(package, _) = self.find(file, import.path, Space::Any)
+                        && let of = self.facts(package)
+                        && of.package.is_some_and(|p| of.str(p) == text)
+                    {
+                        return Found::Module(package, 0);
+                    }
+                }
+            }
+            return Found::Outside(text.into(), None);
         }
         if space != Space::Macro
             && space != Space::Value
@@ -389,8 +572,21 @@ impl<'a> Resolver<'a> {
         Found::Outside(text.into(), None)
     }
 
+    /// A name a Go file gives the others of its package: not its imports.
+    fn own(&self, file: u32, name: Sym, space: Space) -> Found {
+        let facts = self.facts(file);
+        let all = facts.by_name.get(&(0, name)).map(Vec::as_slice).unwrap_or_default();
+        let own = |&&d: &&DefId| !matches!(facts.defs[d as usize].bind, Bind::Import(_));
+        all.iter()
+            .filter(own)
+            .find(|&&d| space.holds(facts.defs[d as usize].kind))
+            .or_else(|| all.iter().find(own))
+            .map_or(Found::Unknown, |&def| Found::Def(Gd { file, def }, self.none.clone()))
+    }
+
     fn in_scope(&self, file: u32, scope: ScopeId, name: Sym, space: Space, byte: u32) -> Found {
         let facts = self.facts(file);
+        let rust = self.lang(file) == Lang::Rust;
         let mut outside = None;
         if let Some(all) = facts.by_name.get(&(scope, name)) {
             // The one last bound above, as `let x = x + 1;` rebinds.
@@ -400,7 +596,11 @@ impl<'a> Resolver<'a> {
                 .filter(|&d| facts.defs[d as usize].from <= byte)
                 .collect();
             all.sort_by_key(|&d| std::cmp::Reverse(facts.defs[d as usize].from));
-            for d in all {
+            if all.is_empty() && self.lang(file) == Lang::Python {
+                // A loop's next time round, or a function called later.
+                all.extend(facts.by_name.get(&(scope, name)).into_iter().flatten());
+            }
+            for &d in &all {
                 let def = &facts.defs[d as usize];
                 if let Bind::Import(at) = def.bind {
                     match self.imported(file, at, space) {
@@ -411,6 +611,15 @@ impl<'a> Resolver<'a> {
                 } else if space.holds(def.kind) {
                     return Found::Def(Gd { file, def: d }, self.none.clone());
                 }
+            }
+            // Only Rust, and TypeScript for the few names that are both,
+            // tells a type's name from a value's.
+            if !rust
+                && let Some(&def) = all
+                    .iter()
+                    .find(|&&d| !matches!(facts.defs[d as usize].bind, Bind::Import(_)))
+            {
+                return Found::Def(Gd { file, def }, self.none.clone());
             }
         }
         for &(at, import) in facts.globs.iter().filter(|(s, _)| *s == scope) {
@@ -436,6 +645,7 @@ impl<'a> Resolver<'a> {
     fn imported(&self, file: u32, at: u32, space: Space) -> Found {
         let path = self.facts(file).imports[at as usize].path;
         self.deeper(Found::Unknown, || match &self.facts(file).exprs[path as usize] {
+            _ if self.lang(file) != Lang::Rust => self.find(file, path, space),
             // `use serde::Serialize`: `serde` isn't looked for among what
             // this very line brings in.
             Expr::Name(name) => {
@@ -451,11 +661,19 @@ impl<'a> Resolver<'a> {
 
     fn in_module(&self, module: (u32, ScopeId), name: &str, space: Space) -> Found {
         self.deeper(Found::Unknown, || {
-            let Some(sym) = self.facts(module.0).known(name) else {
+            let found = match self.facts(module.0).known(name) {
+                Some(sym) => self.in_scope(module.0, module.1, sym, space, u32::MAX),
                 // Not even written there: only what it shares can have it.
-                return self.shared(module, name, space);
+                None => self.shared(module, name, space),
             };
-            self.in_scope(module.0, module.1, sym, space, u32::MAX)
+            if !matches!(found, Found::Unknown) || module.1 != 0 {
+                return found;
+            }
+            self.index
+                .beside(module.0)
+                .filter_map(|f| Some(self.own(f, self.facts(f).known(name)?, space)))
+                .find(|f| !matches!(f, Found::Unknown))
+                .unwrap_or(Found::Unknown)
         })
     }
 
@@ -540,6 +758,9 @@ impl<'a> Resolver<'a> {
                     if let Some(found) = self.member(&self.ty(d.file, base, &env), name) {
                         return Some(found);
                     }
+                }
+                if let Some(&def) = facts.known(name).and_then(|n| decl.given.get(&n)?.first()) {
+                    return Some((Gd { file: d.file, def }, env));
                 }
                 self.derefs(impls, ty, args, name)
             }
@@ -686,6 +907,15 @@ impl<'a> Resolver<'a> {
         let all = |tys: &[TyId]| tys.iter().map(|&t| self.ty(file, t, env)).collect::<Vec<Ty>>();
         match facts.tys.get(ty as usize) {
             None | Some(TyExpr::Unknown) => Ty::Unknown,
+            Some(&TyExpr::Own(def)) => Ty::Def {
+                d: Gd { file, def },
+                args: Rc::new([]),
+            },
+            Some(TyExpr::Named(name, args)) => Ty::Out {
+                name: facts.str(*name).into(),
+                args: all(args).into(),
+            },
+            Some(&TyExpr::Of(expr)) => self.type_of(file, expr),
             Some(TyExpr::Path { path, args }) => {
                 let what = &facts.exprs[*path as usize];
                 if let Expr::Name(name) = what
@@ -832,7 +1062,7 @@ impl<'a> Resolver<'a> {
         let scope = facts.places[expr as usize].scope;
         match what {
             Expr::Unknown => Val::Unknown,
-            Expr::Name(_) | Expr::Member { .. } | Expr::Crate | Expr::Up(_) => {
+            Expr::Name(_) | Expr::Member { .. } | Expr::Crate | Expr::Up(_) | Expr::File(_) => {
                 let found = match self.find(file, expr, space) {
                     Found::Unknown | Found::Outside(..) if space == Space::Value => {
                         match self.find(file, expr, Space::Type) {
@@ -846,6 +1076,11 @@ impl<'a> Resolver<'a> {
                     Found::Def(d, env) => self.of_def(d, &env),
                     Found::Module(file, scope) => Val::Module(file, scope),
                     Found::Outside(name, of) => {
+                        if let Some(Ty::Out { name: map, args }) = &of
+                            && &**map == "Record"
+                        {
+                            return Val::Of(args.get(1).cloned().unwrap_or(Ty::Unknown));
+                        }
                         if space == Space::Type {
                             let ty = Ty::out(&name, Vec::new());
                             return if outside::is_type(&name) {
@@ -866,6 +1101,22 @@ impl<'a> Resolver<'a> {
             }
             Expr::SelfType => Val::Type(self.self_type(file, scope)),
             Expr::SelfValue => Val::Of(self.self_type(file, scope)),
+            Expr::Super => match self.self_type(file, scope) {
+                Ty::Def { d, .. } => match self.def(d).bind {
+                    Bind::Type(id) => {
+                        let bases = &self.facts(d.file).types[id as usize].bases;
+                        Val::Of(Ty::Bounds(
+                            bases.iter().map(|&b| self.ty(d.file, b, &self.none)).collect(),
+                        ))
+                    }
+                    _ => Val::Unknown,
+                },
+                _ => Val::Unknown,
+            },
+            Expr::Await(of) => Val::Of(match self.type_of(file, *of) {
+                Ty::Out { name, args } if others::is_promise(&name) => args.first().cloned().unwrap_or(Ty::Unknown),
+                ty => ty,
+            }),
             Expr::With { of, args } => {
                 let args: Vec<Ty> = args.iter().map(|&t| self.ty(file, t, env)).collect();
                 match self.eval_with(file, *of, space, env) {
@@ -915,6 +1166,7 @@ impl<'a> Resolver<'a> {
             }
             Expr::Closure { .. } => Val::Of(Ty::Closure { file, expr }),
             Expr::Given { closure, at } => self.given(file, *closure, *at),
+            Expr::Taken { of, at } => Val::Of(self.taken(file, *of, *at)),
             Expr::Typed(ty) => Val::Of(self.ty(file, *ty, env)).into_type(space),
             Expr::Any(parts) => {
                 // `let all: Vec<_> = x.iter().collect()` knows some of it
@@ -996,7 +1248,13 @@ impl<'a> Resolver<'a> {
             Bind::None => Val::Unknown,
             Bind::Ann(ty) => Val::Of(self.ty(d.file, ty, env)),
             Bind::Init(expr) => self.eval(d.file, expr, Space::Value),
-            Bind::Func(_) => Val::Func(d, env.clone()),
+            Bind::Func(at) => {
+                let func = &self.facts(d.file).fns[at as usize];
+                if !func.getter {
+                    return Val::Func(d, env.clone());
+                }
+                Val::Of(self.gives(d.file, func, env))
+            }
             Bind::Type(id) => {
                 let decl = &self.facts(d.file).types[id as usize];
                 if def.kind == Kind::Variant {
@@ -1052,22 +1310,19 @@ impl<'a> Resolver<'a> {
                 for (&param, &arg) in func.params.iter().zip(args) {
                     self.learn(d.file, param, file, arg, &func.generics, &mut env);
                 }
-                let env = Rc::new(env);
-                let ty = self.ty(d.file, func.ret, &env);
-                if ty != Ty::Unknown || func.returns.is_empty() {
-                    return Val::Of(ty);
-                }
-                let known = func
-                    .returns
-                    .iter()
-                    .map(|&r| self.type_of(d.file, r))
-                    .find(|t| *t != Ty::Unknown);
-                Val::Of(known.unwrap_or(Ty::Unknown))
+                Val::Of(self.gives(d.file, func, &Rc::new(env)))
             }
             Val::Type(ty) => Val::Of(ty),
             Val::Variant(_, ty) => Val::Of(ty),
             Val::Of(ty) => match self.through(&ty) {
                 Ty::Fn { ret, .. } => Val::Of((*ret).clone()),
+                ty @ Ty::Def { .. } => match self.member(&ty, "()") {
+                    Some((d, env)) => match self.def(d).bind {
+                        Bind::Func(at) => Val::Of(self.gives(d.file, &self.facts(d.file).fns[at as usize], &env)),
+                        _ => Val::Unknown,
+                    },
+                    None => Val::Unknown,
+                },
                 ty @ Ty::Closure { .. } => Val::Of(self.returned(&ty)),
                 Ty::Bounds(all) => match all.iter().find(|t| matches!(t, Ty::Fn { .. })) {
                     Some(Ty::Fn { ret, .. }) => Val::Of((**ret).clone()),
@@ -1088,7 +1343,10 @@ impl<'a> Resolver<'a> {
                 };
                 let ty = ty.filter(|t| *t != Ty::Unknown);
                 let known = turbofish.is_some();
-                let given = outside::call(self, file, &name, ty.as_ref(), turbofish, args);
+                let given = match self.lang(file) {
+                    Lang::Rust => outside::call(self, file, &name, ty.as_ref(), turbofish, args),
+                    lang => others::call(self, lang, file, &name, ty.as_ref(), args),
+                };
                 if given == Ty::Unknown && !known && !ty.as_ref().is_some_and(|t| self.holds_own(t)) {
                     // Whatever `div()` gives, `.child()` on it is from
                     // outside too.
@@ -1098,6 +1356,19 @@ impl<'a> Resolver<'a> {
             }
             _ => Val::Unknown,
         }
+    }
+
+    /// What a function returns: as it's written, or from what's in it.
+    fn gives(&self, file: u32, func: &Func, env: &Env) -> Ty {
+        let ty = self.ty(file, func.ret, env);
+        if ty != Ty::Unknown {
+            return ty;
+        }
+        func.returns
+            .iter()
+            .map(|&r| self.type_of(file, r))
+            .find(|t| *t != Ty::Unknown)
+            .unwrap_or(Ty::Unknown)
     }
 
     /// Whether a type from outside has one of the checkout's in it, or may.
@@ -1139,6 +1410,14 @@ impl<'a> Resolver<'a> {
             Some(TyExpr::Fn { ret, .. }) => {
                 if let Some(name) = is_generic(*ret).filter(|&n| !had(env, n)) {
                     let ty = self.returned(&self.type_of(file, arg));
+                    if ty != Ty::Unknown {
+                        env.push(((of, name), ty));
+                    }
+                }
+            }
+            Some(&TyExpr::List(inner)) => {
+                if let Some(name) = is_generic(inner).filter(|&n| !had(env, n)) {
+                    let ty = self.element(&self.type_of(file, arg), false);
                     if ty != Ty::Unknown {
                         env.push(((of, name), ty));
                     }
@@ -1206,10 +1485,51 @@ impl<'a> Resolver<'a> {
             Val::Of(ty) => self.returned(&ty),
             Val::Variant(_, ty) | Val::Type(ty) => ty,
             Val::Func(d, env) => match self.def(d).bind {
-                Bind::Func(at) => self.ty(d.file, self.facts(d.file).fns[at as usize].ret, &env),
+                Bind::Func(at) => self.gives(d.file, &self.facts(d.file).fns[at as usize], &env),
                 _ => Ty::Unknown,
             },
-            Val::Outside(name, ty) => outside::call(self, file, &name, ty.as_ref(), None, &[]),
+            Val::Outside(name, ty) if self.lang(file) == Lang::Rust => {
+                outside::call(self, file, &name, ty.as_ref(), None, &[])
+            }
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// What a function, a class or a function's type takes as parameter `at`.
+    fn taken(&self, file: u32, of: ExprId, at: u32) -> Ty {
+        let of_func = |d: Gd, env: &Env| match self.def(d).bind {
+            Bind::Func(f) => match self.facts(d.file).fns[f as usize].params.get(at as usize) {
+                Some(&param) => self.ty(d.file, param, env),
+                None => Ty::Unknown,
+            },
+            _ => Ty::Unknown,
+        };
+        let of_ty = |ty: &Ty| match ty {
+            Ty::Def { .. } => {
+                let (d, env) = self.member(ty, "()")?;
+                Some(of_func(d, &env))
+            }
+            Ty::Fn { params, .. } => params.get(at as usize).cloned(),
+            Ty::Closure { file, expr } => match &self.facts(*file).exprs[*expr as usize] {
+                Expr::Closure { params, .. } => {
+                    let param = params.get(at as usize)?;
+                    Some(self.ty(*file, *param, &self.none))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        match self.eval(file, of, Space::Value) {
+            Val::Func(d, env) => of_func(d, &env),
+            Val::Type(ty) => match self.member(&ty, "constructor") {
+                Some((d, env)) => of_func(d, &env),
+                None => Ty::Unknown,
+            },
+            Val::Of(ty) => match self.through(&ty) {
+                Ty::Bounds(all) => all.iter().find_map(of_ty),
+                ty => of_ty(&ty),
+            }
+            .unwrap_or(Ty::Unknown),
             _ => Ty::Unknown,
         }
     }
@@ -1266,7 +1586,10 @@ impl<'a> Resolver<'a> {
                     (Expr::With { .. }, Ty::Tuple(parts)) => parts.first().cloned().unwrap_or(Ty::Unknown),
                     _ => ty,
                 };
-                Val::Of(outside::given(self, file, &name, &ty, args, arg, at))
+                Val::Of(match self.lang(file) {
+                    Lang::Rust => outside::given(self, file, &name, &ty, args, arg, at),
+                    _ => others::given(self, file, &name, &ty, args, at),
+                })
             }
             _ => Val::Unknown,
         }
@@ -1305,6 +1628,21 @@ impl<'a> Resolver<'a> {
                 .map(|t| self.element(t, index))
                 .find(|t| *t != Ty::Unknown)
                 .unwrap_or(Ty::Unknown),
+            Ty::Def { d, args }
+                if let Bind::Type(id) = self.def(d).bind
+                    && self.lang(d.file) != Lang::Rust
+                    && self.facts(d.file).types[id as usize].alias != NONE =>
+            {
+                // `type Names []string`.
+                let decl = &self.facts(d.file).types[id as usize];
+                let env = decl
+                    .generics
+                    .iter()
+                    .zip(args.iter())
+                    .map(|(&g, t)| ((d.file, g), t.clone()));
+                let of = self.ty(d.file, decl.alias, &Rc::new(env.collect()));
+                self.deeper(Ty::Unknown, || self.element(&of, index))
+            }
             ty @ Ty::Def { .. } => {
                 // A type of the checkout's own that's looped over.
                 for part in ["Item", "Output"] {

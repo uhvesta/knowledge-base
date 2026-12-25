@@ -311,6 +311,7 @@ impl<'a> Reader<'a> {
         for name in named(list).into_iter().filter(|n| n.kind() == "identifier") {
             let id = self.facts.types.len() as TypeId;
             self.facts.types.push(TypeDecl {
+                given: Default::default(),
                 def: NONE,
                 generics: Vec::new(),
                 members: Members::new(),
@@ -411,6 +412,7 @@ impl<'a> Reader<'a> {
         let name = node.child_by_field_name("name")?;
         let id = self.facts.types.len() as TypeId;
         self.facts.types.push(TypeDecl {
+            given: Default::default(),
             def: NONE,
             generics,
             members,
@@ -460,6 +462,7 @@ impl<'a> Reader<'a> {
             }
             let own = self.facts.types.len() as TypeId;
             self.facts.types.push(TypeDecl {
+                given: Default::default(),
                 def: NONE,
                 generics: generics.clone(),
                 members: fields,
@@ -580,6 +583,8 @@ impl<'a> Reader<'a> {
     fn function(&mut self, node: Node, scope: ScopeId, members: Option<&mut Members>) {
         let at = self.facts.fns.len() as u32;
         self.facts.fns.push(Func {
+            getter: false,
+            names: Vec::new(),
             ret: NONE,
             ..Func::default()
         });

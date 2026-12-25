@@ -51,9 +51,9 @@ pub struct UsedAt {
     pub len: u32,
 }
 
-/// Whether any of these files can be read.
-pub fn reads(path: &str) -> bool {
-    rb_names::reads(path)
+/// Whether a file is one to read, or one that says where files are.
+pub fn wants(path: &str) -> bool {
+    rb_names::wants(path)
 }
 
 /// What the process does: reads which files from its input, and prints their

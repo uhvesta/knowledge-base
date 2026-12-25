@@ -1128,6 +1128,13 @@ fn code(
             .with_background(alpha(ACCENT, 0.18)),
         );
     }
+    if let Some((_, side, line)) = state.landed.as_ref().filter(|(p, ..)| p == path) {
+        let line = *line as usize;
+        decorations.push(
+            DiffDecoration::new(DiffLineRange::new(path.to_string(), diff_side(*side), line, line))
+                .with_background(alpha(0xE2C08D, 0.16)),
+        );
+    }
     // A definition peeked at, under the line its name is on, on its side.
     let def_peek = state.def_peek.as_ref().filter(|p| p.word.path == path);
     if let Some(p) = def_peek {
