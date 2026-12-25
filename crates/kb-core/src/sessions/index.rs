@@ -62,8 +62,8 @@ impl Index {
         // It's only a cache. When it can't be used, one in memory does the
         // same, slower.
         Connection::open(&path)
-            .and_then(&ready)
-            .or_else(|_| Connection::open_in_memory().and_then(&ready))
+            .and_then(ready)
+            .or_else(|_| Connection::open_in_memory().and_then(ready))
             .map_err(|e| broken(&path, e))
     }
 
