@@ -54,10 +54,10 @@ fn block(i: usize, block: Block) -> AnyElement {
             div()
                 .p(px(8.))
                 .rounded(px(4.))
-                .bg(color(0x181818))
+                .bg(color(CODE_BLOCK))
                 .border_1()
                 .border_color(color(BORDER))
-                .font_family(kb_app::theme::mono())
+                .font_family(crate::skin::mono())
                 .text_size(px(12.))
                 .overflow_x_hidden()
                 .child(super::select::styled("md-code", i, text, runs))
@@ -66,8 +66,8 @@ fn block(i: usize, block: Block) -> AnyElement {
         Block::Flowchart { source, .. } => div()
             .p(px(8.))
             .rounded(px(4.))
-            .bg(color(0x181818))
-            .font_family(kb_app::theme::mono())
+            .bg(color(CODE_BLOCK))
+            .font_family(crate::skin::mono())
             .text_size(px(12.))
             .child(super::select::styled("md-chart", i, source, []))
             .into_any_element(),
@@ -109,8 +109,8 @@ fn runs(spans: &[Span]) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)
             style.font_style = Some(FontStyle::Italic);
         }
         if span.style.code {
-            style.color = Some(color(0xD7BA7D).into());
-            style.background_color = Some(alpha(0xFFFFFF, 0.08));
+            style.color = Some(color(CODE).into());
+            style.background_color = Some(alpha(CODE_BACK, 0.08));
         }
         if span.style.strike {
             style.strikethrough = Some(StrikethroughStyle {

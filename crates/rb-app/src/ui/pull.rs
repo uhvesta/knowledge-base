@@ -75,6 +75,8 @@ pub mod primer {
     pub const SUCCESS: u32 = 0x3FB950;
     pub const SUCCESS_EMPHASIS: u32 = 0x238636;
     pub const SUCCESS_BORDER: u32 = 0x2EA043;
+    /// The green button under the pointer.
+    pub const SUCCESS_HOVER: u32 = 0x2EA044;
     pub const DANGER: u32 = 0xF85149;
     pub const ATTENTION: u32 = 0xD29922;
     pub const DONE: u32 = 0xAB7DF8;
@@ -84,12 +86,32 @@ pub mod primer {
     pub const CONTROL_HOVER: u32 = 0x262C36;
     pub const UNDERLINE: u32 = 0xF78166;
     pub const NEUTRAL_MUTED: u32 = 0x656C76;
+    /// A label that says nothing good or bad.
+    pub const NEUTRAL: u32 = 0x8B949E;
+    /// On a button or a tick in a full colour. A shade off white, so that a
+    /// skin can tell it from [`crate::theme::BRIGHT`].
+    pub const ON_COLOR: u32 = 0xFFFFFD;
+    pub const FOLDER: u32 = 0x7D8590;
+    pub const VIEWED: u32 = 0x1F6FEB;
+    pub const RESOLVED: u32 = 0x1A7F37;
+    /// Behind a diff's lines and their numbers, thinned out: a hunk's
+    /// header, and the lines picked for a comment. Added and removed lines
+    /// take [`SUCCESS_BORDER`], [`SUCCESS`] and [`DANGER`].
+    pub const HUNK: u32 = 0x388BFD;
+    pub const PICKED: u32 = 0xBB8009;
+    /// Code.
+    pub const KEYWORD: u32 = 0xFF7B72;
+    pub const STRING: u32 = 0xA5D6FF;
+    pub const COMMENT: u32 = 0x9198A1;
+    pub const NUMBER: u32 = 0x79C0FF;
+    pub const TYPE: u32 = 0xFFA657;
+    pub const FUNCTION: u32 = 0xD2A8FF;
 }
 
 use primer::*;
 
 fn ink(hex: u32) -> Rgba {
-    gpui_kit::rgb(hex)
+    gpui_kit::rgb(crate::skin::color(hex))
 }
 
 fn tint(hex: u32, a: f32) -> Hsla {
@@ -184,7 +206,7 @@ fn frame(workbench: &Workbench, page: AnyElement, state: &State, send: &Send) ->
         .relative()
         .bg(ink(BG))
         .text_color(ink(FG))
-        .font_family(kb_app::theme::sans())
+        .font_family(crate::skin::sans())
         .text_size(px(14.))
         .line_height(relative(1.5))
         .child(page)
@@ -459,10 +481,10 @@ fn styled_button(
     let (bg, hover, border, fg, icon_ink) = if green {
         (
             ink(SUCCESS_EMPHASIS).into(),
-            ink(SUCCESS_BORDER),
-            tint(0xFFFFFF, 0.1),
-            0xFFFFFF,
-            0xFFFFFF,
+            ink(SUCCESS_HOVER),
+            tint(ON_COLOR, 0.1),
+            ON_COLOR,
+            ON_COLOR,
         )
     } else {
         (
@@ -688,7 +710,7 @@ fn pull_head(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> Di
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .font_family(kb_app::theme::mono())
+                        .font_family(crate::skin::mono())
                         .text_size(px(12.))
                         .child(div().text_color(ink(SUCCESS)).child(format!("+{added}")))
                         .child(div().text_color(ink(DANGER)).child(format!("−{removed}")))
@@ -701,9 +723,9 @@ fn branch_name(name: &str) -> impl IntoElement {
     div()
         .px(px(6.))
         .rounded(px(6.))
-        .bg(tint(0x388BFD, 0.15))
+        .bg(tint(HUNK, 0.15))
         .text_color(ink(ACCENT))
-        .font_family(kb_app::theme::mono())
+        .font_family(crate::skin::mono())
         .text_size(px(12.))
         .line_height(px(20.))
         .child(sel("branch", name.to_string()))
@@ -848,7 +870,7 @@ fn commit_list(detail: &Detail, row: &ReviewRow) -> AnyElement {
                             .rounded(px(6.))
                             .border_1()
                             .border_color(ink(BORDER))
-                            .font_family(kb_app::theme::mono())
+                            .font_family(crate::skin::mono())
                             .text_size(px(12.))
                             .text_color(ink(FG_MUTED))
                             .child(c.sha.chars().take(7).collect::<String>()),
@@ -955,7 +977,7 @@ fn conversation(
         .child(timeline)
         .children(manage::stack_box(state, row, send))
         .child(merge_box(state, detail, row, send))
-        .child(pull_composer(composer.as_ref(), field, row, send));
+        .child(pull_composer(state, composer.as_ref(), field, row, send));
     let _ = cx;
     div()
         .mt(px(24.))
@@ -1109,7 +1131,7 @@ fn commits_item(detail: &Detail, opener: &str, filter: Option<&str>, send: &Send
                 .children(sessions::chip(format!("commit-chip-{n}"), c.meta.as_ref(), send))
                 .child(
                     div()
-                        .font_family(kb_app::theme::mono())
+                        .font_family(crate::skin::mono())
                         .text_color(ink(FG_MUTED))
                         .child(c.sha.chars().take(7).collect::<String>()),
                 )
@@ -1159,7 +1181,7 @@ fn thread_item(
                         .child(format!("{verb} {}", ago(comment.at))),
                 )
                 .when(suggested, |d| d.child(label("Waiting for you", ATTENTION)))
-                .when(comment.resolved, |d| d.child(label("Resolved", 0x8B949E))),
+                .when(comment.resolved, |d| d.child(label("Resolved", NEUTRAL))),
         )
         .child(
             div()
@@ -1200,6 +1222,7 @@ fn thread_box(
             .iter()
             .map(|r| (r.author.clone(), r.body.clone(), r.at, r.meta.clone(), r.resolves)),
     );
+    let changed: Vec<_> = comment.replies.iter().map(|r| r.changed.clone()).collect();
     let last = messages.len() - 1;
     div()
         .id(SharedString::from(format!("thread-{id}")))
@@ -1228,7 +1251,7 @@ fn thread_box(
                             .test_support()
                             .role(Role::Link)
                             .aria_label(format!("Open {} in Files changed", comment.path))
-                            .font_family(kb_app::theme::mono())
+                            .font_family(crate::skin::mono())
                             .text_size(px(12.))
                             .cursor_pointer()
                             .hover(|s| s.text_color(ink(ACCENT)))
@@ -1240,7 +1263,7 @@ fn thread_box(
             .when(!lines.is_empty(), |d| {
                 d.child(
                     div()
-                        .font_family(kb_app::theme::mono())
+                        .font_family(crate::skin::mono())
                         .text_size(px(12.))
                         .line_height(px(20.))
                         .border_b_1()
@@ -1306,124 +1329,176 @@ fn thread_box(
                                                     .items_center()
                                                     .gap(px(4.))
                                                     .child(octicon("light-bulb", FG_MUTED).size(px(12.)))
-                                                    .child(label("Hunk note", 0x8B949E)),
+                                                    .child(label("Hunk note", NEUTRAL)),
                                             )
                                         })
                                         .when(n == 0 && comment.suggested, |d| {
                                             let (text, tone) = match comment.verdict {
                                                 Some(Verdict::Accepted) => ("Accepted", SUCCESS),
-                                                Some(Verdict::Dismissed) => ("Dismissed", 0x8B949E),
+                                                Some(Verdict::Dismissed) => ("Dismissed", NEUTRAL),
                                                 None => ("Self-review", ATTENTION),
                                             };
                                             d.child(label(text, tone))
-                                        }),
+                                        })
+                                        .when(n == 0 && comment.draft, |d| d.child(label("Not sent yet", NEUTRAL))),
                                 )
-                                .child(github_markdown(&body)),
+                                .child(github_markdown(&body))
+                                .children(n.checked_sub(1).and_then(|r| changed[r].as_ref()).map(|c| {
+                                    div()
+                                        .flex()
+                                        .gap(px(4.))
+                                        .text_size(px(12.))
+                                        .text_color(ink(FG_MUTED))
+                                        .child("changed")
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("changed-{id}-{n}")))
+                                                .test_support()
+                                                .role(Role::Link)
+                                                .aria_label(format!("Go to {} line {}", c.path, c.line))
+                                                .font_family(crate::skin::mono())
+                                                .text_color(ink(ACCENT))
+                                                .cursor_pointer()
+                                                .hover(|s| s.underline())
+                                                .on_click(send(Action::JumpTo(c.path.clone(), Some(c.line))))
+                                                .child(format!("{}:{}", c.path, c.line)),
+                                        )
+                                })),
                         )
                 }),
         )
-        .child(
-            div()
-                .px(px(16.))
-                .py(px(12.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .bg(ink(BG_MUTED))
-                .border_t_1()
-                .border_color(ink(BORDER))
-                .map(|d| match (replying, field) {
-                    (Some(composer), Some(field)) => d.child(composer_field(composer, &field, send, "Reply")),
-                    _ => d.child(
+        .when(comment.awaits, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("awaits-{id}")))
+                    .test_support()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .border_t_1()
+                    .border_color(ink(BORDER_MUTED))
+                    .text_size(px(12.))
+                    .text_color(ink(FG_MUTED))
+                    .child(div().size(px(8.)).rounded_full().bg(ink(ACCENT)))
+                    .child("Working on it"),
+            )
+        })
+        .when(comment.draft, |d| {
+            d.child(div().px(px(16.)).pb(px(12.)).flex().justify_end().child(small_button(
+                format!("remove-{id}"),
+                "Remove",
+                send(Action::Resolve(id, true)),
+            )))
+        })
+        .when(!comment.draft, |d| {
+            d.child(
+                div()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .bg(ink(BG_MUTED))
+                    .border_t_1()
+                    .border_color(ink(BORDER))
+                    .map(|d| match (replying, field) {
+                        (Some(composer), Some(field)) => {
+                            d.child(composer_field(state, composer, &field, send, "Reply"))
+                        }
+                        _ => d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(markdown::avatar("you", 24.))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("reply-button-{id}")))
+                                        .test_support()
+                                        .role(Role::Button)
+                                        .aria_label("Reply")
+                                        .flex_1()
+                                        .h(px(32.))
+                                        .px(px(12.))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(ink(BORDER))
+                                        .bg(ink(BG))
+                                        .text_color(ink(FG_MUTED))
+                                        .cursor_text()
+                                        .on_click(send(Action::StartReply(id)))
+                                        .child("Reply…"),
+                                ),
+                        ),
+                    })
+                    .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(markdown::avatar("you", 24.))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("reply-button-{id}")))
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label("Reply")
-                                    .flex_1()
-                                    .h(px(32.))
-                                    .px(px(12.))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(ink(BORDER))
-                                    .bg(ink(BG))
-                                    .text_color(ink(FG_MUTED))
-                                    .cursor_text()
-                                    .on_click(send(Action::StartReply(id)))
-                                    .child("Reply…"),
-                            ),
-                    ),
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .when(comment.suggested && comment.verdict.is_none(), |d| {
-                            d.child(
-                                primary(
-                                    format!("accept-{id}"),
-                                    "Accept",
-                                    None,
-                                    send(Action::Judge(id, Some(Verdict::Accepted))),
+                            .when(comment.suggested && comment.verdict.is_none(), |d| {
+                                d.child(
+                                    primary(
+                                        format!("accept-{id}"),
+                                        "Accept",
+                                        None,
+                                        send(Action::Judge(id, Some(Verdict::Accepted))),
+                                    )
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .text_size(px(12.)),
                                 )
-                                .h(px(28.))
-                                .px(px(10.))
-                                .text_size(px(12.)),
-                            )
-                            .child(small_button(
-                                format!("dismiss-{id}"),
-                                "Dismiss",
-                                send(Action::Judge(id, Some(Verdict::Dismissed))),
-                            ))
-                        })
-                        .when(comment.suggested && comment.verdict.is_some(), |d| {
-                            d.child(small_button(
-                                format!("undo-verdict-{id}"),
-                                "Undo",
-                                send(Action::Judge(id, None)),
-                            ))
-                        })
-                        .when(comment.new, |d| {
-                            d.child(small_button(format!("ack-{id}"), "Ack", send(Action::Ack(id, false))))
-                        })
-                        .child(div().flex_1())
-                        // The conversation's own header says so there.
-                        .when(comment.resolved && !with_lines, |d| {
-                            d.child(
-                                div()
-                                    .id(SharedString::from(format!("resolved-{id}")))
-                                    .test_support()
-                                    .child(label("✓ Resolved", 0x1A7F37)),
-                            )
-                        })
-                        .child(if comment.resolved {
-                            small_button(
-                                format!("unresolve-{id}"),
-                                "Unresolve conversation",
-                                send(Action::Resolve(id, false)),
-                            )
-                        } else {
-                            small_button(
-                                format!("resolve-{id}"),
-                                "Resolve conversation",
-                                send(Action::Resolve(id, true)),
-                            )
-                        }),
-                ),
-        )
+                                .child(small_button(
+                                    format!("dismiss-{id}"),
+                                    "Dismiss",
+                                    send(Action::Judge(id, Some(Verdict::Dismissed))),
+                                ))
+                            })
+                            .when(comment.suggested && comment.verdict.is_some(), |d| {
+                                d.child(small_button(
+                                    format!("undo-verdict-{id}"),
+                                    "Undo",
+                                    send(Action::Judge(id, None)),
+                                ))
+                            })
+                            .when(comment.new, |d| {
+                                d.child(small_button(format!("ack-{id}"), "Ack", send(Action::Ack(id, false))))
+                            })
+                            .child(div().flex_1())
+                            // The conversation's own header says so there.
+                            .when(comment.resolved && !with_lines, |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("resolved-{id}")))
+                                        .test_support()
+                                        .child(label("✓ Resolved", RESOLVED)),
+                                )
+                            })
+                            .child(if comment.resolved {
+                                small_button(
+                                    format!("unresolve-{id}"),
+                                    "Unresolve conversation",
+                                    send(Action::Resolve(id, false)),
+                                )
+                            } else {
+                                small_button(
+                                    format!("resolve-{id}"),
+                                    "Resolve conversation",
+                                    send(Action::Resolve(id, true)),
+                                )
+                            }),
+                    ),
+            )
+        })
 }
 
 /// What's being written, with Cancel and its send button.
 fn composer_field(
+    state: &State,
     composer: &Composer,
     field: &Entity<TextareaState>,
     send: &Send,
@@ -1461,7 +1536,16 @@ fn composer_field(
                         .text_size(px(12.))
                         .text_color(ink(FG_MUTED))
                         .child(octicon("markdown", FG_MUTED))
-                        .child("Markdown is supported · ⌘Enter sends"),
+                        .child(format!(
+                            "Markdown is supported · {}Enter {}",
+                            if state.mac { "⌘" } else { "Ctrl+" },
+                            // A comment in a piece waits for the app's own Send.
+                            if state.piece && verb != "Reply" {
+                                "adds it"
+                            } else {
+                                "sends"
+                            }
+                        )),
                 )
                 .child(small_button("composer-cancel", "Cancel", send(Action::Dismiss)))
                 .child(
@@ -1510,7 +1594,7 @@ fn merge_box(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> im
                     .items_center()
                     .justify_center()
                     .bg(ink(if done { SUCCESS_EMPHASIS } else { 0x9E6A03 }))
-                    .child(octicon(if done { "check" } else { "alert" }, 0xFFFFFF)),
+                    .child(octicon(if done { "check" } else { "alert" }, ON_COLOR)),
             )
             .child(
                 div()
@@ -1536,7 +1620,7 @@ fn merge_box(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> im
                     .items_center()
                     .justify_center()
                     .bg(ink(if all_clear { SUCCESS_EMPHASIS } else { CONTROL }))
-                    .child(octicon("git-pull-request", if all_clear { 0xFFFFFF } else { FG_MUTED })),
+                    .child(octicon("git-pull-request", if all_clear { ON_COLOR } else { FG_MUTED })),
             ),
         )
         .child(
@@ -1629,7 +1713,7 @@ fn merge_box(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> im
                                         .px(px(4.))
                                         .rounded(px(6.))
                                         .bg(tint(NEUTRAL_MUTED, 0.4))
-                                        .font_family(kb_app::theme::mono())
+                                        .font_family(crate::skin::mono())
                                         .text_size(px(12.))
                                         .text_color(ink(FG))
                                         .child(format!("rb pull {}", row.number)),
@@ -1643,6 +1727,7 @@ fn merge_box(state: &State, detail: &Detail, row: &ReviewRow, send: &Send) -> im
 /// The box at the foot of the conversation, for a comment on the whole
 /// pull request. It's kept with the review as a note.
 fn pull_composer(
+    state: &State,
     composer: Option<&Composer>,
     field: Option<Entity<TextareaState>>,
     row: &ReviewRow,
@@ -1718,7 +1803,9 @@ fn pull_composer(
                 )
                 .child(div().p(px(8.)).map(|d| {
                     match (writing, field) {
-                        (Some(composer), Some(field)) => d.child(composer_field(composer, &field, send, "Comment")),
+                        (Some(composer), Some(field)) => {
+                            d.child(composer_field(state, composer, &field, send, "Comment"))
+                        }
                         _ => d.child(
                             div()
                                 .id("leave-a-comment")
@@ -1848,7 +1935,7 @@ fn sidebar(workbench: &Workbench, state: &State, detail: &Detail, row: &ReviewRo
         .gap(px(4.))
         .when(row.new > 0, |d| d.child(label(format!("{} new", row.new), ACCENT)))
         .when(waiting > 0, |d| d.child(label("self-review", ATTENTION)))
-        .when(row.local, |d| d.child(label("local", 0x8B949E)))
+        .when(row.local, |d| d.child(label("local", NEUTRAL)))
         .when(row.github().is_some(), |d| d.child(label("github", DONE)))
         .when(
             row.new == 0 && waiting == 0 && !row.local && row.github().is_none(),
@@ -1920,7 +2007,7 @@ fn sidebar(workbench: &Workbench, state: &State, detail: &Detail, row: &ReviewRo
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .font_family(kb_app::theme::mono())
+                .font_family(crate::skin::mono())
                 .text_size(px(12.))
                 .child(link.trim_start_matches("http://").to_string()),
         )
@@ -2138,15 +2225,15 @@ fn github_paint(token: kb_app::syntax::Token) -> HighlightStyle {
         ..HighlightStyle::default()
     };
     match token {
-        Token::Keyword | Token::Marker => color(0xFF7B72),
-        Token::String | Token::Code | Token::Link => color(0xA5D6FF),
-        Token::Comment => color(0x9198A1),
-        Token::Number | Token::Key => color(0x79C0FF),
-        Token::Type => color(0xFFA657),
-        Token::Function => color(0xD2A8FF),
+        Token::Keyword | Token::Marker => color(KEYWORD),
+        Token::String | Token::Code | Token::Link => color(STRING),
+        Token::Comment => color(COMMENT),
+        Token::Number | Token::Key => color(NUMBER),
+        Token::Type => color(TYPE),
+        Token::Function => color(FUNCTION),
         Token::Heading => HighlightStyle {
             font_weight: Some(FontWeight::BOLD),
-            ..color(0x79C0FF)
+            ..color(NUMBER)
         },
         Token::Emphasis => HighlightStyle {
             font_weight: Some(FontWeight::SEMIBOLD),
@@ -2157,9 +2244,9 @@ fn github_paint(token: kb_app::syntax::Token) -> HighlightStyle {
 
 fn diff_line(line: &DiffLine, language: &str) -> impl IntoElement {
     let (row, number, marker) = match line.kind {
-        LineKind::Added => (tint(0x2EA043, 0.15), tint(0x3FB950, 0.3), "+"),
-        LineKind::Removed => (tint(0xF85149, 0.1), tint(0xF85149, 0.3), "-"),
-        LineKind::Hunk => (tint(0x388BFD, 0.1), tint(0x388BFD, 0.15), ""),
+        LineKind::Added => (tint(SUCCESS_BORDER, 0.15), tint(SUCCESS, 0.3), "+"),
+        LineKind::Removed => (tint(DANGER, 0.1), tint(DANGER, 0.3), "-"),
+        LineKind::Hunk => (tint(HUNK, 0.1), tint(HUNK, 0.15), ""),
         LineKind::Same => (tint(0x000000, 0.0), tint(0x000000, 0.0), " "),
     };
     let num = |n: Option<u32>| {

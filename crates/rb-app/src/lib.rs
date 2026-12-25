@@ -8,6 +8,7 @@ pub mod calls;
 pub mod fixture;
 pub mod model;
 pub mod names;
+pub mod skin;
 pub mod terminal;
 pub mod theme;
 pub mod ui;

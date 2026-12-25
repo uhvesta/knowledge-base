@@ -402,13 +402,13 @@ fn thread(workbench: &Workbench, state: &State, r: &CommentsReview, c: &Conversa
                 .child(octicon(if open { "chevron-down" } else { "chevron-right" }, FG_MUTED))
                 .child(
                     div()
-                        .font_family(kb_app::theme::mono())
+                        .font_family(crate::skin::mono())
                         .text_size(px(12.))
                         .child(comment.path.clone()),
                 )
                 .child(
                     div()
-                        .font_family(kb_app::theme::mono())
+                        .font_family(crate::skin::mono())
                         .text_size(px(12.))
                         .text_color(ink(FG_MUTED))
                         .child(format!("line {}", comment.line)),
@@ -596,7 +596,7 @@ fn hunk_lines(n: u64, id: u64, hunk: &Hunk, lang: &str, send: &Send) -> impl Int
     .collect();
     let (header, body) = lines.split_at(usize::from(hunk.in_diff));
     div()
-        .font_family(kb_app::theme::mono())
+        .font_family(crate::skin::mono())
         .text_size(px(12.))
         .line_height(px(20.))
         .border_b_1()

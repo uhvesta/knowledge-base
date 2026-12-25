@@ -51,7 +51,7 @@ fn card(state: &State, peek: &DefPeek, send: &Send) -> impl IntoElement {
         .border_color(ink(BORDER))
         .child(
             div()
-                .font_family(kb_app::theme::mono())
+                .font_family(crate::skin::mono())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ink(FG))
                 .child(peek.word.word.clone()),
@@ -202,7 +202,7 @@ fn card(state: &State, peek: &DefPeek, send: &Send) -> impl IntoElement {
     div()
         .id("def-peek")
         .test_support()
-        .font_family(kb_app::theme::sans())
+        .font_family(crate::skin::sans())
         .whitespace_normal()
         .flex()
         .flex_col()
@@ -337,7 +337,7 @@ fn code(text: &str, line: u32, path: &str) -> impl IntoElement {
         .py(px(4.))
         .flex()
         .flex_col()
-        .font_family(kb_app::theme::mono())
+        .font_family(crate::skin::mono())
         .line_height(px(20.))
         .whitespace_nowrap()
         .children((start..=end).map(|n| {

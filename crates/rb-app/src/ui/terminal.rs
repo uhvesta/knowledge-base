@@ -142,7 +142,7 @@ impl Focusable for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mono = font(kb_app::theme::mono());
+        let mono = font(crate::skin::mono());
         let id = window.text_system().resolve_font(&mono);
         let cell = window
             .text_system()
@@ -201,7 +201,7 @@ impl Render for TerminalView {
             .pr(px(8.))
             .pt(px(8.))
             .bg(color(terminal::BACKGROUND))
-            .font_family(kb_app::theme::mono())
+            .font_family(crate::skin::mono())
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE))
             .text_color(color(terminal::FOREGROUND))
