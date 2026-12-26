@@ -110,6 +110,12 @@ pub fn remove(state: &mut State, i: usize, id: u64) -> Result<(), Error> {
     Ok(())
 }
 
+/// The review's description, if it has one.
+pub fn description(review: &Review) -> Option<&str> {
+    let mut all = review.context.iter();
+    all.find(|c| c.kind == ContextKind::Description)?.body.as_deref()
+}
+
 /// Keeps the pull request's description as the review's first item,
 /// replacing the one before; an empty description takes it away.
 pub fn set_description(review: &mut Review, text: Option<&str>) {

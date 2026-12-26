@@ -217,7 +217,14 @@ fn a_remote_computer_submits_its_branch_and_pulls_the_hosts_comments() {
     let submitted = world.json(
         Side::Remote,
         &work,
-        &["submit", "--title", "Count to two", "--meta", "session=remote-1"],
+        &[
+            "submit",
+            "--title",
+            "Count to two",
+            "--no-description",
+            "--meta",
+            "session=remote-1",
+        ],
     );
     assert_eq!(world.git(&origin, &["rev-parse", "feature/count"]), sha);
     let number = submitted["number"].as_u64().unwrap();
@@ -338,7 +345,7 @@ fn a_remote_agents_mcp_tools_run_on_the_host() {
         "tools/call",
         call(
             "submit_pull_request",
-            json!({ "path": work, "title": "Count", "meta": { "session": "cop-9" } }),
+            json!({ "path": work, "title": "Count", "what": "It counts.", "why": "Asked for.", "approach": "By hand.", "tested": "No.", "meta": { "session": "cop-9" } }),
         ),
     );
     let result = &submitted["result"];

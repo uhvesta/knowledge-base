@@ -22,7 +22,7 @@ too. Work only through the `rb` CLI, and pass `--json` to read its output.
 
 ```sh
 export RB_AGENT_SESSION="<your session id>"   # first, once: tags what you do below (strongly encouraged)
-rb --json submit --title "Retry failed copies" --body - --as "<your name>"  # open your branch for review; description from stdin
+rb --json submit --title "Failed copies are retried" --what "..." --why "..." --approach "..." --tested "..." --as "<your name>"  # open your branch for review
 rb --json pr 12                         # in a checkout of the repository
 rb --json pr owner/repo#12              # anywhere; or the pull request's address
 rb --json pr owner/repo#12 --tag jira:SYNC-412   # a review someone asked for goes in External reviews, tagged
@@ -123,13 +123,16 @@ line breaks.
 ## Opening a pull request in rb
 
 When you finish a change and the user wants to review it, or asks you to open
-a pull request in rb, run `rb submit` in the repository with a title, a short
-Markdown description of what changed and why, and `--as` your name (MCP:
-`submit_pull_request`). It reviews your branch against its base, like
+a pull request in rb, run `rb submit` in the repository with a title, the
+sections of the description, and `--as` your name (MCP:
+`submit_pull_request`). `rb submit --help` says what goes in each section:
+`--what`, `--why`, `--approach` and `--tested` are always there, and
+`--when-it-fails`, `--tradeoffs` and `--gotchas` only when there's something
+to say. It reviews your branch against its base, like
 `rb local`, and prints the review's number and link: give the user the link.
 Run it again after more commits to update the review in place: the number
-stays, the new commits show in it, and you can change the title or
-description. It doesn't push or open anything on GitHub. Tag it with your
+stays, the new commits show in it, and you can change the title or any
+section by naming it. It doesn't push or open anything on GitHub. Tag it with your
 session, as in Tag your work above, and keep the same session when you run it
 again.
 

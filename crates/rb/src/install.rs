@@ -98,6 +98,8 @@ const SHIPPED: &[&str] = &[
     "c5a983c12fafb552",
     "23c4cc6dcdbab87d",
     "9ae27ba174ea88cd",
+    "a1df6cc9fdd8603d",
+    "e4dd393d0a278003",
 ];
 
 /// What agents get when nobody has picked: the MCP server, as before modes.

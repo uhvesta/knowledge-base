@@ -305,14 +305,29 @@ fn an_agent_submits_a_pull_request_and_links_to_it() {
         &world.root,
         &["pr", "acme/widgets#8", "--remote", origin.to_str().unwrap()],
     );
+    // It says what the change is about, in the same sections every time.
+    let refused = world.rb_fails(&mine, &["submit", "--title", "Retry", "--what", "It retries."]);
+    assert!(
+        refused.contains("- why: ") && refused.contains("- tested: "),
+        "{refused}"
+    );
+    assert!(!refused.contains("- what: "), "{refused}");
     let opened = world.json(
         &mine,
         &[
             "submit",
             "--title",
             "Retry failed copies",
-            "--body",
+            "--what",
             "Retries **twice**.",
+            "--why",
+            "Drives fail.",
+            "--approach",
+            "- Start at keep.txt",
+            "--tradeoffs",
+            "None",
+            "--tested",
+            "Nothing yet, by hand.",
             "--as",
             "Claude",
         ],
@@ -332,7 +347,15 @@ fn an_agent_submits_a_pull_request_and_links_to_it() {
         "the opener stays when nobody new is named"
     );
     let context = world.json(&mine, &["context"]);
-    assert!(context.to_string().contains("Retries **twice**."));
+    let description = &context["context"][0]["body"];
+    assert_eq!(
+        description,
+        "**What:** Retries **twice**.\n\n**Why:** Drives fail.\n\n**Approach:**\n- Start at keep.txt\n\n**Tested:** Nothing yet, by hand."
+    );
+    // One section is brought up to date by itself.
+    world.json(&mine, &["submit", "--tested", "The unit tests."]);
+    let context = world.json(&mine, &["context"]).to_string();
+    assert!(context.contains("**Tested:** The unit tests.") && context.contains("Drives fail."));
 
     // Links, by number, #number, a link rb printed or the folder.
     assert_eq!(
@@ -364,7 +387,7 @@ fn an_agent_submits_a_pull_request_and_links_to_it() {
 
     // Numbers aren't given twice.
     world.rb(&world.root, &["rm", "2"]);
-    let back = world.json(&mine, &["submit", "--title", "Again"]);
+    let back = world.json(&mine, &["submit", "--title", "Again", "--no-description"]);
     assert_eq!(back["number"], 3);
 }
 

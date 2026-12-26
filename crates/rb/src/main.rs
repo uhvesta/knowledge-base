@@ -11,6 +11,7 @@ mod comments;
 mod config;
 mod context;
 mod conversations;
+mod description;
 mod findings;
 mod full;
 mod git;
@@ -74,6 +75,39 @@ struct Cli {
     meta: Vec<String>,
     #[command(subcommand)]
     command: Command,
+}
+
+/// The sections of a pull request's description, as `rb submit` takes them.
+#[derive(clap::Args, Debug, Default)]
+struct Sections {
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = description::WHAT)]
+    what: Option<String>,
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = description::WHY)]
+    why: Option<String>,
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = description::APPROACH)]
+    approach: Option<String>,
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = description::FAILS)]
+    when_it_fails: Option<String>,
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = description::TRADEOFFS)]
+    tradeoffs: Option<String>,
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = description::GOTCHAS)]
+    gotchas: Option<String>,
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = description::TESTED)]
+    tested: Option<String>,
+}
+
+impl Sections {
+    fn given(self) -> description::Given {
+        [
+            self.what,
+            self.why,
+            self.approach,
+            self.when_it_fails,
+            self.tradeoffs,
+            self.gotchas,
+            self.tested,
+        ]
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -194,16 +228,26 @@ enum Command {
     /// branch changed since its base, with a title and a description, as a
     /// review numbered like a pull request. rb web lists it under Pull
     /// requests, and this prints its link. Run it again to update it.
-    #[command(after_help = sessions::HELP)]
+    ///
+    /// The description has sections, each with an option here. What, why,
+    /// approach and tested are needed to open one; an update changes only
+    /// those it names.
+    #[command(after_help = format!("The sections: {}\n\n{}", description::RULES, sessions::HELP))]
     Submit {
         /// A folder in the repository; the current one by default.
         path: Option<PathBuf>,
-        /// What it does, in a line.
+        /// What is true once this is merged, in under 70 characters.
         #[arg(long, short)]
         title: Option<String>,
-        /// The description, in Markdown, or - to read it from stdin.
-        #[arg(long, short)]
+        /// The whole description instead, in Markdown, or - to read it from
+        /// stdin: the same sections, each starting like **What:**.
+        #[arg(long, short, conflicts_with = "Sections")]
         body: Option<String>,
+        #[command(flatten)]
+        sections: Sections,
+        /// Open it without a description, for your own eyes.
+        #[arg(long, conflicts_with_all = ["body", "Sections"])]
+        no_description: bool,
         /// The branch or commit it would merge into; as for `rb local`.
         #[arg(long)]
         base: Option<String>,
@@ -1041,6 +1085,8 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
             path,
             title,
             body,
+            sections,
+            no_description,
             base,
             author,
             external,
@@ -1055,6 +1101,13 @@ pub(crate) fn exec(command: Command, json: bool, meta: Option<store::Meta>, io: 
                 Some(text) => Some(words(vec![text])?),
                 None => None,
             };
+            let words = description::Words {
+                sections: sections.given(),
+                body,
+            };
+            // Its first submit gives it a title.
+            let open = no_description || state.reviews[i].title.is_some();
+            let body = words.onto(context::description(&state.reviews[i]), open)?;
             let who = author
                 .or_else(|| state.reviews[i].opened_by.clone())
                 .unwrap_or_else(|| comments::default_author(&state.reviews[i]));

@@ -133,7 +133,7 @@ Give these one at a time, saying which computer each runs on.
 On the remote, in a repository whose `origin` the host can fetch too (the
 same GitHub repository, or an SSH address the host can reach):
 
-1. `git switch -c try-rb && git commit --allow-empty -m "Try rb" && rb submit -t "Try rb"`.
+1. `git switch -c try-rb && git commit --allow-empty -m "Try rb" && rb submit -t "Try rb" --no-description`.
    It pushes the branch and prints the review's number and link.
 2. On the host, open the link (`http://localhost:7420/pull/N`) and leave a
    comment on a line.

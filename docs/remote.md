@@ -122,7 +122,7 @@ too:
 ```sh
 git switch -c fix-login
 # ... an agent does the work and commits ...
-rb submit -t "Fix the login redirect" --meta session=$SESSION_ID
+rb submit -t "Login goes back to the page you came from" --what "..." --why "..." --approach "..." --tested "..." --meta session=$SESSION_ID
 ```
 
 Open the link it prints on the host, review in the browser, VS Code or

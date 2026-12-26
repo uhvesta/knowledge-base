@@ -93,7 +93,7 @@ Set `RB_HOME` to keep them elsewhere.
 rb pr 12                      # in a checkout of the repository
 rb pr owner/repo#12           # anywhere
 rb pr https://github.com/owner/repo/pull/12 --code   # and open VS Code
-rb submit -t "Retry failed copies" -b -   # open your branch as a pull request in rb
+rb submit -t "Retry failed copies" --what ... --why ... --approach ... --tested ...   # open your branch as a pull request in rb
 rb ls                         # every review, with rb's number for it: #1, #2, ...
 cd "$(rb path 7)"             # review 7; owner/repo#12 is GitHub's pull request 12
 rb link 7                     # http://localhost:7420/owner/repo/pull/7
@@ -271,10 +271,16 @@ calls-panel = false
 ```
 
 `rb submit` opens a pull request in rb, not on GitHub: it reviews the branch
-you're on against its base, as `rb local` does, with a title, a Markdown
-description (`-b -` reads it from stdin) and who opened it (`--as Claude`),
-and prints its number and link. Run it again to update it. Agents do the
-same with the `submit_pull_request` MCP tool.
+you're on against its base, as `rb local` does, with a title, a description
+and who opened it (`--as Claude`), and prints its number and link. The
+description has the same sections every time, each an option in Markdown:
+`--what`, `--why`, `--approach` and `--tested`, without which rb doesn't open
+it, and `--when-it-fails`, `--tradeoffs` and `--gotchas` when there's
+something to say. `rb submit --help` says what goes in each. `-b -` reads the
+whole from stdin instead, with the sections starting like `**What:**`, and
+`--no-description` opens it without one. Run it again to update it: sections
+you leave out stay as they are. Agents do the same with the
+`submit_pull_request` MCP tool, where each section is a field.
 
 `--json` gives any command's answer as JSON, which is what the editors read.
 

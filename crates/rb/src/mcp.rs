@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 
 use crate::comments;
+use crate::description;
 use crate::review::{self, Wanted};
 use crate::store::{Meta, Side, Store};
 use crate::{Error, git};
@@ -254,6 +255,7 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
                 }
             };
             let review = &mut state.reviews[i];
+            let open = review.title.is_some();
             if let Some(title) = text(args, "title") {
                 review.title = Some(title);
             }
@@ -262,8 +264,12 @@ fn run_tool(name: &str, args: &Value) -> Result<Value, Error> {
             }
             let who = text(args, "author").unwrap_or_else(author);
             review.opened_by = Some(who.clone());
-            if let Some(body) = args.get("body").and_then(Value::as_str) {
-                crate::context::set_description(review, Some(body));
+            let words = description::Words {
+                sections: std::array::from_fn(|i| text(args, description::SECTIONS[i].field)),
+                body: text(args, "body"),
+            };
+            if let Some(body) = words.onto(crate::context::description(review), open)? {
+                crate::context::set_description(review, Some(&body));
             }
             let commits: Vec<String> = review::merge_base(review)
                 .map(|b| review::commits(review, &b).into_iter().map(|c| c.sha).collect())
@@ -669,6 +675,18 @@ fn tools() -> Value {
     let filter_help = "Filter words, as rb web's search bar takes them: is:open, is:closed, is:archived, is:self, is:external, is:pending, repo:owner/name, number:11,12, session:ID, a tag as key:value such as jira:SYNC-412, or a bare word. Keys and values ignore case.";
     let kind_schema = json!({ "type": "string", "enum": ["self", "external"], "description": "Which list it goes in: self for the person's own change, external for one someone asked them to review. A pull request checked out is external, and a submitted change self, unless said." });
     let tags_schema = json!({ "type": "array", "items": { "type": "string" }, "description": "Tags as key:value, such as jira:SYNC-412." });
+    let mut submit = json!({
+        "path": { "type": "string", "description": "A folder in the repository." },
+        "title": { "type": "string", "description": "What is true once this is merged, in under 70 characters." },
+        "base": { "type": "string", "description": "The branch it would merge into. Default: origin's default branch." },
+        "author": { "type": "string", "description": "Who's opening it, such as Claude." },
+        "kind": kind_schema,
+        "tags": tags_schema,
+        "meta": meta
+    });
+    for s in &description::SECTIONS {
+        submit[s.field] = json!({ "type": "string", "description": s.help });
+    }
     let review = json!({ "type": "string", "description": "The review: rb's number for it (7 or #7, as in its link localhost:7420/pull/7), owner/repo#12 for a GitHub pull request, a local review's name, or a path in its folder." });
     json!([
         {
@@ -700,17 +718,8 @@ fn tools() -> Value {
         {
             "name": "submit_pull_request",
             "title": "Open a pull request in rb",
-            "description": "Open your change for review in rb, like a pull request: what the repository's branch changed since its base, with a title and a Markdown description. It gets a number and shows in rb web under Pull requests. Call it again to update it. Returns its link, such as http://localhost:7420/pull/7: give that link to the person so they can open it. Pass meta with your session id: optional, but strongly encouraged, so the person can trace this back to your session.",
-            "inputSchema": { "type": "object", "required": ["path", "title"], "properties": {
-                "path": { "type": "string", "description": "A folder in the repository." },
-                "title": { "type": "string", "description": "What the change does, in a line." },
-                "body": { "type": "string", "description": "The description, in Markdown: what changed and why, and anything to look at closely." },
-                "base": { "type": "string", "description": "The branch it would merge into. Default: origin's default branch." },
-                "author": { "type": "string", "description": "Who's opening it, such as Claude." },
-                "kind": kind_schema,
-                "tags": tags_schema,
-                "meta": meta
-            }},
+            "description": format!("Open your change for review in rb, like a pull request: what the repository's branch changed since its base, with a title and a description in sections, each a field in Markdown. To open one, what, why, approach and tested are needed. It gets a number and shows in rb web under Pull requests. Call it again to update it: sections you leave out stay as they are. Returns its link, such as http://localhost:7420/pull/7: give that link to the person so they can open it. Pass meta with your session id: optional, but strongly encouraged, so the person can trace this back to your session. {}", description::RULES),
+            "inputSchema": { "type": "object", "required": ["path", "title"], "properties": submit },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
         },
         {
