@@ -8,14 +8,23 @@
 //! to bottom. A virtual list starts each row at a number of its own, from
 //! its place, so rows built in any order still read in the list's order.
 
-use std::cell::Cell;
+//!
+//! Select All goes past what's drawn, which the window's selection can't:
+//! while a page is selected whole, its text is drawn with the selection's
+//! colour behind it ([`cover`]), and a copy asks each piece of text what it
+//! says ([`said`]), rows out of view too.
+
+use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 
 use gpui_kit::base::SelectableText;
-use gpui_kit::{ElementId, HighlightStyle, SharedString};
+use gpui_kit::{ElementId, HighlightStyle, Hsla, SharedString};
 
 thread_local! {
     static NEXT: Cell<u64> = const { Cell::new(0) };
+    static COVER: Cell<Option<Hsla>> = const { Cell::new(None) };
+    static SAID: RefCell<Option<Vec<(u64, SharedString)>>> = const { RefCell::new(None) };
 }
 
 /// Where the rows of a virtual list start, above anything else on a page.
@@ -31,8 +40,33 @@ pub fn begin(base: u64) {
     NEXT.with(|n| n.set(base));
 }
 
+/// Draws the text from here on as selected, in this colour, or as it is.
+pub fn cover(colour: Option<Hsla>) {
+    COVER.with(|c| c.set(colour));
+}
+
+/// What the text built by `draw` says, in reading order, as it's copied.
+pub fn said(draw: impl FnOnce()) -> String {
+    SAID.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    draw();
+    let mut all = SAID.with(|s| s.borrow_mut().take()).unwrap_or_default();
+    all.sort_by_key(|(order, _)| *order);
+    let lines: Vec<&str> = all.iter().map(|(_, text)| &**text).collect();
+    copied(&lines.join("\n"))
+}
+
+/// Has `text` in the copy too, where it's shown but doesn't select.
+pub fn say(text: impl Into<SharedString>) {
+    let order = next();
+    SAID.with(|s| {
+        if let Some(said) = s.borrow_mut().as_mut() {
+            said.push((order, text.into()));
+        }
+    });
+}
+
 /// The next number in reading order.
-pub fn next() -> u64 {
+fn next() -> u64 {
     NEXT.with(|n| {
         let v = n.get() + 1;
         n.set(v);
@@ -50,8 +84,7 @@ pub fn id(kind: &str, n: usize, text: &str) -> ElementId {
 
 /// Text that selects, numbered in reading order.
 pub fn text(kind: &str, text: impl Into<SharedString>) -> SelectableText {
-    let text = text.into();
-    SelectableText::new(id(kind, 0, &text), text).document_order(next())
+    styled(kind, 0, text, [])
 }
 
 /// The same, with ranges styled, such as a line's syntax colours.
@@ -59,12 +92,37 @@ pub fn styled(
     kind: &str,
     n: usize,
     text: impl Into<SharedString>,
-    highlights: impl IntoIterator<Item = (std::ops::Range<usize>, HighlightStyle)>,
+    highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+) -> SelectableText {
+    styled_after(kind, n, text, highlights, 0)
+}
+
+/// The same, numbered `after` further on.
+pub fn styled_after(
+    kind: &str,
+    n: usize,
+    text: impl Into<SharedString>,
+    highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+    after: u64,
 ) -> SelectableText {
     let text = text.into();
+    let order = next() + after;
+    SAID.with(|s| {
+        if let Some(said) = s.borrow_mut().as_mut() {
+            said.push((order, text.clone()));
+        }
+    });
+    let mut highlights: Vec<_> = highlights.into_iter().collect();
+    if let Some(colour) = COVER.with(Cell::get) {
+        let behind = HighlightStyle {
+            background_color: Some(colour),
+            ..HighlightStyle::default()
+        };
+        highlights = super::pull::files::overlay(highlights, 0..text.len(), behind);
+    }
     SelectableText::new(id(kind, n, &text), text)
         .highlights(highlights)
-        .document_order(next())
+        .document_order(order)
 }
 
 /// What an empty line of code holds: a character that takes no room, so

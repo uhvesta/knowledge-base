@@ -26,6 +26,7 @@ pub use pull::primer;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use gpui_kit::base::input::SelectAll;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -106,6 +107,7 @@ pub fn piece_keys(mac: bool, cx: &mut App) {
         KeyBinding::new(p("shift-o"), ShowFiles, Some(PIECE)),
         KeyBinding::new(p("\\"), SplitRight, Some(PIECE)),
         KeyBinding::new("alt-f5", NextChange, Some(PIECE)),
+        KeyBinding::new(p("a"), SelectAll, Some(PIECE)),
         KeyBinding::new("escape", Dismiss, Some(QUICK_INPUT)),
         KeyBinding::new("up", SelectUp, Some(QUICK_INPUT)),
         KeyBinding::new("down", SelectDown, Some(QUICK_INPUT)),
@@ -156,6 +158,7 @@ pub fn init(mac: bool, cx: &mut App) {
         KeyBinding::new(p("w"), CloseEditor, Some(WORKBENCH)),
         KeyBinding::new("alt-f5", NextChange, Some(WORKBENCH)),
         KeyBinding::new(p("alt-c"), CopyPrompt, Some(WORKBENCH)),
+        KeyBinding::new(p("a"), SelectAll, Some(WORKBENCH)),
         KeyBinding::new("escape", Dismiss, Some(WORKBENCH)),
         KeyBinding::new("up", SelectUp, Some(QUICK_INPUT)),
         KeyBinding::new("down", SelectDown, Some(QUICK_INPUT)),
@@ -186,7 +189,7 @@ pub fn init(mac: bool, cx: &mut App) {
     // editor, as VS Code leaves them.
     let mut shell_keys = vec![KeyBinding::new("escape", NoAction, Some(terminal::CONTEXT))];
     if !mac {
-        for key in ["p", "r", "b", "w", "\\", "alt-c"] {
+        for key in ["p", "r", "b", "w", "\\", "alt-c", "a"] {
             shell_keys.push(KeyBinding::new(p(key), NoAction, Some(terminal::CONTEXT)));
         }
     }
@@ -252,6 +255,8 @@ pub struct Workbench {
     hover: Option<code::Hover>,
     /// A name in Files changed under the pointer with ⌘, Ctrl or ⌥ down.
     pub(crate) pull_hover: Option<pull::PullHover>,
+    /// The page that Select All took, whole.
+    selected: Option<(View, Option<String>)>,
     _hover_wait: Option<Task<()>>,
     /// The last go to definition the editor scrolled for.
     went: u64,
@@ -479,6 +484,7 @@ impl Workbench {
             found: None,
             hover: None,
             pull_hover: None,
+            selected: None,
             _hover_wait: None,
             went: 0,
             overlay_kind: None,
@@ -580,6 +586,49 @@ impl Workbench {
         } else {
             None
         }
+    }
+
+    /// Selects all text of the page that shows, as far as it goes. The
+    /// editor's panes aren't one text, so there it does nothing.
+    pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let page = self.page();
+        if page.0 == View::Editor {
+            return false;
+        }
+        gpui_kit::base::TextSelection::clear(window, cx);
+        self.selected = Some(page);
+        cx.notify();
+        true
+    }
+
+    /// Takes that back. Says whether there was anything to take back.
+    pub fn deselect(&mut self, cx: &mut Context<Self>) -> bool {
+        let had = self.all_selected();
+        if self.selected.take().is_some() {
+            cx.notify();
+        }
+        had
+    }
+
+    /// Whether the page that shows is selected whole.
+    pub fn all_selected(&self) -> bool {
+        self.selected.is_some() && self.selected == Some(self.page())
+    }
+
+    /// What that says, as it's copied.
+    pub fn all_text(&self, cx: &mut Context<Self>) -> String {
+        let store = self.store.clone();
+        store.with_state(|state| match state.detail() {
+            Some(detail) if state.view == View::Files => pull::files::text(self, state, detail, cx),
+            _ => select::said(|| {
+                select::begin(0);
+                drop(pull::view(self, state, cx));
+            }),
+        })
+    }
+
+    fn page(&self) -> (View, Option<String>) {
+        self.read(|s| (s.view, s.review.clone()))
     }
 
     pub fn read<T>(&self, read: impl FnOnce(&State) -> T) -> T {
@@ -981,6 +1030,8 @@ impl Render for Workbench {
         self.sync(window, cx);
         // Text on the page is numbered in reading order from the top.
         select::begin(0);
+        let selection = gpui_kit::base::Theme::global(cx).tokens.colors.selection;
+        select::cover(self.all_selected().then_some(selection));
         let store = self.store.clone();
         store.with_state(|state| self.draw(state, window, cx))
     }
@@ -999,14 +1050,26 @@ impl Workbench {
             .track_focus(&self.focus)
             // Copying selected text keeps the empty lines of code in it,
             // which the window's own copy drops.
-            .on_action(|_: &gpui_kit::base::input::Copy, window: &mut Window, cx: &mut App| {
-                let text = select::copied(&gpui_kit::base::TextSelection::selected_text(window, cx));
+            .on_action(cx.listener(|this, _: &gpui_kit::base::input::Copy, window, cx| {
+                let text = if this.all_selected() {
+                    this.all_text(cx)
+                } else {
+                    select::copied(&gpui_kit::base::TextSelection::selected_text(window, cx))
+                };
                 if text.is_empty() {
                     cx.propagate();
                 } else {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
-            })
+            }))
+            .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
+                if !this.select_all(window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.deselect(cx);
+            }))
             .on_action(cx.listener(Self::on_action::<ShowCommands>(Action::ShowCommands)))
             .on_action(cx.listener(Self::on_action::<ShowFiles>(Action::ShowFiles)))
             .on_action(cx.listener(Self::on_action::<ShowReviews>(Action::ShowReviews)))
@@ -1017,6 +1080,9 @@ impl Workbench {
             .on_action(cx.listener(Self::on_action::<CloseEditor>(Action::CloseEditor)))
             .on_action(cx.listener(Self::on_action::<NextChange>(Action::NextChange)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                if this.deselect(cx) {
+                    return;
+                }
                 // In a piece, Escape is the app's once nothing here is open.
                 if this.read(|s| s.piece && !Self::dismisses(s)) {
                     return cx.propagate();

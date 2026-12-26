@@ -297,6 +297,42 @@ fn selecting_and_copying_text() {
     assert!(text.contains("\n        copy(&change, to)?;\n"), "{text:?}");
     assert!(screen.state(|s| s.composer.is_none()), "a drag starts no comment");
 
+    // Select All takes the page whole, with the files and lines out of view,
+    // each file under its path. A click or Escape takes it back.
+    screen.act(|window, cx| window.press("cmd-a", cx));
+    screen.settle();
+    screen.act(|window, cx| window.press("ctrl-c", cx));
+    let all = screen
+        .cx
+        .update(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
+        .unwrap();
+    println!("{all}");
+    let paths = screen.state(|s| {
+        s.detail()
+            .unwrap()
+            .files
+            .iter()
+            .map(|f| f.path.clone())
+            .collect::<Vec<_>>()
+    });
+    let mut at = 0;
+    for path in &paths {
+        let found = all[at..].find(&format!("\n{path}\n"));
+        at += found.unwrap_or_else(|| panic!("{path} in its place: {all}"));
+    }
+    assert!(
+        all.contains("\nuse crate::retry::retry;\n\n/// Copies what changed, trying each"),
+        "{all}"
+    );
+    screen.act(|window, cx| window.press("escape", cx));
+    let workbench = screen.workbench.clone();
+    let selected = |screen: &mut Screen| screen.cx.update(|cx| workbench.read(cx).all_selected());
+    assert!(!selected(&mut screen), "Escape takes it back");
+    screen.act(|window, cx| window.press("cmd-a", cx));
+    assert!(selected(&mut screen));
+    screen.act(|window, cx| click(window, cx, from.center(), 1));
+    assert!(!selected(&mut screen), "a click takes it back");
+
     // An empty line keeps its place when copied.
     let from = screen.bounds(None, "line-src/sync.rs-head-3");
     let to = screen.bounds(None, "line-src/sync.rs-head-5");

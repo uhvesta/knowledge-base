@@ -705,6 +705,26 @@ pub(crate) fn splices(old: &[Row], new: &[Row]) -> Vec<(Range<usize>, usize)> {
         .collect()
 }
 
+/// What the page says, also where it's out of view, as it's copied: the
+/// lines of each file under its path.
+pub(crate) fn text(workbench: &Workbench, state: &State, detail: &Detail, cx: &mut Context<Workbench>) -> String {
+    use crate::ui::select;
+    let send = super::sender(cx);
+    let me = cx.entity().downgrade();
+    let rows = rows(state, detail);
+    select::said(|| {
+        for (ix, r) in rows.iter().enumerate() {
+            select::begin(select::ROWS + ix as u64 * select::ROW);
+            if let Row::File { file, .. } = r
+                && let Some(change) = detail.files.get(*file as usize)
+            {
+                select::say(change.path.clone());
+            }
+            drop(draw_row(workbench, state, *r, &send, &me));
+        }
+    })
+}
+
 fn draw_row(workbench: &Workbench, state: &State, r: Row, send: &Send, me: &WeakEntity<Workbench>) -> AnyElement {
     let Some(detail) = state.detail() else {
         return div().into_any_element();
@@ -2262,7 +2282,7 @@ fn code_line(
 
 /// Styles laid over `span`, keeping the ranges in order and apart, as
 /// the text's highlights must be.
-pub(super) fn overlay(
+pub(crate) fn overlay(
     paint: Vec<(Range<usize>, HighlightStyle)>,
     span: Range<usize>,
     style: HighlightStyle,
@@ -2317,7 +2337,7 @@ fn code_text(
     } else {
         text.to_string()
     };
-    crate::ui::select::styled("code", i, shown, paint).document_order(crate::ui::select::next() + after)
+    crate::ui::select::styled_after("code", i, shown, paint, after)
 }
 
 fn side_name(side: Side) -> &'static str {
